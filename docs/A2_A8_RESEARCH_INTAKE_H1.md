@@ -119,6 +119,17 @@ Only the counts and hashes printed by the CLI belong in operating status.
 The resulting review proposal retains the cohort validator's source admission
 and learning permissions.
 
+When an existing frozen cohort records the SHA-256 of the model kernel
+in `code_sha256`, supply an implementation descriptor with
+`schema: a8-kernel-implementation-v1`, a full `base_commit`, and two
+file references named `kernel` and `decision_manifest`. The latter is
+the original decision manifest with its recorded `base` commit.
+The intake verifies the descriptor's request pin and matches the exact
+kernel and decision manifest bytes to every row's frozen `code_sha256`
+and `data_manifest_sha256`. It reads the kernel as bytes and checks the
+base commit against the decision manifest. The implementation-descriptor
+hash remains the frozen code binding for existing descriptor-based cohorts.
+
 
 All root and investment-object authority flags are mandatory exact false,
 including selector/ER/target/portfolio/paper/broker/orders/promotion/execute/

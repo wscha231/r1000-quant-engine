@@ -12208,3 +12208,12 @@ The early-cycle gate gave identical positive credit to missing and observed-flat
   records the session, stage and sanitized reason while the job still fails.
 - The supplier's latest Free plan lists QQQ and omits SPY. Confirm the
   account entitlement and keep a denied pair outside the learning archive.
+
+### A8 maturity input for an already frozen model kernel
+
+- The forward freeze can bind the Python model kernel while the older
+  maturity request expects an implementation descriptor. Preserve the
+  frozen cohort and its baseline response. For a kernel-bound cohort,
+  verify the kernel and original decision manifest against their separate
+  frozen hashes and resolve the routing commit from the bound manifest.
+  A valid local replay with unresolved rows provides no learning admission.
