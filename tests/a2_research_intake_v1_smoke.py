@@ -101,6 +101,58 @@ def cohort(matured=False):
     return data,memory
 
 class IntakeTests(unittest.TestCase):
+    def test_private_maturity_replays_a_frozen_kernel_and_decision_manifest(self):
+        from tools import run_a2_research_intake as cli
+
+        frozen, artifacts = cohort(False)
+        kernel = b'def predict(features):\n    return features\n'
+        base_commit = 'a' * 40
+        manifest = h.canonical({'base': base_commit, 'source': 'fixture'})
+        for row in frozen['rows']:
+            row.update(code_sha256=h.digest(kernel), data_manifest_sha256=h.digest(manifest))
+        receipt = self.check_cohort(frozen, artifacts)
+        with tempfile.TemporaryDirectory() as scratch:
+            root = Path(scratch)
+
+            def file(name, raw):
+                (root / name).write_bytes(raw)
+                return {'path': name, 'sha256': h.digest(raw)}
+
+            document = dict(cohort=file('frozen', h.canonical(frozen)), outcomes=None)
+            request = dict(schema='a8-maturity-files-v1', frozen=document,
+                           previous=document, current=document,
+                           previous_response=file('response', h.canonical(receipt)),
+                           calendar=file('calendar', artifacts['CAL']),
+                           identities=file('identities', identities()),
+                           expires_at='2026-10-16T00:00:00Z')
+            descriptor = dict(schema='a8-kernel-implementation-v1', base_commit=base_commit,
+                              kernel=file('kernel', kernel),
+                              decision_manifest=file('manifest', manifest))
+
+            def run(implementation):
+                ref = file('implementation', h.canonical(implementation))
+                query = file('request', h.canonical(dict(request, implementation=ref)))
+                return cli.prepare(input_root=root, request_path=query['path'],
+                                   request_sha256=query['sha256'], cutoff=CUTOFF, maturity_only=True)
+
+            result = run(descriptor)
+            self.assertEqual(result['status'], 'PENDING_VERIFIED_OUTCOMES')
+            self.assertEqual((result['denominator_count'], result['changed_count']), (7, 0))
+            self.assertFalse(result['learning_eligible'])
+            self.assertIsNone(result['proposal'])
+
+            with self.assertRaisesRegex(cli.intake.IntakeError, 'MATURITY_KERNEL_BASE_COMMIT'):
+                run(dict(descriptor, base_commit='b' * 40))
+            other_manifest = file('wrong-manifest', h.canonical({'base': base_commit}))
+            with self.assertRaisesRegex(cli.intake.IntakeError, 'MATURITY_DECISION_MANIFEST_HASH'):
+                run(dict(descriptor, decision_manifest=other_manifest))
+            other_kernel = file('wrong-kernel', kernel + b'\n')
+            with self.assertRaisesRegex(cli.intake.IntakeError, 'MATURITY_IMPLEMENTATION_HASH'):
+                run(dict(descriptor, kernel=other_kernel))
+            (root / 'kernel').write_bytes(kernel + b'\n')
+            with self.assertRaisesRegex(cli.intake.IntakeError, 'FILE_HASH_MISMATCH'):
+                run(descriptor)
+
     def test_private_maturity_routes_only_new_or_corrected_rows(self):
         from tools import run_a2_research_intake as cli
 

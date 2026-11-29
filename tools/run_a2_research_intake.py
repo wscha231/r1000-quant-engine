@@ -12,6 +12,7 @@ import io
 import json
 import os
 from pathlib import Path, PurePosixPath
+import re
 import stat
 import sys
 import tempfile
@@ -142,6 +143,20 @@ def prepare_maturity(files, request, cutoff):
     implementation = intake.decode(implementation_raw)
     need(isinstance(implementation, dict) and 'base_commit' in implementation,
          'MATURITY_IMPLEMENTATION')
+    implementation_hash = intake.digest(implementation_raw)
+    decision_manifest_hash = None
+    if implementation.get('schema') == 'a8-kernel-implementation-v1':
+        need(set(implementation) == {'schema', 'base_commit', 'kernel', 'decision_manifest'}
+             and isinstance(implementation['base_commit'], str)
+             and re.fullmatch(r'[0-9a-f]{40}', implementation['base_commit']) is not None,
+             'MATURITY_KERNEL_IMPLEMENTATION')
+        kernel = files.read(implementation['kernel'], 'frozen_model_kernel')
+        manifest_raw = files.read(implementation['decision_manifest'], 'frozen_decision_manifest')
+        manifest = intake.decode(manifest_raw)
+        need(isinstance(manifest, dict) and manifest.get('base') == implementation['base_commit'],
+             'MATURITY_KERNEL_BASE_COMMIT')
+        implementation_hash = intake.digest(kernel)
+        decision_manifest_hash = intake.digest(manifest_raw)
     schema_name, schema_hash = intake.SCHEMAS['cohort']
     schema = Files(ROOT).read({'path': 'research/control_plane/' + schema_name,
                                'sha256': schema_hash}, 'native_schema')
@@ -194,7 +209,10 @@ def prepare_maturity(files, request, cutoff):
         fixed = {k: v for k, v in original[key].items() if k not in variable}
         need(all(all(r[k] == v for k, v in fixed.items()) for r in (previous, row)),
              'MATURITY_FROZEN_ROW_CHANGED')
-        need(row['code_sha256'] == intake.digest(implementation_raw), 'MATURITY_IMPLEMENTATION_HASH')
+        need(row['code_sha256'] == implementation_hash, 'MATURITY_IMPLEMENTATION_HASH')
+        if decision_manifest_hash is not None:
+            need(row['data_manifest_sha256'] == decision_manifest_hash,
+                 'MATURITY_DECISION_MANIFEST_HASH')
         models.add((row['model_id'], row['config_sha256']))
         event_id = ':'.join(key)
         closed = calendar['targets'][event_id]['close_at']
