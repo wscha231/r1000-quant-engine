@@ -1,5 +1,16 @@
 # Agent Shared Lessons Ledger
 
+## 2026-11-30 KST — Bind broad ER input across price generations
+
+- Partition the price archive by security and keep each security's complete
+  bound history together. Compare the exact union against the full cohort
+  and bind each original row-set hash separately from the canonical request
+  digest used by the reviewer, rights document and label proof.
+- Replay one Reader generation at a time within an aggregate I/O budget.
+  Verify SPY originals once and reject the whole replay on any required
+  partition failure. A metadata fixture or split-adjusted observation
+  cannot certify training eligibility.
+
 ## 2026-11-28 KST — Bind the exact financial replay and data rights before fit
 
 - Exact 63-session price arithmetic and dated issuer/class witnesses can be

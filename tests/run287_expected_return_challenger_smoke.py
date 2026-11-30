@@ -1293,7 +1293,7 @@ def _pre_fit_check(condition, message):
         raise AssertionError(message)
 
 
-def _pre_fit_fixture(history=("2024-01-31", "2024-02-29", "2024-03-28", "2024-04-30")):
+def _pre_fit_fixture(history=("2024-01-31", "2024-02-29", "2024-03-28", "2024-04-30"), *, size=50):
     """200 mature rows on four dates plus 50 unlabelled prediction rows.
 
     All originals are disposable synthetic metadata, never Source admission.
@@ -1306,7 +1306,7 @@ def _pre_fit_fixture(history=("2024-01-31", "2024-02-29", "2024-03-28", "2024-04
     ends = {h: MOD.expected_nyse_label_ends(pd.Series(days), h) for h in MOD.HORIZONS}
     rows, universe, actions, clocks, labels = [], [], [], [], []
     requests = [dict(role=role, dataset_id=dataset, data_generation_id=str(i+1)*64,
-        expected_row_set_sha256=str(i+3)*64, instrument_ids=[role+":T"+str(n) for n in range(50)],
+        expected_row_set_sha256=str(i+3)*64, instrument_ids=[role+":T"+str(n) for n in range(size)],
         required_sessions=[d.date().isoformat() for d in days], required_start=str(days[0].date()),
         required_end=str(days[-1].date()), minimum_rows=5, consumer_id="SYNTHETIC:PREFIT:"+role)
         for i, (role, dataset) in enumerate(MOD.PRE_FIT_DATASETS.items())]
@@ -1319,7 +1319,7 @@ def _pre_fit_fixture(history=("2024-01-31", "2024-02-29", "2024-03-28", "2024-04
                                 + pd.Timedelta(minutes=1)).isoformat()
         return close_cache[day]
     for di, day in enumerate(days):
-        for ti in range(50):
+        for ti in range(size):
             ticker = "T"+str(ti)
             key = dict(feature_date=day.date().isoformat(), ticker=ticker)
             row = dict(feature_date=day, rebalance_date=day, ticker=ticker, sector="S"+str(ti%5),
@@ -1360,6 +1360,83 @@ def _pre_fit_binding(values, decision, feature_hash="f"*64):
 def _pre_fit_validate(frame, values, cfg, decision):
     binding, resolver, _ = _pre_fit_binding(values, decision)
     return MOD.validate_pre_fit_binding(frame,binding,cfg,feature_store_sha256="f"*64,artifact_resolver=resolver)
+
+
+def test_pre_fit_partitioned_cohort_keeps_the_whole_denominator():
+    for size in (257, 606, 920):
+        frame, values, cfg, decision = _pre_fit_fixture(size=size)
+        price, financial = values["reader_requests"]["requests"]
+        ids = price["instrument_ids"]
+        prices = [dict(price, instrument_ids=ids[offset:offset + 256],
+                       data_generation_id=MOD.canonical_sha256(["price", offset]),
+                       expected_row_set_sha256=MOD.canonical_sha256(["price_rows", offset]))
+                  for offset in range(0, size, 256)]
+        by_security = {security: request for request in prices for security in request["instrument_ids"]}
+        # Two classes of one issuer keep distinct price histories.
+        issuers = {}
+        for member in values["universe"]["rows"]:
+            if member["ticker"] == "T256":
+                member["issuer_id"] = "SYNTHETIC:ISSUER:0"
+            issuers.setdefault(member["issuer_id"], set()).add(member["reader_instrument_ids"]["financial"])
+        financial_by_issuer = {
+            issuer: dict(financial, issuer_id=issuer, instrument_ids=sorted(financial_ids),
+                         data_generation_id=MOD.canonical_sha256(["financial", issuer]),
+                         expected_row_set_sha256=MOD.canonical_sha256(["financial_rows", issuer]))
+            for issuer, financial_ids in issuers.items()}
+        for role in ("features", "labels"):
+            for row in values[role]["rows"]:
+                ticker = row["ticker"]
+                issuer = "SYNTHETIC:ISSUER:" + ("0" if ticker == "T256" else ticker[1:])
+                sources = [by_security["prices:" + ticker], financial_by_issuer[issuer]]
+                row.update(price_generation_id=sources[0]["data_generation_id"],
+                           financial_generation_id=sources[1]["data_generation_id"],
+                           source_row_sets={r["role"]: r["expected_row_set_sha256"] for r in sources})
+        requests = prices + list(financial_by_issuer.values())
+
+        def validate(selected, error=None):
+            values["reader_requests"]["requests"] = selected
+            binding, resolver, _ = _pre_fit_binding(values, decision)
+            binding["schema"] = MOD.PRE_FIT_PARTITION_BINDING_SCHEMA
+            try:
+                result = MOD.validate_pre_fit_binding(
+                    frame, binding, cfg, feature_store_sha256="f" * 64, artifact_resolver=resolver)
+            except ValueError as exc:
+                _pre_fit_check(error is not None and error in str(exc), str(exc))
+                return None
+            _pre_fit_check(error is None, "unexpected validation success")
+            return result
+
+        result = validate(requests)
+        _pre_fit_check(result["denominator_rows"] == size * 5 and len(result["prediction_keys"]) == size and
+                       sum(result["selection_counts"].values()) == size * 5 and
+                       result["mature_rows"]["63"] == result["mature_rows"]["126"] == size * 4,
+                       "all candidates and label statuses are preserved")
+        _pre_fit_check(not result["source_admission_granted"] and not result["learning_eligible"],
+                       "fixture metadata has no training authority")
+        if size == 920:
+            reordered = validate(list(reversed(requests)))
+            for key in ("training_input_sha256", "price_partitions_sha256", "label_replay_rows_sha256"):
+                _pre_fit_check(reordered[key] == result[key], "order-independent " + key)
+            _pre_fit_check(reordered["binding_sha256"] != result["binding_sha256"], "exact reference bytes")
+            validate(requests[:3] + requests[4:], "price_partition_full_denominator")
+            for replacements, reason in (
+                (dict(instrument_ids=prices[-1]["instrument_ids"] + ["EXTRA"]), "price_partition_full_denominator"),
+                (dict(instrument_ids=prices[-1]["instrument_ids"] + [ids[0]]), "price_partition_identity_conflict"),
+                (dict(data_generation_id=requests[-1]["data_generation_id"]), "financial_price_generation_alias"),
+                (dict(required_sessions=price["required_sessions"][1:]), "price_partition_feature_session"),
+                (dict(expected_row_set_sha256="0" * 64), "feature_source_join"),
+            ):
+                validate(prices[:-1] + [dict(prices[-1], **replacements)] + requests[4:], reason)
+            label = values["labels"]["rows"][0]
+            original = label["price_generation_id"]
+            label["price_generation_id"] = prices[-1]["data_generation_id"]
+            validate(requests, "label_provider_or_source_join")
+            label.update(price_generation_id=original, available_at="2027-01-04T22:00:00Z")
+            late = validate(requests)
+            _pre_fit_check(late["labels"][0]["status"] == "IMMATURE" and
+                           not late["labels"][0]["training_eligible"] and
+                           late["label_replay_rows_sha256"] != result["label_replay_rows_sha256"],
+                           "immature label cannot enter protected replay")
 
 
 def test_pre_fit_separate_issuer_generations():
@@ -1771,6 +1848,77 @@ def test_pre_fit_public_price_reader_replay_is_not_financial_authority() -> None
     finally:holder.doCleanups()
 
 
+def test_pre_fit_partition_replay_real_reader_refuses_late_partition():
+    from tests.research_data_access_smoke import ReaderTest, DECISION, instrument, prices as bars
+
+    holder = ReaderTest("runTest")
+    holder.setUp()
+    try:
+        root = holder.root / "archive"
+        session = "2026-10-01"
+        available = session + "T20:05:00Z"
+        options = holder.real_session(session, available)
+        holder.spec["files"] = []
+
+        def add(ticker, *, source_ticker=None, bar_clock=available):
+            identity = dict(instrument(ticker), calendar="NYSE", adjustment_basis="TOTAL_RETURN",
+                            ticker=source_ticker or ticker)
+            original = holder.add_file([dict(bars(ticker)[0], session_date=session,
+                                             ticker=identity["ticker"], available_from=bar_clock)],
+                                       identity=identity)
+            generation = holder.generation()
+            holder.spec["files"] = []
+            request = dict(options, instrument_ids=[identity["instrument_id"]], consumer_id="SYNTHETIC")
+            read = holder.read(generation, purpose="training", **request)
+            return dict(request, role="prices", dataset_id=MOD.PRE_FIT_DATASETS["prices"],
+                        data_generation_id=generation, expected_row_set_sha256=read.receipt["row_set_sha256"]), original
+
+        left, _ = add("AAA")
+        right, original = add("BBB")
+        same_ticker, _ = add("DUAL", source_ticker="AAA")
+        future = "2026-10-01T20:30:00Z"
+        holder.spec["source"].update(available_from=future, collected_at=future)
+        holder.manifest["created_at"] = future
+        delayed, _ = add("DDD", bar_clock=future)
+
+        def replay(selected, error=None, observed=DECISION, *, labels=()):
+            readiness = {
+                "schema": MOD.PRE_FIT_PARTITION_BINDING_SCHEMA, "decision_time": DECISION,
+                "price_partition_features": {r["data_generation_id"]: [
+                    dict(security_id=r["instrument_ids"][0], session=session,
+                         ticker="AAA" if r is same_ticker else r["instrument_ids"][0].split(":")[-1],
+                         decision_at=available)] for r in selected},
+            }
+            with patch.object(MOD, "_v2_h1_observed_at", return_value=pd.Timestamp(observed)), \
+                    patch.object(MOD, "_prepare_pre_fit_label_replay", return_value=(labels, {}, {})):
+                try:
+                    result = MOD._replay_pre_fit_price_partitions(selected, readiness, None, root, None)
+                except (OSError, ValueError) as exc:
+                    _pre_fit_check(error is not None and error in str(exc), str(exc))
+                    return
+                _pre_fit_check(error is None and len(result) == len(selected), "all Reader partitions returned")
+                _pre_fit_check(all(item["rows"] == 1 and item["raw_source_sha256"] for item in result),
+                               "verified partition source pins")
+
+        replay([left, right])
+        replay([left, same_ticker], "price_partition_ticker_overlap")
+        replay([left, delayed], "price_partition_feature_source_clock_or_identity")
+        replay([left, right], "price_partition_source_expired", observed="2026-10-10T00:00:00Z")
+        replay([left, right], "price_partition_replay_identity",
+               labels=[dict(security_id=left["instrument_ids"][0], price_generation_id=right["data_generation_id"])])
+        with patch.object(MOD, "PRE_FIT_PRICE_READ_LIMIT", 3):
+            replay([left, right], "price_cohort_read_budget")
+        with patch.object(MOD, "PRE_FIT_PRICE_ENCODED_BUDGET", 1):
+            replay([left, right], "price_cohort_encoded_budget")
+        path = root / "shared-research-v1" / "objects" / original["sha256"]
+        path.write_bytes(path.read_bytes() + b"X")
+        replay([left, right], "HASH_MISMATCH")
+        path.unlink()
+        replay([left, right], "price_partition_archive_object_missing")
+    finally:
+        holder.doCleanups()
+
+
 def test_pre_fit_historical_financial_release_is_bound_and_fail_closed():
     """Synthetic proofs exercise the reviewed route without issuing an approval."""
     with tempfile.TemporaryDirectory() as tmp:
@@ -1855,7 +2003,9 @@ def test_pre_fit_historical_financial_release_is_bound_and_fail_closed():
 
         def prepare(*, available="2024-11-12T15:06:00Z", purpose="training",
                     primary_pin=original_pin, row_overrides=None, bad_benchmark=None,
-                    future_chart=False, late_capture=False, split_vintages=False, both_horizons=False):
+                    future_chart=False, late_capture=False, split_vintages=False, both_horizons=False,
+                    partitioned=False, omit_partition_rights=False, wrong_a6_binding=False,
+                    expires_at="2025-09-01T00:00:00Z"):
             proof = dict(schema="sec-as-filed-availability-proof-v1", accession=accession,
                          original_sha256=primary_pin, available_at=available,
                          basis="ORIGINAL_DISSEMINATION", original_observation_sha256=observation(
@@ -1876,17 +2026,35 @@ def test_pre_fit_historical_financial_release_is_bound_and_fail_closed():
                              instrument_ids=[issuer], required_sessions=["2024-11-29"],
                              required_start="2024-11-29", required_end="2024-11-29", minimum_rows=1,
                              expected_row_set_sha256=MOD.canonical_sha256(rows))
+            schema = MOD.PRE_FIT_ISSUER_BINDING_SCHEMA
+            price_scope = dict(price_generation_id=price["data_generation_id"])
+            price_rights = rights_pin
+            requested_prices = [price]
+            labels_price = {}
+            if partitioned:
+                first = dict(price, instrument_ids=[row["security_id"]], required_sessions=["2024-11-29"],
+                             required_start="2024-11-29", required_end="2024-11-29", minimum_rows=1,
+                             consumer_id="SYNTHETIC", expected_row_set_sha256="3" * 64)
+                second = dict(first, instrument_ids=["SYNTHETIC:SECOND"],
+                              data_generation_id="d" * 64, expected_row_set_sha256="4" * 64)
+                requested_prices = [first, second]
+                schema = MOD.PRE_FIT_PARTITION_BINDING_SCHEMA
+                price_scope = dict(price_partitions_sha256=MOD.canonical_sha256(requested_prices))
+                price_rights = {r["data_generation_id"]: rights_pin for r in requested_prices}
+                labels_price = dict(price_generation_id=first["data_generation_id"])
+                if omit_partition_rights:
+                    price_rights.pop(second["data_generation_id"])
             scope = dict(training_input_sha256=binding, financial_generations={issuer: generation},
-                         price_generation_id=price["data_generation_id"], benchmark_source="YF:SPY")
+                         benchmark_source="YF:SPY", **price_scope)
             rights = store("objects", dict(scope, schema="run287-historical-training-rights-v1",
-                purpose=purpose, valid_from="2025-08-01T00:00:00Z", expires_at="2025-09-01T00:00:00Z",
-                original_rights_sha256=dict.fromkeys(("prices", "benchmark", "financial"), rights_pin)))
+                purpose=purpose, valid_from="2025-08-01T00:00:00Z", expires_at=expires_at,
+                original_rights_sha256=dict(prices=price_rights, benchmark=rights_pin, financial=rights_pin)))
             benchmark = benchmark_pair([(entry, 100.0), (end, 105.0)], future_chart=future_chart,
                                        late_capture=late_capture, split_vintages=split_vintages)
             if bad_benchmark:
                 benchmark[-1].update(bad_benchmark)
-            plain_labels = [label]
-            labels = [dict(label, entry_session=entry, endpoint_row_sha256=[
+            plain_labels = [dict(label, **labels_price)]
+            labels = [dict(plain_labels[0], entry_session=entry, endpoint_row_sha256=[
                 MOD.canonical_sha256(bar) for bar in [*stock_rows, *benchmark]])]
             if both_horizons:
                 long_benchmark = benchmark_pair([(entry, 98.0), (long_end, 109.0)])
@@ -1899,7 +2067,7 @@ def test_pre_fit_historical_financial_release_is_bound_and_fail_closed():
                 benchmark.extend(long_benchmark)
             replay = store("objects", {
                 "schema": MOD.PRE_FIT_LABEL_REPLAY_SCHEMA, "training_input_sha256": binding,
-                "price_generation_id": price["data_generation_id"], "benchmark_source": "YF:SPY",
+                **price_scope, "benchmark_source": "YF:SPY",
                 "benchmark_security_id": "CUSIP:78462F103", "benchmark_adjustment_basis": "TOTAL_RETURN",
                 "labels": labels, "benchmark_rows": benchmark,
             })
@@ -1907,6 +2075,7 @@ def test_pre_fit_historical_financial_release_is_bound_and_fail_closed():
                 "schema": "run287-historical-training-a6-v1", "training_input_sha256": binding,
                 "training_rights_sha256": rights, "status": "VERIFIED_ORIGINAL_FEATURE_LABEL_REPLAY",
                 "reviewed_at": "2025-08-28T20:00:00Z",
+                **(dict(price_partitions_sha256="0" * 64) if wrong_a6_binding else price_scope),
                 "original_replay_sha256": dict(financial_features=features_pin, security_identity=identity_pin,
                                                label_availability=replay),
             })
@@ -1915,8 +2084,8 @@ def test_pre_fit_historical_financial_release_is_bound_and_fail_closed():
                 independent_a6_sha256=a6, reviewed_at="2025-08-29T18:00:00Z", expires_at="2025-09-01T00:00:00Z"))
             accepted = {"schema": MOD.PRE_FIT_FINANCIAL_REVIEW_SCHEMA, "training_input_sha256": binding,
                         "review_sha256": review}
-            readiness = {"schema": MOD.PRE_FIT_ISSUER_BINDING_SCHEMA, "training_input_sha256": binding,
-                         "decision_time": decision, "reader_requests": [price, financial],
+            readiness = {"schema": schema, "training_input_sha256": binding, **price_scope,
+                         "decision_time": decision, "reader_requests": [*requested_prices, financial],
                          "recent_mature_cohort": {"horizons_below_minimum": []},
                          "label_replay_rows_sha256": MOD.canonical_sha256(plain_labels),
                          "financial_feature_rows_sha256": {issuer: MOD.canonical_sha256([row])}}
@@ -1924,8 +2093,18 @@ def test_pre_fit_historical_financial_release_is_bound_and_fail_closed():
 
         def validate(readiness, accepted=(), expected_error=None, observed=decision, head="1" * 40,
                      replay_rows=stock_rows, expected_price_calls=0):
+            partitioned = readiness["schema"] == MOD.PRE_FIT_PARTITION_BINDING_SCHEMA
+
             def price_reader(*args, verify_labels, **kwargs):
-                verify_labels(replay_rows)
+                if partitioned:
+                    feature = dict(instrument_id=row["security_id"], ticker=row["ticker"],
+                                   session_date=row["feature_date"], available_from=row["feature_available_at"])
+                    if args[0]["data_generation_id"] == price["data_generation_id"]:
+                        verify_labels([feature, *replay_rows])
+                    else:
+                        verify_labels([dict(feature, instrument_id="SYNTHETIC:SECOND", ticker="BBB")])
+                else:
+                    verify_labels(replay_rows)
                 return {"role": "prices"}
 
             with patch.object(MOD, "git_blob_bytes", return_value=MOD.canonical_bytes(
@@ -1945,8 +2124,10 @@ def test_pre_fit_historical_financial_release_is_bound_and_fail_closed():
                     _pre_fit_check(reader.call_count == expected_price_calls, "refusal at expected stage")
                     return
                 result = MOD.replay_pre_fit_training_sources(readiness, root)
-                _pre_fit_check(reader.call_count == 1 and len(result) == 2, "both routes replay")
-                _pre_fit_check(result[1]["review_sha256"] == accepted[0]["review_sha256"], "release pin")
+                reviewed_prices = 2 if partitioned else 1
+                _pre_fit_check(reader.call_count == reviewed_prices and len(result) == reviewed_prices + 1,
+                               "both routes replay")
+                _pre_fit_check(result[-1]["review_sha256"] == accepted[0]["review_sha256"], "release pin")
 
         readiness, approved = prepare()
         validate(readiness, expected_error="HISTORICAL_FINANCIAL_TRAINING_RELEASE_MISSING")
@@ -1973,6 +2154,21 @@ def test_pre_fit_historical_financial_release_is_bound_and_fail_closed():
         validate(undersized, [approved], "insufficient_recent_mature_training_cohort")
         missing_rights, approval = prepare(purpose="research")
         validate(missing_rights, [approval], "historical_training_rights")
+        incomplete, approval = prepare(partitioned=True, omit_partition_rights=True)
+        validate(incomplete, [approval], "price_partition_rights_coverage")
+        expired, approval = prepare(partitioned=True, expires_at="2025-08-29T20:15:00Z")
+        validate(expired, [approval], "historical_training_rights", observed="2025-08-29T20:20:00Z")
+        mismatched_a6, approval = prepare(partitioned=True, wrong_a6_binding=True)
+        validate(mismatched_a6, [approval], "price_partition_independent_replay")
+        complete, approval = prepare(partitioned=True)
+        complete["price_partition_features"] = {
+            request["data_generation_id"]: [dict(security_id=request["instrument_ids"][0],
+                session=row["feature_date"], ticker=ticker, decision_at=row["decision_at"])]
+            for request, ticker in zip(complete["reader_requests"], ("AAA", "BBB"))
+        }
+        validate(complete, [approval])
+        validate(complete, [approval], "historical_label_endpoints", replay_rows=stock_rows[:1],
+                 expected_price_calls=1)
         late, approval = prepare(available="2024-11-29T18:06:00Z")
         validate(late, [approval], "historical_financial_decision_clock")
         relabelled, approval = prepare(row_overrides={"security_id": "ANOTHER-SHARE-CLASS"})
@@ -2582,6 +2778,8 @@ def main() -> int:
     test_pre_fit_separate_issuer_generations()
     test_pre_fit_mature_history_cannot_substitute_for_recent_cohort()
     test_pre_fit_public_price_reader_replay_is_not_financial_authority()
+    test_pre_fit_partitioned_cohort_keeps_the_whole_denominator()
+    test_pre_fit_partition_replay_real_reader_refuses_late_partition()
     test_pre_fit_historical_financial_release_is_bound_and_fail_closed()
     test_pre_fit_optional_timing_and_peer_actual_maturity()
     test_pre_fit_optional_21_labels_absent_remain_unknown()
