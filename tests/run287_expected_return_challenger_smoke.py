@@ -1365,6 +1365,7 @@ def _pre_fit_validate(frame, values, cfg, decision):
 def test_pre_fit_partitioned_cohort_keeps_the_whole_denominator():
     for size in (257, 606, 920):
         frame, values, cfg, decision = _pre_fit_fixture(size=size)
+        values["decisions"]["rows"][0]["action"] = "HOLD"
         price, financial = values["reader_requests"]["requests"]
         ids = price["instrument_ids"]
         prices = [dict(price, instrument_ids=ids[offset:offset + 256],
@@ -1413,6 +1414,11 @@ def test_pre_fit_partitioned_cohort_keeps_the_whole_denominator():
                        "all candidates and label statuses are preserved")
         _pre_fit_check(not result["source_admission_granted"] and not result["learning_eligible"],
                        "fixture metadata has no training authority")
+        members = [r for group in result["price_partition_features"].values() for r in group]
+        _pre_fit_check(len(members) == size * 5 and
+                       {r["selection_status"] for r in members} == set(result["selection_counts"]) and
+                       sum(r["action"] == "HOLD" for r in members) == 1,
+                       "candidate-specific selection states survive the partition join")
         if size == 920:
             reordered = validate(list(reversed(requests)))
             for key in ("training_input_sha256", "price_partitions_sha256", "label_replay_rows_sha256"):
@@ -1887,7 +1893,7 @@ def test_pre_fit_partition_replay_real_reader_refuses_late_partition():
                 "price_partition_features": {r["data_generation_id"]: [
                     dict(security_id=r["instrument_ids"][0], session=session,
                          ticker="AAA" if r is same_ticker else r["instrument_ids"][0].split(":")[-1],
-                         decision_at=available)] for r in selected},
+                         available_at=available, decision_at=future)] for r in selected},
             }
             with patch.object(MOD, "_v2_h1_observed_at", return_value=pd.Timestamp(observed)), \
                     patch.object(MOD, "_prepare_pre_fit_label_replay", return_value=(labels, {}, {})):
@@ -2163,7 +2169,8 @@ def test_pre_fit_historical_financial_release_is_bound_and_fail_closed():
         complete, approval = prepare(partitioned=True)
         complete["price_partition_features"] = {
             request["data_generation_id"]: [dict(security_id=request["instrument_ids"][0],
-                session=row["feature_date"], ticker=ticker, decision_at=row["decision_at"])]
+                session=row["feature_date"], ticker=ticker, available_at=row["feature_available_at"],
+                decision_at=row["decision_at"])]
             for request, ticker in zip(complete["reader_requests"], ("AAA", "BBB"))
         }
         validate(complete, [approval])

@@ -408,7 +408,9 @@ def validate_pre_fit_binding(frame: pd.DataFrame, binding: Mapping[str, Any],
             if partitioned:
                 partition_features.setdefault(stamp["price_generation_id"], []).append(
                     {"security_id": member["reader_instrument_ids"]["prices"], "session": key[0],
-                     "ticker": key[1], "decision_at": stamp["decision_at"]})
+                     "ticker": key[1], "selection_status": member["selection_status"],
+                     "action": actions[key]["action"],
+                     "available_at": stamp["available_at"], "decision_at": stamp["decision_at"]})
     training_input = {k: v for k, v in binding.items() if k != "code_sha"}
     partition_metadata = {}
     if partitioned:
@@ -1005,6 +1007,7 @@ def _replay_pre_fit_price_partitions(prices, readiness, label_proof, root, read_
                 if features_at_session is not None:
                     _binding_need(ticker == features_at_session["ticker"] and
                                   _binding_stamp(row["available_from"]) <=
+                                  _binding_stamp(features_at_session["available_at"]) <=
                                   _binding_stamp(features_at_session["decision_at"]),
                                   "price_partition_feature_source_clock_or_identity")
                 start, end = windows.get((ticker, security), (session, session))

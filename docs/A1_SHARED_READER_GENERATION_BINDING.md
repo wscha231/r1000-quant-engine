@@ -605,8 +605,10 @@ uses 2 to 16 existing Reader price requests. Each requested security belongs
 to one price generation for the whole bound history. The price requests
 must cover exactly the union of the full universe's security IDs. The
 standalone `YF:SPY` benchmark proof stays separate from these requests.
-The full denominator and selection counts retain unselected, blocked and
-unknown members. Missing required price scope blocks replay for the cohort.
+Each partition groups securities on the shared session grid required by the
+training Reader. The full denominator retains each candidate's selection
+status and recorded action, including held, blocked and unknown. Missing required price
+scope blocks replay for the cohort.
 
 Every feature and label pins its own `price_generation_id` and both
 original row-set hashes. The Runner records the SHA-256 of the canonical
@@ -623,7 +625,7 @@ The rights document's `original_rights_sha256.prices` maps every price
 generation to its original rights evidence hash. The price, financial and
 benchmark proof joins retain their existing purpose, expiry, original
 availability, identity and adjustment requirements. The Runner matches
-each security's decision-session price to its feature cutoff and checks
+each security's decision-session price to its feature availability and cutoff and checks
 each complete mature label's stock endpoints within that same generation.
 Overlapping price windows for different securities sharing a ticker fail
 closed. Different share classes of an issuer retain separate price IDs.
