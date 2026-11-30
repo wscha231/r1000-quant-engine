@@ -1365,7 +1365,6 @@ def _pre_fit_validate(frame, values, cfg, decision):
 def test_pre_fit_partitioned_cohort_keeps_the_whole_denominator():
     for size in (257, 606, 920):
         frame, values, cfg, decision = _pre_fit_fixture(size=size)
-        values["decisions"]["rows"][0]["action"] = "HOLD"
         price, financial = values["reader_requests"]["requests"]
         ids = price["instrument_ids"]
         prices = [dict(price, instrument_ids=ids[offset:offset + 256],
@@ -1415,9 +1414,10 @@ def test_pre_fit_partitioned_cohort_keeps_the_whole_denominator():
         _pre_fit_check(not result["source_admission_granted"] and not result["learning_eligible"],
                        "fixture metadata has no training authority")
         members = [r for group in result["price_partition_features"].values() for r in group]
-        _pre_fit_check(len(members) == size * 5 and
-                       {r["selection_status"] for r in members} == set(result["selection_counts"]) and
-                       sum(r["action"] == "HOLD" for r in members) == 1,
+        actual = {(r["session"], r["ticker"]): (r["selection_status"], r["action"]) for r in members}
+        expected = {(r["feature_date"], r["ticker"]): (r["selection_status"], r["action"])
+                    for r in values["decisions"]["rows"]}
+        _pre_fit_check(len(members) == size * 5 and actual == expected,
                        "candidate-specific selection states survive the partition join")
         if size == 920:
             reordered = validate(list(reversed(requests)))
