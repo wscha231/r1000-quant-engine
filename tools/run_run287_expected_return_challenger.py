@@ -51,6 +51,8 @@ SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
 REPOSITORY = "wscha231/r1000-quant-engine"
 PRE_FIT_BINDING_SCHEMA = "run287-stock-leader-pre-fit-binding-v1"
 PRE_FIT_ISSUER_BINDING_SCHEMA = "run287-stock-leader-pre-fit-binding-v2"
+PRE_FIT_PARTITION_BINDING_SCHEMA = "run287-stock-leader-pre-fit-binding-v3"
+PRE_FIT_HISTORICAL_SCHEMAS = {PRE_FIT_ISSUER_BINDING_SCHEMA, PRE_FIT_PARTITION_BINDING_SCHEMA}
 PRE_FIT_MAX_FILE = 64 * 1024 * 1024
 PRE_FIT_MAX_TOTAL = 128 * 1024 * 1024
 PRE_FIT_MAX_FEATURE_STORE = 32 * 1024 * 1024
@@ -62,6 +64,13 @@ PRE_FIT_TRAINING_REGISTRY = "data_static/research_dataset_registry_v1.json"
 PRE_FIT_FINANCIAL_REVIEW_SCHEMA = "run287-reviewed-historical-training-v1"
 PRE_FIT_FINANCIAL_GENERATION_SCHEMA = "run287-as-filed-financial-training-v1"
 PRE_FIT_LABEL_REPLAY_SCHEMA = "run287-historical-label-replay-v1"
+PRE_FIT_MAX_PRICE_PARTITIONS = 16
+PRE_FIT_PRICE_ENCODED_BUDGET = 2 * 1024**3
+PRE_FIT_PRICE_READ_LIMIT = 32768
+PRE_FIT_PRICE_REQUEST_FIELDS = {
+    "role", "dataset_id", "data_generation_id", "instrument_ids", "required_start", "required_end",
+    "minimum_rows", "required_sessions", "consumer_id", "expected_row_set_sha256",
+}
 EX_POST_FEATURE_RE = re.compile(r"(^|_)(onset|peak|phase_offset|event_selected|hold_18m)(_|$)", re.I)
 
 
@@ -97,19 +106,37 @@ def _binding_features(row: Mapping[str, Any], names: list[str]) -> str:
     return canonical_sha256({name: json_clean(row.get(name)) for name in names})
 
 
+def _pre_fit_price_partitions(prices):
+    _binding_need(2 <= len(prices) <= PRE_FIT_MAX_PRICE_PARTITIONS, "price_partition_count")
+    ordered = sorted(prices, key=lambda request: request["data_generation_id"])
+    by_instrument = {}
+    for request in ordered:
+        _binding_need(set(request) == PRE_FIT_PRICE_REQUEST_FIELDS, "price_partition_request_fields")
+        sessions = request["required_sessions"]
+        _binding_need(type(sessions) is list and bool(sessions) and all(
+            type(day) is str and re.fullmatch(r"\d{4}-\d{2}-\d{2}", day) for day in sessions
+        ) and sessions == sorted(set(sessions)), "price_partition_sessions")
+        for instrument in request["instrument_ids"]:
+            _binding_need(instrument not in by_instrument, "price_partition_identity_conflict")
+            by_instrument[instrument] = request
+    _binding_need(len({r["data_generation_id"] for r in ordered}) == len(ordered), "duplicate_price_generation")
+    return ordered, by_instrument
+
+
 def _pre_fit_source_bindings(requests, universe, schema):
     """Bind metadata to the full denominator before either features or labels are used."""
-    scoped = schema == PRE_FIT_ISSUER_BINDING_SCHEMA
-    # V2 descriptors are metadata, already subject to the reference byte cap.
-    # The cohort can require a distinct generation for each of its issuers.
+    scoped = schema in PRE_FIT_HISTORICAL_SCHEMAS
+    partitioned = schema == PRE_FIT_PARTITION_BINDING_SCHEMA
+    price_limit = PRE_FIT_MAX_PRICE_PARTITIONS if partitioned else 1
+    # Metadata is already subject to the reference byte cap, including issuers.
     _binding_need(type(requests) is list and
-                  1 <= len(requests) <= (min(len(universe), PRE_FIT_MAX_ROWS) + 1 if scoped else 8),
+                  1 <= len(requests) <= (min(len(universe), PRE_FIT_MAX_ROWS) + price_limit if scoped else 8),
                   "reader_requests")
     price_instruments = set()
     issuer_instruments = {}
     instrument_owners = {}
     price_owners = {}
-    for (feature_date, _), member in universe.items():
+    for (feature_date, ticker), member in universe.items():
         ids = member["reader_instrument_ids"]
         issuer = member["issuer_id"]
         price_instruments.add(ids["prices"])
@@ -117,13 +144,14 @@ def _pre_fit_source_bindings(requests, universe, schema):
         if scoped:
             owner = instrument_owners.setdefault(ids["financial"], issuer)
             _binding_need(owner == issuer, "financial_instrument_issuer_conflict")
-            price_owner = price_owners.setdefault((feature_date, ids["prices"]), issuer)
-            _binding_need(price_owner == issuer, "price_instrument_issuer_conflict")
+            owner = (issuer, ticker if partitioned else None)
+            price_owner = price_owners.setdefault((feature_date, ids["prices"]), owner)
+            _binding_need(price_owner[0] == issuer, "price_instrument_issuer_conflict")
+            _binding_need(price_owner[1] == owner[1], "price_partition_ticker_conflict")
 
     if scoped:
-        _binding_need(len(requests) <= len(issuer_instruments) + 1, "reader_requests")
-    price_hash = None
-    price_generation = None
+        _binding_need(len(requests) <= len(issuer_instruments) + price_limit, "reader_requests")
+    prices = []
     financial = {}
     generations = set()
     for request in requests:
@@ -140,10 +168,11 @@ def _pre_fit_source_bindings(requests, universe, schema):
                       bool(request["required_sessions"]), "reader_identity_sessions")
         instruments = set(ids)
         if role == "prices":
-            _binding_need(price_hash is None and (not scoped or "issuer_id" not in request), "reader_component_roles")
-            _binding_need(price_instruments <= instruments, "reader_denominator_identity")
-            price_hash = request["expected_row_set_sha256"]
-            price_generation = request["data_generation_id"]
+            _binding_need((partitioned or not prices) and (not scoped or "issuer_id" not in request),
+                          "reader_component_roles")
+            prices.append(request)
+            if not partitioned:
+                _binding_need(price_instruments <= instruments, "reader_denominator_identity")
         elif scoped:
             issuer = request.get("issuer_id")
             _binding_need(type(issuer) is str and issuer in issuer_instruments and issuer not in financial,
@@ -158,17 +187,32 @@ def _pre_fit_source_bindings(requests, universe, schema):
             _binding_need(all(members <= instruments for members in issuer_instruments.values()),
                           "reader_denominator_identity")
             financial = dict.fromkeys(issuer_instruments, (request["expected_row_set_sha256"], None))
-    _binding_need(price_hash is not None and financial.keys() == issuer_instruments.keys(),
+    _binding_need(bool(prices) and financial.keys() == issuer_instruments.keys(),
                   "financial_and_price_origins_required")
-    _binding_need(price_generation not in generations, "financial_price_generation_alias")
-    return {issuer: ({"prices": price_hash, "financial": rows_hash}, generation)
+    _binding_need(not generations.intersection(r["data_generation_id"] for r in prices),
+                  "financial_price_generation_alias")
+    if partitioned:
+        ordered, by_instrument = _pre_fit_price_partitions(prices)
+        _binding_need(by_instrument.keys() == price_instruments, "price_partition_full_denominator")
+        sessions = {r["data_generation_id"]: set(r["required_sessions"]) for r in ordered}
+        joined = {}
+        for key, member in universe.items():
+            price = by_instrument[member["reader_instrument_ids"]["prices"]]
+            generation = price["data_generation_id"]
+            _binding_need(key[0] in sessions[generation], "price_partition_feature_session")
+            rows_hash, financial_generation = financial[member["issuer_id"]]
+            joined[key] = ({"prices": price["expected_row_set_sha256"], "financial": rows_hash},
+                           financial_generation, generation)
+        return joined
+    return {issuer: ({"prices": prices[0]["expected_row_set_sha256"], "financial": rows_hash}, generation)
             for issuer, (rows_hash, generation) in financial.items()}
 
 
 def _matches_pre_fit_sources(row, expected):
-    hashes, generation = expected
+    hashes, generation, *partition = expected
     return (row.get("source_row_sets") == hashes and
-            (generation is None or row.get("financial_generation_id") == generation))
+            (generation is None or row.get("financial_generation_id") == generation) and
+            (not partition or row.get("price_generation_id") == partition[0]))
 
 
 def validate_pre_fit_binding(frame: pd.DataFrame, binding: Mapping[str, Any],
@@ -184,7 +228,8 @@ def validate_pre_fit_binding(frame: pd.DataFrame, binding: Mapping[str, Any],
     validate_contract(contract)  # Immutable V1 bytes/digest and feature roles.
     fields = {"schema", "decision_time", "feature_store_sha256", "contract_sha256", "code_sha", "refs"}
     _binding_need(type(binding) is dict and set(binding) == fields and
-                  binding["schema"] in (PRE_FIT_BINDING_SCHEMA, PRE_FIT_ISSUER_BINDING_SCHEMA), "schema")
+                  binding["schema"] in PRE_FIT_HISTORICAL_SCHEMAS | {PRE_FIT_BINDING_SCHEMA}, "schema")
+    partitioned = binding["schema"] == PRE_FIT_PARTITION_BINDING_SCHEMA
     _binding_need(binding["feature_store_sha256"] == feature_store_sha256 and
                   SHA256_RE.fullmatch(feature_store_sha256) is not None, "feature_store_hash")
     _binding_need(binding["contract_sha256"] == EXPECTED_CONTRACT_SHA256 and
@@ -257,10 +302,12 @@ def validate_pre_fit_binding(frame: pd.DataFrame, binding: Mapping[str, Any],
                       "feature_availability")
         _binding_need(clock.get("feature_sha256") == _binding_features(row, features), "feature_row_hash")
     requests = values["reader_requests"].get("requests")
-    by_issuer = _pre_fit_source_bindings(requests, universe, binding["schema"])
+    sources = _pre_fit_source_bindings(requests, universe, binding["schema"])
+    def expected_source(key):
+        return sources[key if partitioned else universe[key]["issuer_id"]]
+
     for key, clock in clocks.items():
-        expected = by_issuer[universe[key]["issuer_id"]]
-        _binding_need(_matches_pre_fit_sources(clock, expected), "feature_source_join")
+        _binding_need(_matches_pre_fit_sources(clock, expected_source(key)), "feature_source_join")
     label_rows = values["labels"].get("rows")
     _binding_need(type(label_rows) is list, "label_rows")
     labels = {(_binding_key(row), row.get("horizon")): row for row in label_rows}
@@ -275,7 +322,7 @@ def validate_pre_fit_binding(frame: pd.DataFrame, binding: Mapping[str, Any],
         row, spec = records[key], contract["horizons"][str(horizon)]
         _binding_need(label.get("benchmark_identity") == contract["data_policy"]["canonical_benchmark"] and
                       label.get("benchmark_source") == contract["data_policy"]["canonical_benchmark_source"] and
-                      _matches_pre_fit_sources(label, by_issuer[universe[key]["issuer_id"]]), "label_provider_or_source_join")
+                      _matches_pre_fit_sources(label, expected_source(key)), "label_provider_or_source_join")
         required = ("stock_return", "benchmark_return", "stock_label_end", "benchmark_label_end")
         original = {name: json_clean(row[spec[name]]) for name in required}
         _binding_need(all(json_clean(label.get(name)) == original[name] for name in required), "label_original")
@@ -289,11 +336,13 @@ def validate_pre_fit_binding(frame: pd.DataFrame, binding: Mapping[str, Any],
             _binding_need(label_closes[end] <= available,
                           "label_availability")
             status = "MATURE" if available < decision else "IMMATURE"
-            if status == "MATURE" and binding["schema"] == PRE_FIT_ISSUER_BINDING_SCHEMA:
+            if status == "MATURE" and binding["schema"] in PRE_FIT_HISTORICAL_SCHEMAS:
                 labels_to_replay.append(dict(
                     feature_date=key[0], ticker=key[1], horizon=horizon,
                     security_id=universe[key]["reader_instrument_ids"]["prices"],
                     **original, available_at=available.isoformat()))
+                if partitioned:
+                    labels_to_replay[-1]["price_generation_id"] = label["price_generation_id"]
         else:
             _binding_need(label.get("available_at") is None, "unknown_label_not_mature")
             status = "UNKNOWN"
@@ -345,8 +394,8 @@ def validate_pre_fit_binding(frame: pd.DataFrame, binding: Mapping[str, Any],
                   all(type(experiment.get(name)) is str and SHA256_RE.fullmatch(experiment[name]) is not None
                       for name in ("experiment_ledger_sha256", "do_not_repeat_sha256")), "experiment_original_refs")
     latest_feature_date = max(key[0] for key in records)
-    financial_rows = {}
-    if binding["schema"] == PRE_FIT_ISSUER_BINDING_SCHEMA:
+    financial_rows, partition_features = {}, {}
+    if binding["schema"] in PRE_FIT_HISTORICAL_SCHEMAS:
         for key in sorted(records):
             member, stamp = universe[key], clocks[key]
             financial_rows.setdefault(member["issuer_id"], []).append({
@@ -356,11 +405,28 @@ def validate_pre_fit_binding(frame: pd.DataFrame, binding: Mapping[str, Any],
                 "decision_at": stamp["decision_at"], "feature_available_at": stamp["available_at"],
                 "feature_sha256": stamp["feature_sha256"],
             })
+            if partitioned:
+                partition_features.setdefault(stamp["price_generation_id"], []).append(
+                    {"security_id": member["reader_instrument_ids"]["prices"], "session": key[0],
+                     "ticker": key[1], "selection_status": member["selection_status"],
+                     "action": actions[key]["action"],
+                     "available_at": stamp["available_at"], "decision_at": stamp["decision_at"]})
+    training_input = {k: v for k, v in binding.items() if k != "code_sha"}
+    partition_metadata = {}
+    if partitioned:
+        prices, _ = _pre_fit_price_partitions([r for r in requests if r["role"] == "prices"])
+        partition_metadata = {"price_partitions_sha256": canonical_sha256(prices),
+                              "price_partition_features": partition_features}
+        # Retain the exact reference bytes in binding_sha256 and reference_sha256.
+        # Release identity depends on request content, not serialization order.
+        normalized_requests = sorted(requests, key=lambda r: (r["role"], r["data_generation_id"]))
+        training_input["refs"] = dict(training_input["refs"], reader_requests={
+            "canonical_sha256": canonical_sha256(normalized_requests)})
     return {"schema": binding["schema"], "status": "PRE_FIT_METADATA_BOUND_NOT_TRAINING_ADMISSION",
             "binding_sha256": canonical_sha256(binding), "decision_time": binding["decision_time"],
             # The registry commit cannot be an input to the approval it contains.
             # The exact execution SHA is still verified by load_pre_fit_binding.
-            "training_input_sha256": canonical_sha256({k: v for k, v in binding.items() if k != "code_sha"}),
+            "training_input_sha256": canonical_sha256(training_input),
             "denominator_rows": len(asof_frame), "outside_decision_prefix_rows": len(frame)-len(asof_frame),
             "selection_counts": counts, "prepared_rows": len(prepared), "labels":label_statuses,
             "training_cohort_sha256":canonical_sha256(sorted(training_examples,key=lambda r:(r["feature_date"],r["ticker"],r["horizon"]))),
@@ -383,7 +449,8 @@ def validate_pre_fit_binding(frame: pd.DataFrame, binding: Mapping[str, Any],
                              "feature_projected_decoded_bytes": PRE_FIT_MAX_DECODED,
                              "feature_max_rows": PRE_FIT_MAX_ROWS},
             "universe_completeness_certified": False,
-            "model_fit": False, "learning_eligible": False, "long_hold_252_audit_only": True}
+            "model_fit": False, "learning_eligible": False, "long_hold_252_audit_only": True,
+            **partition_metadata}
 
 
 def _binding_local_file(root: Path, relative: str, limit: int) -> Path:
@@ -525,7 +592,7 @@ def apply_pre_fit_label_clocks(prepared: pd.DataFrame, readiness: Mapping[str, A
 
 
 def replay_pre_fit_price_source(request: Mapping[str, Any], *, decision_time: str,
-                                root: str | Path, verify_labels=None) -> dict:
+                                root: str | Path, verify_labels=None, partition_transport=None) -> dict:
     """Reuse the public Reader's actual training admission; never trust a DTO flag.
 
     No restore, new generation, provider or collector. Research-only financial
@@ -536,11 +603,10 @@ def replay_pre_fit_price_source(request: Mapping[str, Any], *, decision_time: st
     from tools.macro_research_checkpoint import LocalTransport
     root = Path(root)
     _binding_need(root.is_dir() and not any(p.is_symlink() for p in (root, *root.parents)), "reader_root")
-    fields = {"role", "dataset_id", "data_generation_id", "instrument_ids", "required_start", "required_end",
-              "minimum_rows", "required_sessions", "consumer_id", "expected_row_set_sha256"}
-    _binding_need(set(request) == fields and request["role"] == "prices" and
+    _binding_need(set(request) == PRE_FIT_PRICE_REQUEST_FIELDS and request["role"] == "prices" and
                   request["dataset_id"] == PRE_FIT_DATASETS["prices"], "reader_role_dataset_identity")
-    reader = access.ResearchDataReader(LocalTransport(root))
+    reader = access.ResearchDataReader(
+        LocalTransport(root) if partition_transport is None else partition_transport)
     result = reader.read(request["dataset_id"], request["data_generation_id"],
             decision_time=decision_time, purpose="training",
             instrument_ids=request["instrument_ids"], required_start=request["required_start"],
@@ -554,6 +620,9 @@ def replay_pre_fit_price_source(request: Mapping[str, Any], *, decision_time: st
                       receipt["pit_status"] == "VERIFIED" and receipt["requested_session_coverage_verified"] is True and
                       receipt["required_sessions_sha256"] == access.digest(access.encoded(request["required_sessions"])),
                       "training_reader_original_join")
+    if partition_transport is not None:
+        _binding_need(_v2_h1_observed_at() <= _binding_stamp(receipt["source_expires_at"]),
+                      "price_partition_source_expired")
     if verify_labels is not None:
         manifest = _binding_json(access.read_object(
             reader.transport, f"{access.PREFIX_V1}/generations/{receipt['data_generation_id']}",
@@ -563,9 +632,43 @@ def replay_pre_fit_price_source(request: Mapping[str, Any], *, decision_time: st
             for dataset in manifest["datasets"] for item in dataset["files"]
             if item["instrument"]["instrument_id"] in selected_ids), "historical_label_stock_price_basis")
         verify_labels(result.rows)
-    return dict(role=request["role"], generation=receipt["data_generation_id"],
+    summary = dict(role=request["role"], generation=receipt["data_generation_id"],
             row_set_sha256=receipt["row_set_sha256"], receipt_sha256=hashlib.sha256(result.receipt_bytes).hexdigest(),
             consumer_id=receipt["consumer_id"], scope="PUBLIC_READER_TRAINING_BYTES_ONLY")
+    if partition_transport is not None:
+        summary.update(request_sha256=canonical_sha256(request), rows=receipt["rows"],
+                       raw_source_sha256=list(receipt["raw_source_sha256"]),
+                       source_receipt_sha256=receipt["source_receipt_sha256"],
+                       source_expires_at=receipt["source_expires_at"])
+    return summary
+
+
+def _pre_fit_partition_transport(root):
+    from tools.macro_research_checkpoint import LocalTransport, MAX_OBJECT, relative, safe_path
+    from tools.research_data_access import check
+
+    class BoundedTransport(LocalTransport):
+        """Count actual physical reads, including manifests and pinned Lake metadata."""
+        bytes_read = 0
+        read_calls = 0
+
+        def read(self, path):
+            check(self.read_calls < PRE_FIT_PRICE_READ_LIMIT, "price_cohort_read_budget")
+            self.read_calls += 1
+            selected = safe_path(self.root / relative(path))
+            limit = min(MAX_OBJECT, PRE_FIT_PRICE_ENCODED_BUDGET - self.bytes_read)
+            check(selected.is_file(), "price_partition_archive_object_missing")
+            size = selected.stat().st_size
+            check(0 < size <= limit, "price_cohort_encoded_budget")
+            with selected.open("rb") as stream:
+                raw = stream.read(min(size + 1, limit))
+                check(len(raw) == os.fstat(stream.fileno()).st_size == size, "price_partition_archive_size")
+            self.bytes_read += len(raw)
+            return raw
+
+    root = Path(root)
+    _binding_need(root.is_dir() and not any(p.is_symlink() for p in (root, *root.parents)), "reader_root")
+    return BoundedTransport(root)
 
 
 def _pre_fit_training_review(readiness, prices, financial, read_object):
@@ -590,13 +693,17 @@ def _pre_fit_training_review(readiness, prices, financial, read_object):
     _binding_need(git_head() == registry_head, "historical_training_exact_default_branch_required")
     pin = approved[0]["review_sha256"]
     review = _binding_json(read_object("objects", pin))
-    price_generation = prices["data_generation_id"]
+    partitioned = readiness["schema"] == PRE_FIT_PARTITION_BINDING_SCHEMA
+    scope_key = "price_partitions_sha256" if partitioned else "price_generation_id"
+    price_scope = canonical_sha256(prices) if partitioned else prices[0]["data_generation_id"]
+    if partitioned:
+        _binding_need(readiness[scope_key] == price_scope, "price_partition_binding_hash")
     _binding_need(review["schema"] == PRE_FIT_FINANCIAL_REVIEW_SCHEMA and
                   review["training_input_sha256"] == binding and review["purpose"] == "training" and
                   review["runner_sha256"] == git_blob_sha256(registry_head,
                       "tools/run_run287_expected_return_challenger.py") and
                   review["classification"] == "REAL_SOURCE" and review["benchmark_source"] == "YF:SPY" and
-                  review["price_generation_id"] == price_generation and review["financial_generations"] ==
+                  review[scope_key] == price_scope and review["financial_generations"] ==
                   {r["issuer_id"]: r["data_generation_id"] for r in financial}, "historical_training_review")
     decision = _binding_stamp(readiness["decision_time"])
     observed = _v2_h1_observed_at()
@@ -605,14 +712,23 @@ def _pre_fit_training_review(readiness, prices, financial, read_object):
     rights = _binding_json(read_object("objects", review["training_rights_sha256"]))
     _binding_need(rights["schema"] == "run287-historical-training-rights-v1" and
                   rights["purpose"] == "training" and rights["training_input_sha256"] == binding and
-                  rights["price_generation_id"] == price_generation and rights["benchmark_source"] == "YF:SPY" and
+                  rights[scope_key] == price_scope and rights["benchmark_source"] == "YF:SPY" and
                   rights["financial_generations"] == review["financial_generations"] and
                   _binding_stamp(rights["valid_from"]) <= decision <= observed <
                   _binding_stamp(rights["expires_at"]), "historical_training_rights")
     _binding_need(type(rights["original_rights_sha256"]) is dict and
                   set(rights["original_rights_sha256"]) == {"prices", "benchmark", "financial"},
                   "historical_training_rights_coverage")
-    for evidence in sorted(set(rights["original_rights_sha256"].values())):
+    rights_pins = rights["original_rights_sha256"]
+    evidence_pins = [rights_pins["benchmark"], rights_pins["financial"]]
+    if partitioned:
+        per_partition = rights_pins["prices"]
+        _binding_need(type(per_partition) is dict and per_partition.keys() ==
+                      {r["data_generation_id"] for r in prices}, "price_partition_rights_coverage")
+        evidence_pins.extend(per_partition.values())
+    else:
+        evidence_pins.append(rights_pins["prices"])
+    for evidence in sorted(set(evidence_pins)):
         read_object("objects", evidence)
     a6 = _binding_json(read_object("objects", review["independent_a6_sha256"]))
     _binding_need(a6["schema"] == "run287-historical-training-a6-v1" and
@@ -621,6 +737,8 @@ def _pre_fit_training_review(readiness, prices, financial, read_object):
                   a6["status"] == "VERIFIED_ORIGINAL_FEATURE_LABEL_REPLAY" and
                   _binding_stamp(a6["reviewed_at"]) <= _binding_stamp(review["reviewed_at"]),
                   "historical_training_independent_replay")
+    if partitioned:
+        _binding_need(a6[scope_key] == price_scope, "price_partition_independent_replay")
     _binding_need(type(a6["original_replay_sha256"]) is dict and set(a6["original_replay_sha256"]) ==
                   {"financial_features", "security_identity", "label_availability"},
                   "historical_training_independent_provenance")
@@ -630,11 +748,12 @@ def _pre_fit_training_review(readiness, prices, financial, read_object):
     label_proof = _binding_json(read_object("objects", proofs["label_availability"], PRE_FIT_MAX_FILE))
     _binding_need(label_proof["schema"] == PRE_FIT_LABEL_REPLAY_SCHEMA and
                   label_proof["training_input_sha256"] == binding and
-                  label_proof["price_generation_id"] == price_generation and
+                  label_proof[scope_key] == price_scope and
                   label_proof["benchmark_source"] == "YF:SPY" and
                   label_proof["benchmark_adjustment_basis"] == "TOTAL_RETURN",
                   "historical_label_benchmark_source")
-    return pin, registry_head, label_proof
+    expires_at = min(_binding_stamp(review["expires_at"]), _binding_stamp(rights["expires_at"]))
+    return pin, registry_head, label_proof, expires_at
 
 
 def _pre_fit_source_observation(proof, source, raw_pin, read_object):
@@ -733,8 +852,8 @@ def _replay_pre_fit_financial_source(request, readiness, read_object, review_pin
                 scope="PROTECTED_AS_FILED_HISTORICAL_TRAINING_REPLAY")
 
 
-def _replay_pre_fit_label_sources(proof, stock_rows, readiness, read_object):
-    """Join approved benchmark bytes and live Reader rows to every mature label."""
+def _prepare_pre_fit_label_replay(proof, readiness, read_object):
+    """Verify the shared benchmark and the exact label denominator once."""
     from zoneinfo import ZoneInfo
     from tools.run_multi_asset_leadership import parse_chart
 
@@ -800,17 +919,26 @@ def _replay_pre_fit_label_sources(proof, stock_rows, readiness, read_object):
 
     fields = ("feature_date", "ticker", "horizon", "security_id", "stock_return",
               "benchmark_return", "stock_label_end", "benchmark_label_end", "available_at")
+    if readiness["schema"] == PRE_FIT_PARTITION_BINDING_SCHEMA:
+        fields += ("price_generation_id",)
     keys = [(row["feature_date"], row["ticker"], row["horizon"]) for row in labels]
     _binding_need(keys == sorted(set(keys)) and canonical_sha256([
         {field: row[field] for field in fields} for row in labels]) == readiness["label_replay_rows_sha256"],
         "historical_label_denominator")
     entry_dates = pd.Series(sorted({key[0] for key in keys}))
     entries = dict(zip(entry_dates, expected_nyse_label_ends(entry_dates, 0)))
+    return labels, entries, by_row_hash
+
+
+def _replay_pre_fit_label_endpoints(labels, entries, by_row_hash, stock_rows, decision):
     stock_endpoints = {(r["security_id"], day) for r in labels for day in (
         r["entry_session"], pd.Timestamp(r["stock_label_end"]).date().isoformat())}
-    stocks = {(r["instrument_id"], r["session_date"]): dict(r) for r in stock_rows
-              if (r["instrument_id"], r["session_date"]) in stock_endpoints}
-    decision = _binding_stamp(readiness["decision_time"])
+    stocks = {}
+    for row in stock_rows:
+        key = (row["instrument_id"], row["session_date"])
+        if key in stock_endpoints:
+            _binding_need(key not in stocks, "historical_label_stock_row_conflict")
+            stocks[key] = dict(row)
     for row in labels:
         feature, entry = row["feature_date"], row["entry_session"]
         end = pd.Timestamp(row["stock_label_end"]).date().isoformat()
@@ -818,8 +946,11 @@ def _replay_pre_fit_label_sources(proof, stock_rows, readiness, read_object):
                       pd.Timestamp(row["benchmark_label_end"]).date().isoformat() == end,
                       "historical_label_session_pair")
         a, b = (stocks.get((row["security_id"], day)) for day in (entry, end))
-        _binding_need(a is not None and b is not None and a["ticker"] == row["ticker"] == b["ticker"],
-                      "historical_label_endpoints")
+        _binding_need(a is not None and b is not None, "historical_label_endpoints")
+        tickers = [endpoint["ticker"] for endpoint in (a, b)]
+        if "price_generation_id" in row:
+            tickers = [ticker.strip().upper().replace(".", "-") for ticker in tickers]
+        _binding_need(tickers == [row["ticker"]] * 2, "historical_label_endpoints")
         endpoint_hashes = row["endpoint_row_sha256"]
         _binding_need(type(endpoint_hashes) is list and len(endpoint_hashes) == 4 and
                       all(type(pin) is str and SHA256_RE.fullmatch(pin) for pin in endpoint_hashes) and
@@ -840,6 +971,63 @@ def _replay_pre_fit_label_sources(proof, stock_rows, readiness, read_object):
                       "historical_label_actual_availability")
 
 
+def _replay_pre_fit_label_sources(proof, stock_rows, readiness, read_object):
+    labels, entries, by_row_hash = _prepare_pre_fit_label_replay(proof, readiness, read_object)
+    _replay_pre_fit_label_endpoints(
+        labels, entries, by_row_hash, stock_rows, _binding_stamp(readiness["decision_time"]))
+
+
+def _replay_pre_fit_price_partitions(prices, readiness, label_proof, root, read_object):
+    labels, entries, benchmark = _prepare_pre_fit_label_replay(label_proof, readiness, read_object)
+    decision = _binding_stamp(readiness["decision_time"])
+    feature_refs = readiness["price_partition_features"]
+    generation_ids = {r["data_generation_id"] for r in prices}
+    _binding_need(feature_refs.keys() == generation_ids, "price_partition_feature_denominator")
+    labels_by_generation = {}
+    for label in labels:
+        labels_by_generation.setdefault(label["price_generation_id"], []).append(label)
+    _binding_need(labels_by_generation.keys() <= generation_ids, "price_partition_label_generation")
+    transport = _pre_fit_partition_transport(root)
+    receipts, ticker_windows = [], {}
+    for request in prices:
+        generation = request["data_generation_id"]
+        members = set(request["instrument_ids"])
+        partition_labels = labels_by_generation.get(generation, [])
+        features = feature_refs[generation]
+        _binding_need({row["security_id"] for row in features} == members and
+                      all(row["security_id"] in members for row in partition_labels),
+                      "price_partition_replay_identity")
+
+        def verify_partition(rows):
+            pending = {(r["security_id"], r["session"]): r for r in features}
+            _binding_need(len(pending) == len(features), "price_partition_feature_identity")
+            windows = {}
+            for row in rows:
+                security, session = row["instrument_id"], row["session_date"]
+                ticker = row["ticker"].strip().upper().replace(".", "-")
+                features_at_session = pending.pop((security, session), None)
+                if features_at_session is not None:
+                    _binding_need(ticker == features_at_session["ticker"] and
+                                  _binding_stamp(row["available_from"]) <=
+                                  _binding_stamp(features_at_session["available_at"]) <=
+                                  _binding_stamp(features_at_session["decision_at"]),
+                                  "price_partition_feature_source_clock_or_identity")
+                start, end = windows.get((ticker, security), (session, session))
+                windows[ticker, security] = min(start, session), max(end, session)
+            _binding_need(not pending, "price_partition_missing_feature_rows")
+            for (ticker, security), (start, end) in windows.items():
+                intervals = ticker_windows.setdefault(ticker, [])
+                _binding_need(all(other == security or end < left or start > right
+                                  for other, left, right in intervals), "price_partition_ticker_overlap")
+                intervals.append((security, start, end))
+            _replay_pre_fit_label_endpoints(partition_labels, entries, benchmark, rows, decision)
+
+        receipts.append(replay_pre_fit_price_source(
+            request, decision_time=readiness["decision_time"], root=root,
+            verify_labels=verify_partition, partition_transport=transport))
+    return receipts
+
+
 def replay_pre_fit_training_sources(readiness: Mapping[str, Any], root: str | Path) -> list[dict]:
     requests = readiness["reader_requests"]
     for request in requests:
@@ -847,13 +1035,20 @@ def replay_pre_fit_training_sources(readiness: Mapping[str, Any], root: str | Pa
                       request.get("dataset_id") == PRE_FIT_DATASETS[request["role"]], "reader_role_dataset_identity")
     financial = [request for request in requests if request["role"] == "financial"]
     prices = [request for request in requests if request["role"] == "prices"]
+    partitioned = readiness.get("schema") == PRE_FIT_PARTITION_BINDING_SCHEMA
     if not financial:
+        _binding_need(not partitioned, "financial_and_price_origins_required")
         return [replay_pre_fit_price_source(r, decision_time=readiness["decision_time"], root=root)
                 for r in prices]
     # Legacy and research-only CompanyFacts generations are never converted.
-    _binding_need(readiness.get("schema") == PRE_FIT_ISSUER_BINDING_SCHEMA,
+    _binding_need(readiness.get("schema") in PRE_FIT_HISTORICAL_SCHEMAS,
                   "FINANCIAL_TRAINING_ADMISSION_UNSUPPORTED")
-    _binding_need(len(prices) == 1, "historical_training_price_request")
+    if partitioned:
+        prices, _ = _pre_fit_price_partitions(prices)
+        _binding_need(not {r["data_generation_id"] for r in prices}.intersection(
+            r["data_generation_id"] for r in financial), "financial_price_generation_alias")
+    else:
+        _binding_need(len(prices) == 1, "historical_training_price_request")
     _binding_need(readiness["recent_mature_cohort"]["horizons_below_minimum"] == [],
                   "insufficient_recent_mature_training_cohort")
     total = 0
@@ -871,8 +1066,16 @@ def replay_pre_fit_training_sources(readiness: Mapping[str, Any], root: str | Pa
         total += len(raw)
         return raw
 
-    review_pin, registry_head, label_proof = _pre_fit_training_review(readiness, prices[0], financial, read_object)
+    review_pin, registry_head, label_proof, expires_at = _pre_fit_training_review(
+        readiness, prices, financial, read_object)
     receipts = [_replay_pre_fit_financial_source(r, readiness, read_object, review_pin) for r in financial]
+    if partitioned:
+        price_receipts = _replay_pre_fit_price_partitions(prices, readiness, label_proof, root, read_object)
+        expires_at = min([expires_at, *(_binding_stamp(r["source_expires_at"]) for r in price_receipts)])
+        _binding_need(_v2_h1_observed_at() < expires_at, "price_partition_training_expired")
+        return [dict(price, training_review_sha256=review_pin, review_registry_head=registry_head,
+                     training_expires_at=expires_at.isoformat(),
+                     price_partitions_sha256=readiness["price_partitions_sha256"]) for price in price_receipts] + receipts
     def verify_labels(stock_rows):
         _replay_pre_fit_label_sources(label_proof, stock_rows, readiness, read_object)
     price = replay_pre_fit_price_source(
@@ -3140,6 +3343,11 @@ def run(args: argparse.Namespace) -> dict[str, Any]:
             contract=contract,
             inputs=inputs,
         )
+    if binding_readiness is not None and binding_readiness["schema"] == PRE_FIT_PARTITION_BINDING_SCHEMA:
+        expiry = binding_readiness["training_reader_replay"][0]["training_expires_at"]
+        if _v2_h1_observed_at() >= _binding_stamp(expiry):
+            return blocked_artifacts(output_dir, blockers=["price_partition_training_expired"],
+                                     contract=contract, inputs=inputs)
     predictions, audit, latest_models = walk_forward_predictions(prepared, contract)
     if predictions.empty:
         return blocked_artifacts(

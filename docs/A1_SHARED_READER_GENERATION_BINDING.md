@@ -597,3 +597,47 @@ The registry head used by replay must match the canonical U0 artifact before
 fit. The original walk-forward, cohort controls and downstream release
 requirements still apply. This path cannot admit the research-date SEC
 packet or the forward archival CompanyFacts Reader.
+
+### Partitioned Run287 V3 price replay
+
+`run287-stock-leader-pre-fit-binding-v3` keeps the V2 issuer requests and
+uses 2 to 16 existing Reader price requests. Each requested security belongs
+to one price generation for the whole bound history. The price requests
+must cover exactly the union of the full universe's security IDs. The
+standalone `YF:SPY` benchmark proof stays separate from these requests.
+Each partition groups securities on the shared session grid required by the
+training Reader. The full denominator retains each candidate's selection
+status and recorded action, including held, blocked and unknown. Missing required price
+scope blocks replay for the cohort.
+
+Every feature and label pins its own `price_generation_id` and both
+original row-set hashes. The Runner records the SHA-256 of the canonical
+list of full price requests ordered by generation as
+`price_partitions_sha256`. The original request ref is still byte-verified.
+The normalized training input hash replaces just that ref with the
+canonical full request list hash ordered by role and generation.
+`price_partitions_sha256` is a request binding and each Reader receipt
+continues to carry its original row-set hash.
+
+The existing protected review, rights document, independent A6 replay and
+label proof all carry that partition digest and the training input hash.
+The rights document's `original_rights_sha256.prices` maps every price
+generation to its original rights evidence hash. The price, financial and
+benchmark proof joins retain their existing purpose, expiry, original
+availability, identity and adjustment requirements. The Runner matches
+each security's decision-session price to its feature availability and cutoff and checks
+each complete mature label's stock endpoints within that same generation.
+Overlapping price windows for different securities sharing a ticker fail
+closed. Different share classes of an issuer retain separate price IDs.
+
+Price reads are sequential, retaining only receipts and ticker ranges
+across partitions. Existing per-generation ceilings still apply. The
+16-generation cap bounds the sum to 4,096 declared files, 16 million
+decoded rows and 4 GiB decoded bytes. Physical price archive I/O is capped
+at 2 GiB encoded bytes and 32,768 reads across those generations. The
+existing 128 MiB protected proof budget and feature projection limits are
+separate and unchanged. A failure in any partition prevents the complete
+replay receipt. The earliest price-source, rights or review expiry is
+checked again after the replay and before a fit could start.
+V1 and V2 retain their single-generation format. No
+production training release is introduced by this contract change.
