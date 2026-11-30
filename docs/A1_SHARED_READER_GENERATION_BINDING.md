@@ -637,5 +637,7 @@ decoded rows and 4 GiB decoded bytes. Physical price archive I/O is capped
 at 2 GiB encoded bytes and 32,768 reads across those generations. The
 existing 128 MiB protected proof budget and feature projection limits are
 separate and unchanged. A failure in any partition prevents the complete
-replay receipt. V1 and V2 retain their single-generation format. No
+replay receipt. The earliest price-source, rights or review expiry is
+checked again after the replay and before a fit could start.
+V1 and V2 retain their single-generation format. No
 production training release is introduced by this contract change.

@@ -638,7 +638,8 @@ def replay_pre_fit_price_source(request: Mapping[str, Any], *, decision_time: st
     if partition_transport is not None:
         summary.update(request_sha256=canonical_sha256(request), rows=receipt["rows"],
                        raw_source_sha256=list(receipt["raw_source_sha256"]),
-                       source_receipt_sha256=receipt["source_receipt_sha256"])
+                       source_receipt_sha256=receipt["source_receipt_sha256"],
+                       source_expires_at=receipt["source_expires_at"])
     return summary
 
 
@@ -751,7 +752,8 @@ def _pre_fit_training_review(readiness, prices, financial, read_object):
                   label_proof["benchmark_source"] == "YF:SPY" and
                   label_proof["benchmark_adjustment_basis"] == "TOTAL_RETURN",
                   "historical_label_benchmark_source")
-    return pin, registry_head, label_proof
+    expires_at = min(_binding_stamp(review["expires_at"]), _binding_stamp(rights["expires_at"]))
+    return pin, registry_head, label_proof, expires_at
 
 
 def _pre_fit_source_observation(proof, source, raw_pin, read_object):
@@ -1064,11 +1066,15 @@ def replay_pre_fit_training_sources(readiness: Mapping[str, Any], root: str | Pa
         total += len(raw)
         return raw
 
-    review_pin, registry_head, label_proof = _pre_fit_training_review(readiness, prices, financial, read_object)
+    review_pin, registry_head, label_proof, expires_at = _pre_fit_training_review(
+        readiness, prices, financial, read_object)
     receipts = [_replay_pre_fit_financial_source(r, readiness, read_object, review_pin) for r in financial]
     if partitioned:
         price_receipts = _replay_pre_fit_price_partitions(prices, readiness, label_proof, root, read_object)
+        expires_at = min([expires_at, *(_binding_stamp(r["source_expires_at"]) for r in price_receipts)])
+        _binding_need(_v2_h1_observed_at() < expires_at, "price_partition_training_expired")
         return [dict(price, training_review_sha256=review_pin, review_registry_head=registry_head,
+                     training_expires_at=expires_at.isoformat(),
                      price_partitions_sha256=readiness["price_partitions_sha256"]) for price in price_receipts] + receipts
     def verify_labels(stock_rows):
         _replay_pre_fit_label_sources(label_proof, stock_rows, readiness, read_object)
@@ -3337,6 +3343,11 @@ def run(args: argparse.Namespace) -> dict[str, Any]:
             contract=contract,
             inputs=inputs,
         )
+    if binding_readiness is not None and binding_readiness["schema"] == PRE_FIT_PARTITION_BINDING_SCHEMA:
+        expiry = binding_readiness["training_reader_replay"][0]["training_expires_at"]
+        if _v2_h1_observed_at() >= _binding_stamp(expiry):
+            return blocked_artifacts(output_dir, blockers=["price_partition_training_expired"],
+                                     contract=contract, inputs=inputs)
     predictions, audit, latest_models = walk_forward_predictions(prepared, contract)
     if predictions.empty:
         return blocked_artifacts(

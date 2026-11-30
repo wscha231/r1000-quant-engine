@@ -2098,7 +2098,7 @@ def test_pre_fit_historical_financial_release_is_bound_and_fail_closed():
             return readiness, accepted
 
         def validate(readiness, accepted=(), expected_error=None, observed=decision, head="1" * 40,
-                     replay_rows=stock_rows, expected_price_calls=0):
+                     replay_rows=stock_rows, expected_price_calls=0, replay_completed_at=None):
             partitioned = readiness["schema"] == MOD.PRE_FIT_PARTITION_BINDING_SCHEMA
 
             def price_reader(*args, verify_labels, **kwargs):
@@ -2111,14 +2111,15 @@ def test_pre_fit_historical_financial_release_is_bound_and_fail_closed():
                         verify_labels([dict(feature, instrument_id="SYNTHETIC:SECOND", ticker="BBB")])
                 else:
                     verify_labels(replay_rows)
-                return {"role": "prices"}
+                return {"role": "prices", "source_expires_at": "2025-09-03T00:00:00Z"}
 
             with patch.object(MOD, "git_blob_bytes", return_value=MOD.canonical_bytes(
                     dict(registry, reviewed_run287_training_releases=list(accepted)))), \
                     patch.object(MOD, "git_default_branch_sha", return_value="1" * 40), \
                     patch.object(MOD, "git_head", return_value=head), \
                     patch.object(MOD, "git_blob_sha256", return_value="d" * 64), \
-                    patch.object(MOD, "_v2_h1_observed_at", return_value=pd.Timestamp(observed)), \
+                    patch.object(MOD, "_v2_h1_observed_at",
+                                 side_effect=[pd.Timestamp(observed), pd.Timestamp(replay_completed_at or observed)]), \
                     patch.object(MOD, "replay_pre_fit_price_source", side_effect=price_reader) as reader:
                 if expected_error is not None:
                     try:
@@ -2174,6 +2175,8 @@ def test_pre_fit_historical_financial_release_is_bound_and_fail_closed():
             for request, ticker in zip(complete["reader_requests"], ("AAA", "BBB"))
         }
         validate(complete, [approval])
+        validate(complete, [approval], "price_partition_training_expired", expected_price_calls=2,
+                 replay_completed_at="2025-09-01T00:00:00Z")
         validate(complete, [approval], "historical_label_endpoints", replay_rows=stock_rows[:1],
                  expected_price_calls=1)
         late, approval = prepare(available="2024-11-29T18:06:00Z")
