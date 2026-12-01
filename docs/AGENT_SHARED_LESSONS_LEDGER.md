@@ -1,5 +1,18 @@
 # Agent Shared Lessons Ledger
 
+### 2026-12-01 — Bind a new Source completion to the existing A4 consumer
+
+- A successful Source refresh does not update A4's fixed bundle or checkpoint
+  pins. Preserve the scheduled pins while accepting one explicitly reviewed,
+  current manual control through the existing price consumer.
+- The old A4 snapshot and the standing Source can use different journals.
+  Bind the original Source control bytes and its checkpoint hash before
+  selecting that existing journal; retain A4's authenticated root, owner and
+  analysis folder. A Source head and its later A4 receiving head are distinct.
+- Enforce current session, Source/receiver run identity, expiry and input
+  readback before publication. A 261-row split-price history still does not
+  certify TOTAL_RETURN, Native risk, a validated ER model or portfolio approval.
+
 ### 2026-12-01 — Connect private Context through the existing public A0 consumer
 
 - A local state/public A0 replay does not prove a hosted receiver. The manual

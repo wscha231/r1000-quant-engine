@@ -608,6 +608,368 @@ class A1PriceMonitorTests(unittest.TestCase):
             session="2026-11-17", coverage_updates=dict.fromkeys(prices, "2026-11-17"))
         cls.cutoff = datetime.fromisoformat("2026-11-18T10:00:00+00:00")
 
+    def current_fixture(self):
+        """Use real price arithmetic with a private, parent-checking transport."""
+        fixture = dict(bundle=copy.deepcopy(self.bundle), source=copy.deepcopy(self.source),
+                       files={}, writes=[], reads=[], head="c"*40, source_head="f"*40)
+        # The old fixture shares list objects across symbols and price bases.
+        # Each adversarial change below must affect only its intended field.
+        fixture["bundle"]["prices"] = {ticker: {key: list(values) for key, values in bars.items()}
+                                       for ticker, bars in fixture["bundle"]["prices"].items()}
+        ids = dict(root="private-root-001", analysis="private-analysis-001",
+                   legacy_journal="private-old-journal", journal="private-standing-journal",
+                   control="private-current-control", source_control="private-source-control",
+                   bundle="private-price-bundle", checkpoint="private-source-checkpoint",
+                   report="private-written-report")
+        fixture["ids"] = ids
+        fixture["scope"] = dict(root_folder=ids["root"], analysis_folder=ids["analysis"],
+            source_journal=ids["legacy_journal"], owner_sha256=digest(b"fixture-owner"),
+            bundle={}, checkpoint={})
+        original = fixture["source_control"] = dict(schema="a1-managed-sip-maintenance-v1",
+            repository=a1_prices.REPOSITORY, private_root_folder_id=ids["root"],
+            owner_sha256=fixture["scope"]["owner_sha256"], private_noncommercial=True,
+            source_admission=False, execution_tickers=sorted(fixture["bundle"]["prices"]),
+            journal_folder_id=ids["journal"], not_before="2026-11-17T00:00:00Z",
+            expires_at="2026-11-20T00:00:00Z", notes="PRIVATE_SOURCE_MARKER")
+        fixture["source"].update(schema="a1-managed-run-checkpoint-v1", held={},
+            control_sha256=digest(encoded(original)), source_sha=fixture["source_head"])
+        fixture["control"] = dict(schema=a1_prices.CURRENT_CONTROL, purpose="PRIVATE_RESEARCH_ONLY",
+            created_at="2026-11-18T09:50:00Z", expires_at="2026-11-18T10:50:00Z",
+            source_control={}, bundle={}, checkpoint={}, source_run_id=1,
+            source_head_sha=fixture["source_head"], source_session=self.source["session"])
+        fixture["inputs"] = dict(a1_price_control_file_id=ids["control"],
+            a1_price_control_sha256="", expected_price_head=fixture["head"])
+        fixture["parents"] = {ids[name]: ids["root"] for name in
+                              ("analysis", "legacy_journal", "journal")}
+        fixture["parents"].update({ids[name]: ids["analysis"] for name in
+                                  ("control", "source_control", "bundle")})
+        fixture["parents"][ids["checkpoint"]] = ids["journal"]
+        self.seal_current_fixture(fixture)
+        repository = dict(full_name=a1_prices.REPOSITORY)
+        fixture["observations"] = {
+            "branches/master": dict(protected=True, commit=dict(sha=fixture["head"])),
+            "actions/runs/1": dict(id=1, run_attempt=1, head_sha=fixture["source_head"],
+                head_branch="master", repository=repository,
+                path=".github/workflows/free_data_daily_update.yml", event="workflow_dispatch",
+                status="completed", conclusion="success", created_at="2026-11-18T01:00:00Z"),
+            "actions/runs/12": dict(id=12, run_attempt=1, head_sha=fixture["head"],
+                head_branch="master", repository=repository,
+                path=".github/workflows/daily_crisis_monitor.yml", event="workflow_dispatch",
+                status="in_progress")}
+        fixture["get"] = Mock(side_effect=lambda path: fixture["observations"][path])
+        drive = fixture["drive"] = Mock(owner="fixture-owner", root_id=ids["root"])
+
+        def check(name, parent, folder=True):
+            if fixture["parents"].get(name) != parent:
+                raise ValueError("DRIVE_PARENT")
+            if folder != (name in {ids[k] for k in ("analysis", "legacy_journal", "journal")}):
+                raise ValueError("DRIVE_TYPE")
+
+        def read(name, limit):
+            fixture["reads"].append(name)
+            raw = fixture["files"][name]
+            if name == ids["report"] and fixture.get("corrupt_report_readback"):
+                raw += b"altered"
+            if len(raw) > limit:
+                raise ValueError("DRIVE_LIMIT")
+            return raw
+
+        drive.check.side_effect = check
+        drive.read.side_effect = read
+        return fixture
+
+    def seal_current_fixture(self, fixture):
+        ids, files = fixture["ids"], fixture["files"]
+        files[ids["source_control"]] = encoded(fixture["source_control"])
+        files[ids["checkpoint"]] = encoded(fixture["source"])
+        fixture["bundle"]["a1_checkpoint_sha256"] = digest(files[ids["checkpoint"]])
+        files[ids["bundle"]] = encoded(fixture["bundle"])
+        for key in ("source_control", "checkpoint", "bundle"):
+            raw = files[ids[key]]
+            fixture["control"][key] = dict(file_id=ids[key], bytes=len(raw), sha256=digest(raw))
+        files[ids["control"]] = encoded(fixture["control"])
+        fixture["inputs"]["a1_price_control_sha256"] = digest(files[ids["control"]])
+
+    def consume_current_fixture(self, fixture, *, cutoff=None, clock=None):
+        ids = fixture["ids"]
+
+        def persist(drive, parent, raw, suffix):
+            self.assertIs(drive, fixture["drive"])
+            self.assertEqual((parent, suffix), (ids["analysis"], ".json"))
+            fixture["writes"].append(raw)
+            fixture["files"][ids["report"]] = raw
+            fixture["parents"][ids["report"]] = parent
+            return dict(file_id=ids["report"], bytes=len(raw), sha256=digest(raw))
+
+        with patch.object(a1_prices.capture, "persist_object", side_effect=persist):
+            return a1_prices.consume_current(fixture["drive"], fixture["scope"], fixture["inputs"],
+                fixture["get"], cutoff=cutoff or self.cutoff, run_id="12", attempt="1",
+                code_sha=fixture["head"], clock=clock or (lambda: self.cutoff))
+
+    def test_current_manual_event_is_complete_and_bound_to_the_real_runner(self):
+        fixture = self.current_fixture()
+        inputs = dict(fixture["inputs"], a1_price_check_only=True, ohlc_capture_only=False)
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory)/"event.json"
+            env = dict(GITHUB_EVENT_NAME="workflow_dispatch", GITHUB_EVENT_PATH=str(path),
+                GITHUB_ACTIONS="true", GITHUB_REPOSITORY=a1_prices.REPOSITORY,
+                GITHUB_REF="refs/heads/master", GITHUB_RUN_ATTEMPT="1", GITHUB_RUN_ID="12",
+                GITHUB_SHA=fixture["head"])
+            path.write_bytes(encoded(dict(inputs=inputs)))
+            self.assertEqual(a1_prices.manual_inputs(env, fixture["head"]), fixture["inputs"])
+            self.assertIsNone(a1_prices.manual_inputs(dict(env, GITHUB_EVENT_NAME="schedule"), fixture["head"]))
+            for key, value in (("GITHUB_ACTIONS", "false"), ("GITHUB_REPOSITORY", "someone/else"),
+                               ("GITHUB_REF", "refs/heads/topic"), ("GITHUB_RUN_ATTEMPT", "2"),
+                               ("GITHUB_RUN_ID", "0"), ("GITHUB_SHA", "d"*40)):
+                with self.subTest(env=key), self.assertRaises(ValueError):
+                    a1_prices.manual_inputs(dict(env, **{key: value}), fixture["head"])
+            for change in ({"a1_price_control_file_id": ""}, {"a1_price_control_sha256": ""},
+                           {"expected_price_head": ""}, {"a1_price_check_only": False},
+                           {"ohlc_capture_only": True}, {"expected_price_head": "d"*40}):
+                path.write_bytes(encoded(dict(inputs=dict(inputs, **change))))
+                with self.subTest(inputs=change), self.assertRaises(ValueError):
+                    a1_prices.manual_inputs(env, fixture["head"])
+            path.write_bytes(encoded(dict(inputs={"a1_price_check_only": True})))
+            self.assertIsNone(a1_prices.manual_inputs(env, fixture["head"]))
+
+    def test_current_control_preserves_owner_root_and_original_source_journal(self):
+        for target, key, value in (
+            ("control", "purpose", "OPERATING"),
+            ("control", "source_journal", "arbitrary-journal"),
+            ("control", "created_at", "2026-11-18T10:01:00Z"),
+            ("control", "expires_at", "2026-11-18T10:00:00Z"),
+            ("control", "expires_at", "2026-11-18T10:50:01Z"),
+            ("source_control", "private_root_folder_id", "different-root"),
+            ("source_control", "owner_sha256", "0"*64),
+            ("source_control", "private_noncommercial", False),
+            ("source_control", "source_admission", True),
+            ("source_control", "expires_at", "2026-11-18T10:00:00Z"),
+            ("source_control", "journal_folder_id", "arbitrary-journal"),
+        ):
+            fixture = self.current_fixture()
+            fixture[target][key] = value
+            self.seal_current_fixture(fixture)
+            with self.subTest(target=target, key=key), self.assertRaises(ValueError):
+                self.consume_current_fixture(fixture)
+            self.assertEqual(fixture["writes"], [])
+        for name in ("control", "source_control"):
+            fixture = self.current_fixture()
+            fixture["files"][fixture["ids"][name]] += b" "
+            with self.subTest(tamper=name), self.assertRaises(ValueError):
+                self.consume_current_fixture(fixture)
+            self.assertEqual(fixture["writes"], [])
+        fixture = self.current_fixture()
+        fixture["drive"].owner = "another-owner"
+        with self.assertRaisesRegex(ValueError, "A4_A1_OWNER"):
+            self.consume_current_fixture(fixture)
+        self.assertEqual(fixture["writes"], [])
+
+    def test_current_source_and_receiver_heads_are_distinct_and_readback_is_private(self):
+        fixture = self.current_fixture()
+        result = self.consume_current_fixture(fixture)
+        self.assertNotEqual(fixture["source_head"], fixture["head"])
+        self.assertEqual(result["source_code_sha"], fixture["source_head"])
+        self.assertEqual(result["code_sha"], fixture["head"])
+        self.assertTrue(result["current_price_consumer_ack"])
+        self.assertEqual(len(fixture["writes"]), 1)
+        self.assertEqual(result["report_sha256"], digest(fixture["writes"][0]))
+        self.assertEqual(fixture["reads"][-1], fixture["ids"]["report"])
+        self.assertNotIn(fixture["ids"]["legacy_journal"],
+                         [call.args[0] for call in fixture["drive"].check.call_args_list])
+        self.assertEqual(fixture["scope"]["source_journal"], fixture["ids"]["legacy_journal"])
+        self.assertTrue(all(fixture["get"].call_args_list.count(call) == 2
+                            for call in fixture["get"].call_args_list))
+        public = json.dumps(result)
+        for private in (*fixture["ids"].values(), "fixture-owner", "PRIVATE_SOURCE_MARKER",
+                        "relative_strength_qqq_vs_spy", '"values"', '"prices"'):
+            self.assertNotIn(private, public)
+        self.assertEqual(set(result["breadth_symbols"].values()), {606})
+        for authority in ("source_admission", "native_risk_admitted", "historical_pit_certified",
+                          "formal_er_approved", "a5_approved"):
+            self.assertIs(result[authority], False)
+        self.assertEqual(result["provider_requests"], 0)
+
+    def test_current_source_and_receiving_run_failures_publish_nothing(self):
+        for path, key, value in (
+            ("branches/master", "protected", False),
+            ("branches/master", "commit", {"sha": "d"*40}),
+            ("actions/runs/1", "head_sha", "d"*40),
+            ("actions/runs/1", "conclusion", "failure"),
+            ("actions/runs/1", "status", "in_progress"),
+            ("actions/runs/1", "run_attempt", 2),
+            ("actions/runs/1", "path", ".github/workflows/other.yml"),
+            ("actions/runs/1", "created_at", "2026-11-16T23:00:00Z"),
+            ("actions/runs/12", "head_sha", "d"*40),
+            ("actions/runs/12", "event", "schedule"),
+            ("actions/runs/12", "status", "completed"),
+        ):
+            fixture = self.current_fixture()
+            fixture["observations"][path][key] = value
+            with self.subTest(path=path, key=key), self.assertRaises(ValueError):
+                self.consume_current_fixture(fixture)
+            self.assertEqual(fixture["writes"], [])
+
+    def test_current_checkpoint_must_bind_the_source_run_control_and_cohort(self):
+        for key, value in (("schema", "unrelated"), ("control_sha256", "0"*64),
+                           ("source_sha", "d"*40), ("run_id", 2),
+                           ("held", {"S0": "not_current"}),
+                           ("completed_at", "2026-11-18T00:59:00Z"),
+                           ("completed_at", "2026-11-18T09:55:00Z")):
+            fixture = self.current_fixture()
+            fixture["source"][key] = value
+            self.seal_current_fixture(fixture)
+            with self.subTest(key=key), self.assertRaises(ValueError):
+                self.consume_current_fixture(fixture)
+            self.assertEqual(fixture["writes"], [])
+        fixture = self.current_fixture()
+        fixture["source"]["coverage_updates"].pop("S0")
+        self.seal_current_fixture(fixture)
+        with self.assertRaises(ValueError):
+            self.consume_current_fixture(fixture)
+        self.assertEqual(fixture["writes"], [])
+
+    def test_current_delayed_snapshot_and_rs_gap_never_publish_a_current_ack(self):
+        for kind in ("delayed", "rs_gap"):
+            fixture = self.current_fixture()
+            cutoff = self.cutoff
+            if kind == "delayed":
+                cutoff = datetime.fromisoformat("2026-11-19T01:00:00+00:00")
+                fixture["control"].update(created_at="2026-11-19T00:50:00Z",
+                                          expires_at="2026-11-19T01:50:00Z")
+            else:
+                fixture["bundle"]["prices"]["QQQ"]["close"][-5] = None
+            self.seal_current_fixture(fixture)
+            with self.subTest(kind=kind), self.assertRaises(ValueError):
+                self.consume_current_fixture(fixture, cutoff=cutoff, clock=lambda: cutoff)
+            self.assertEqual(fixture["writes"], [])
+
+    def test_current_publication_rechecks_expiry_head_and_all_private_input_bytes(self):
+        for change in ("expired", "branch", "source_run", "control", "source_control", "bundle", "checkpoint"):
+            fixture = self.current_fixture()
+            evaluate = a1_prices.evaluate
+
+            def changed_during_calculation(*args, **kwargs):
+                report = evaluate(*args, **kwargs)
+                if change in ("bundle", "checkpoint"):
+                    fixture["files"][fixture["ids"][change]] += b" "
+                return report
+
+            def clock():
+                if change == "expired":
+                    return datetime.fromisoformat("2026-11-18T10:50:00+00:00")
+                if change == "branch":
+                    fixture["observations"]["branches/master"]["commit"] = {"sha": "d"*40}
+                elif change == "source_run":
+                    fixture["observations"]["actions/runs/1"]["conclusion"] = "failure"
+                elif change in ("control", "source_control"):
+                    fixture["files"][fixture["ids"][change]] += b" "
+                return self.cutoff
+
+            with self.subTest(change=change), patch.object(a1_prices, "evaluate",
+                    side_effect=changed_during_calculation), self.assertRaises(ValueError):
+                self.consume_current_fixture(fixture, clock=clock)
+            self.assertEqual(fixture["writes"], [])
+        fixture = self.current_fixture()
+        fixture["control"].update(created_at="2026-11-18T22:00:00Z",
+                                  expires_at="2026-11-18T22:59:00Z")
+        self.seal_current_fixture(fixture)
+        with self.assertRaisesRegex(ValueError, "A4_A1_NOT_CURRENT"):
+            self.consume_current_fixture(fixture,
+                cutoff=datetime.fromisoformat("2026-11-18T22:29:00+00:00"),
+                clock=lambda: datetime.fromisoformat("2026-11-18T22:31:00+00:00"))
+        self.assertEqual(fixture["writes"], [])
+
+    def test_current_report_requires_successful_readback_without_a_second_write(self):
+        fixture = self.current_fixture()
+        fixture["corrupt_report_readback"] = True
+        with self.assertRaises(ValueError):
+            self.consume_current_fixture(fixture)
+        self.assertEqual(len(fixture["writes"]), 1)
+        self.assertEqual(fixture["reads"][-1], fixture["ids"]["report"])
+
+    def test_current_main_preserves_uncertain_write_hash_without_success_or_retry(self):
+        import os
+        fixture = self.current_fixture()
+        attempted = []
+        cutoff = self.cutoff
+
+        class FixedTime(datetime):
+            @classmethod
+            def now(cls, tz=None):
+                return cutoff
+
+        def uncertain_write(drive, parent, raw, suffix):
+            attempted.append(raw)
+            raise OSError("PRIVATE_TRANSPORT_MARKER")
+
+        with tempfile.TemporaryDirectory() as directory:
+            receipt = Path(directory)/"receipt.json"
+            receipt.write_bytes(encoded(dict(status="OLD_SUCCESS", current_price_consumer_ack=True)))
+            env = dict(A4_A1_PRICE_SCOPE=json.dumps(fixture["scope"]), GITHUB_SHA=fixture["head"],
+                GITHUB_RUN_ID="12", GITHUB_RUN_ATTEMPT="1", GH_TOKEN="PRIVATE_TOKEN_MARKER")
+            with patch.dict(os.environ, env, clear=True), \
+                    patch.object(sys, "argv", ["price-monitor", "--receipt", str(receipt)]), \
+                    patch.object(a1_prices, "manual_inputs", return_value=fixture["inputs"]), \
+                    patch.object(a1_prices.subprocess, "run", side_effect=[
+                        Mock(stdout=fixture["head"]+"\n"), Mock(stdout="")]), \
+                    patch.object(a1_prices, "OwnerDrive", return_value=fixture["drive"]), \
+                    patch.object(a1_prices, "github_client", return_value=fixture["get"]), \
+                    patch.object(a1_prices, "datetime", FixedTime), \
+                    patch.object(a1_prices.capture, "persist_object", side_effect=uncertain_write), \
+                    self.assertRaises(SystemExit):
+                a1_prices.main()
+            public = json.loads(receipt.read_bytes())
+        self.assertEqual(len(attempted), 1)
+        self.assertEqual(public["status"], "BLOCKED")
+        self.assertIs(public["current_price_consumer_ack"], False)
+        self.assertEqual(public["phase"], "REPORT_WRITE_STARTED")
+        self.assertEqual(public["report_sha256"], digest(attempted[0]))
+        self.assertEqual(public["reason_code"], "A4_A1_PRICE_VERIFICATION_BLOCKED")
+        self.assertNotIn("PRIVATE_", json.dumps(public))
+
+    def test_current_breadth_needs_real_values_for_the_existing_minimum_cohort(self):
+        fixture = self.current_fixture()
+        for ticker, bars in fixture["bundle"]["prices"].items():
+            if ticker not in a1_prices.BENCHMARKS:
+                bars["raw_close"][-1] = None
+        self.seal_current_fixture(fixture)
+        with self.assertRaises(ValueError):
+            self.consume_current_fixture(fixture)
+        self.assertEqual(fixture["writes"], [])
+
+    def test_current_workflow_controls_suppress_both_collectors_even_when_conflicting(self):
+        import ast
+        import re
+        import yaml
+        workflow = yaml.load((Path(d.__file__).parents[1]/
+            '.github/workflows/daily_crisis_monitor.yml').read_text(), Loader=yaml.BaseLoader)
+        allowed = (ast.Expression, ast.BoolOp, ast.UnaryOp, ast.Compare, ast.Constant,
+                   ast.And, ast.Or, ast.Not, ast.Eq, ast.NotEq, ast.Load)
+
+        def enabled(job, inputs):
+            values = {"github.ref_name": "master", "github.event.repository.default_branch": "master",
+                      "github.event_name": "workflow_dispatch", "vars.A4_OHLC_CAPTURE_ENABLED": "true",
+                      "vars.A4_A1_PRICE_BUNDLE_SHA256": "e"*64}
+            values.update({"inputs."+key: value for key, value in inputs.items()})
+            expression = workflow["jobs"][job]["if"].strip()[3:-2].strip()
+            expression = re.sub(r"\b(?:inputs|vars|github)\.[A-Za-z0-9_.]+",
+                                lambda match: repr(values[match.group()]), expression)
+            expression = re.sub(r"!(?!=)", " not ", expression).replace("&&", " and ").replace("||", " or ").strip()
+            tree = ast.parse(expression, mode="eval")
+            self.assertTrue(all(isinstance(node, allowed) for node in ast.walk(tree)))
+            return bool(eval(compile(tree, "workflow condition", "eval"), {"__builtins__": {}}, {}))
+
+        base = dict(a1_price_check_only=False, ohlc_capture_only=True,
+                    **dict.fromkeys(a1_prices.CURRENT_INPUTS, ""))
+        self.assertTrue(enabled("ohlc_forward_capture", base))
+        for name in a1_prices.CURRENT_INPUTS:
+            for price_only in (False, True):
+                inputs = dict(base, a1_price_check_only=price_only, **{name: "provided"})
+                with self.subTest(field=name, price_only=price_only):
+                    self.assertTrue(enabled("a1_price_research", inputs))
+                    self.assertFalse(enabled("ohlc_forward_capture", inputs))
+                    self.assertFalse(enabled("monitor", inputs))
+
     def test_fixed_cohort_and_benchmark_lag_do_not_change_normal_report(self):
         actual = a1_prices.evaluate(self.bundle, self.source, self.cutoff, verify_lag=True)
         self.assertEqual(set(actual["breadth"]["valid_symbols"].values()), {606})

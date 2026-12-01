@@ -14,6 +14,18 @@ on:
         description: Archive and verify private SPY and QQQ revisions without the full daily monitor
         type: boolean
         default: false
+      a1_price_control_file_id:
+        description: Existing owner-only control for one current A1 price read; requires price-check-only
+        type: string
+        default: ''
+      a1_price_control_sha256:
+        description: Independently reviewed hash of that exact private control
+        type: string
+        default: ''
+      expected_price_head:
+        description: Exact reviewed master SHA for the one-run current price consumer
+        type: string
+        default: ''
 
 permissions:
   contents: read
@@ -21,7 +33,10 @@ permissions:
 jobs:
   a1_price_research:
     name: Verify A1 breadth and benchmark prices
-    if: ${{ !inputs.ohlc_capture_only && (vars.A4_A1_PRICE_BUNDLE_SHA256 != '' || (github.event_name == 'workflow_dispatch' && inputs.a1_price_check_only)) }}
+    if: ${{ inputs.a1_price_control_file_id || inputs.a1_price_control_sha256 || inputs.expected_price_head || (!inputs.ohlc_capture_only && (vars.A4_A1_PRICE_BUNDLE_SHA256 != '' || (github.event_name == 'workflow_dispatch' && inputs.a1_price_check_only))) }}
+    permissions:
+      contents: read
+      actions: read
     runs-on: ubuntu-latest
     timeout-minutes: 20
     concurrency:
@@ -43,6 +58,7 @@ jobs:
           A4_A1_PRICE_SCOPE: ${{ secrets.A4_A1_PRICE_SCOPE }}
           MACRO_DRIVE_CONFIG: ${{ secrets.RCLONE_CONFIG_GDRIVE }}
           VERIFY_LAG: ${{ github.event_name == 'workflow_dispatch' && inputs.a1_price_check_only }}
+          GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
           curl -fsSL https://downloads.rclone.org/rclone-current-linux-amd64.zip -o "$RUNNER_TEMP/rclone.zip"
@@ -52,6 +68,7 @@ jobs:
           if [ "$VERIFY_LAG" = true ]; then args+=(--verify-lag); fi
           python -m tools.a4_a1_price_monitor --receipt "$RUNNER_TEMP/a4-a1-price-receipt.json" "${args[@]}"
       - uses: actions/upload-artifact@v4
+        if: always()
         with:
           name: a4-a1-price-${{ github.run_id }}-${{ github.run_attempt }}
           path: ${{ runner.temp }}/a4-a1-price-receipt.json
@@ -63,7 +80,7 @@ jobs:
     permissions:
       contents: read
       actions: read
-    if: ${{ github.ref_name == github.event.repository.default_branch && vars.A4_OHLC_CAPTURE_ENABLED == 'true' && (github.event_name == 'schedule' || inputs.ohlc_capture_only) }}
+    if: ${{ github.ref_name == github.event.repository.default_branch && vars.A4_OHLC_CAPTURE_ENABLED == 'true' && (github.event_name == 'schedule' || inputs.ohlc_capture_only) && !inputs.a1_price_control_file_id && !inputs.a1_price_control_sha256 && !inputs.expected_price_head }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     concurrency:
@@ -121,7 +138,7 @@ jobs:
           retention-days: 30
 
   monitor:
-    if: ${{ github.event_name != 'workflow_dispatch' || (!inputs.a1_price_check_only && !inputs.ohlc_capture_only) }}
+    if: ${{ github.event_name != 'workflow_dispatch' || (!inputs.a1_price_check_only && !inputs.ohlc_capture_only && !inputs.a1_price_control_file_id && !inputs.a1_price_control_sha256 && !inputs.expected_price_head) }}
     runs-on: ubuntu-latest
     timeout-minutes: ${{ (vars.A4_PRIMARY_COLLECTION_ENABLED == 'true' || vars.A4_FINANCING_COLLECTION_ENABLED == 'true') && 60 || 30 }}
     concurrency:
