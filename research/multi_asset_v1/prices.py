@@ -35,13 +35,19 @@ def _session_grid(cutoff, count):
 
 def admit_prices(rows, asset, cutoff, policy, sessions, clock="NYSE_CLOSE", *, retained_price_admission=None):
     require(asset.get("corporate_action_quarantine") is False, "registry_corporate_action_quarantine")
-    if any(policy["sources"].get(row.get("source"), {}).get("required_price_research_admission") is True
-           for row in rows):
-        from .retained_price_research import retained_price_asset_verified
+    retained_required = (
+        policy["sources"].get(asset.get("pricing_source"), {}).get("required_price_research_admission") is True
+        or any(policy["sources"].get(row.get("source"), {}).get("required_price_research_admission") is True
+               for row in rows))
+    if retained_required:
+        from .retained_price_research import retained_price_asset_verified, retained_price_row_verified
         require(retained_price_asset_verified(asset, policy, cutoff, retained_price_admission),
                 "retained_price_asset_binding_required")
     values = {}
     for row in rows:
+        if retained_required:
+            require(retained_price_row_verified(row, policy, cutoff, retained_price_admission),
+                    "retained_price_admission_required")
         require(row.get("asset_id") == asset["asset_id"], "price_identity")
         require(row.get("clock") == clock, "price_clock")
         require(row.get("currency") == "USD" and row.get("unit") == asset["price_unit"], "price_unit_currency")

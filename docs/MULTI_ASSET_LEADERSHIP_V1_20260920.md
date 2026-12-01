@@ -22,7 +22,9 @@ approval remain separate.
 
 `ALPACA_SIP` is restricted to `PROVIDER_ADJUSTED_CLOSE_PROXY` price research and
 requires a separately reviewed retained-price admission. Its canonical policy
-pin list is empty. The input cannot grant its own admission. The public capture
+pin list is empty. The input cannot grant its own admission. The requirement is
+also bound to the Registry pricing source, so changing a row's provider label
+cannot remove the retained-evidence requirement. The public capture
 route reports `RETAINED_SOURCE_REQUIRED` for this source and does not replace
 the retained private series with a new public-provider request.
 

@@ -2506,6 +2506,17 @@ class RetainedPriceResearch(unittest.TestCase):
         out=run(p,self.registry,self.policy)
         self.assertTrue(all(r["price"] is None for r in out["multi_asset_leadership_latest"]))
 
+    def test_registry_source_cannot_be_bypassed_by_relabelling_rows(self):
+        seal=self.seal()
+        asset=next(a for a in self.registry["assets"] if a["asset_id"]=="US:MCK")
+        rows=copy.deepcopy([r for r in self.payload["prices"] if r["asset_id"]=="US:MCK"])
+        for row in rows:
+            row.update(source="YAHOO_CHART",evidence_kind="FORWARD_CAPTURE")
+        with self.assertRaisesRegex(ContractError,"retained_price_asset_binding_required"):
+            admit_prices(rows,asset,self.at,self.policy,self.sessions)
+        with self.assertRaisesRegex(ContractError,"retained_price_admission_required"):
+            admit_prices(rows,asset,self.at,self.policy,self.sessions,retained_price_admission=seal)
+
     def test_seal_binds_rows_registry_policy_and_cutoff(self):
         from research.multi_asset_v1.retained_price_research import retained_price_row_verified,retained_price_asset_verified
         seal=self.seal();row=copy.deepcopy(self.payload["prices"][-1])
