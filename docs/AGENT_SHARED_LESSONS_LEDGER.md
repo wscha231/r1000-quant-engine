@@ -12286,3 +12286,21 @@ The early-cycle gate gave identical positive credit to missing and observed-flat
   verify the kernel and original decision manifest against their separate
   frozen hashes and resolve the routing commit from the bound manifest.
   A valid local replay with unresolved rows provides no learning admission.
+
+### 2026-12-02 — Preserve real RRP clocks across a reviewed non-operation marker
+
+- The retained RRPTSYD CSV contains an empty 2026-11-26 Thanksgiving row.
+  Under the existing conservative availability rule it competed with the real
+  November 25 observation at the same availability timestamp, selecting a null
+  for the November 30 decision. The New York Fed's business-day FAQ and 2026
+  holiday schedule confirm this specific non-operation date.
+- Classify only the reviewed date's empty/dot marker as a non-observation.
+  Do not generalize all federal holidays to Desk operating dates, manufacture
+  zero values, change availability clocks, or suppress ordinary-day gaps,
+  malformed tokens, finite values, or another series' missing observations.
+- The exact retained CSV SHA-256 is
+  `adc4f5c398f37986f4170cdb36548076ed9e3da019a843727c09d5d616fbabd7`.
+  A bounded comparison changes one of 1,507 research decision sessions, using
+  the original November 25 value and November 27 23:59:59 UTC availability.
+  This normalizer correction does not authenticate historical PIT, grant data
+  rights, complete Native risk coverage, or authorize backtests or trading.
