@@ -17,6 +17,8 @@ import csv
 import hashlib
 import json
 import math
+import os
+import re
 import sys
 from datetime import date, datetime, timezone
 from pathlib import Path
@@ -1026,8 +1028,123 @@ def render_report(payload: dict[str, Any]) -> str:
     lines.extend(["", "## Next Actions", ""])
     actions = payload.get("next_actions") or []
     lines.extend([f"- {item}" for item in actions] if actions else ["- none"])
+    completion = payload.get("source_completion")
+    if completion:
+        lines.extend([
+            "", "## Triggering Source Run", "",
+            f"- source result: `{completion.get('status')}`",
+            f"- source run: `{completion.get('trigger', {}).get('run_id')}`",
+            f"- source head: `{completion.get('trigger', {}).get('head_sha')}`",
+            "- Readiness above describes restored local inputs. The triggering run's success does not bind those inputs to its generation.",
+            "- This receipt grants no Source admission, PIT validation, fullrun, portfolio or trading authority.",
+        ])
     lines.append("")
     return "\n".join(lines)
+
+
+def source_completion_receipt(event_path: Path, *, client=None, now=None, expected_session=None) -> dict[str, Any]:
+    """Observe the exact completed Source run through existing read-only validators.
+
+    Do not restore producer artifacts into the workspace or execute their contents.
+    A checkpoint hash is provenance only; the separate local audit does not thereby
+    consume that checkpoint's private data or acquire operational admission.
+    """
+    if str(REPO_ROOT) not in sys.path:
+        sys.path.insert(0, str(REPO_ROOT))
+    from tools import run_run287_daily_research_monitor as monitor
+
+    observed = now or datetime.now(timezone.utc)
+    receipt: dict[str, Any] = {
+        "schema": "data-readiness-source-completion-v1",
+        "status": "BLOCKED_SOURCE_COMPLETION",
+        "observed_at_utc": observed.isoformat(),
+        "data_ready": False,
+        "restored_inputs_bound_to_source": False,
+        "source_admission": False,
+        "pit_verified": False,
+        "economic_authority": False,
+        "dispatch": False,
+        "readiness_scope": "RESTORED_LOCAL_INPUTS_AUDITED_SEPARATELY",
+    }
+    try:
+        contract = json.loads(monitor.CONTRACT.read_text(encoding="utf-8"))
+        if event_path.stat().st_size > contract["reassessment"]["max_bytes"]:
+            raise ValueError("completion_event_budget")
+        event = monitor.theme_etf_source_bridge.decode_evidence_json(event_path.read_text(encoding="utf-8"))
+        if (event.get("action") != "completed"
+                or (event.get("repository") or {}).get("full_name") != contract["repository"]
+                or (event.get("repository") or {}).get("default_branch") != contract["branch"]
+                or (event.get("workflow_run") or {}).get("name") != "Free Data Daily Update"):
+            raise ValueError("untrusted_source_completion_event")
+        client = client or monitor.GitHub(contract["repository"], os.environ.get("GH_TOKEN", ""))
+        trigger = monitor.completion_trigger(client, contract, observed, event)
+        receipt["trigger"] = trigger
+        run = client.json(f"/actions/runs/{trigger['run_id']}")
+        if any(run.get(k) != event["workflow_run"].get(k)
+               for k in ("id", "run_attempt", "head_sha", "head_branch", "event", "name", "status", "conclusion")):
+            raise ValueError("completion_changed_during_read")
+
+        class ExactCompletionReader:
+            """Restrict the existing collector's run selection to this authenticated run."""
+            def json(self, path):
+                if path == "/actions/workflows/free_data_daily_update.yml/runs?branch=master&per_page=30":
+                    return {"workflow_runs": [run]}
+                return client.json(path)
+
+            def archive(self, *args):
+                return client.archive(*args)
+
+        session = expected_session or monitor.completed_session(observed)
+        source = monitor.collect_source(
+            ExactCompletionReader(), "a1_forward", contract["forward_context_sources"]["a1_forward"],
+            contract, now=observed, session=session,
+        )
+        receipt.update(expected_session=session, evidence_status=source["status"],
+                       artifact_hash_verified=source.get("artifact_hash_verified", False),
+                       artifact=source.get("artifact"), files=source.get("files", {}),
+                       jobs=source.get("jobs", {}))
+        for field in ("reason", "error_type"):
+            if field in source:
+                receipt[field] = source[field]
+        context = monitor.forward_a1_context(source, session)
+        receipt["managed_generation"] = context["managed_generation"]
+        receipt["legacy_validation"] = context["proxy_validation"]
+        receipt["status"] = ("UPSTREAM_FAILED" if trigger["conclusion"] != "success"
+                             else context["managed_generation"]["status"])
+        result = source.get("data", {}).get("result", {})
+        meter = source.get("data", {}).get("meter", {})
+        managed_job = source.get("jobs", {}).get("managed_refresh", {})
+        if (source.get("artifact_hash_verified") is True and result == meter
+                and result.get("schema") == "a1-managed-no-capture-v1"
+                and result.get("status") in {"SKIP_MARKET_WINDOW", "SKIP_PROVIDER_ENDPOINT_WINDOW"}
+                and managed_job.get("conclusion") == "success"
+                and trigger["conclusion"] == "success"
+                and type(result.get("run_id")) is int and result["run_id"] == trigger["run_id"]
+                and type(result.get("run_attempt")) is int and result["run_attempt"] == trigger["attempt"] == 1
+                and result.get("source_sha") == trigger["head_sha"]
+                and result.get("phase") == "BEFORE_CREDENTIALS"
+                and all(type(result.get(k)) is int and result[k] == 0
+                        for k in ("provider_requests", "drive_requests", "dispatches"))
+                and all(result.get(k) is False for k in
+                        ("collection_enabled", "source_admission", "pit_verified", "economic_authority"))
+                and monitor.timestamp(run["created_at"]) <= monitor.timestamp(result["observed_at_utc"])
+                    <= monitor.timestamp(source["artifact"]["created_at"])):
+            receipt["status"] = result["status"]
+            receipt["managed_generation"] = {
+                "status": result["status"], "session": None, "checkpoint_sha256": None,
+                "provider_requests": 0, "drive_requests": 0,
+            }
+        elif ("jobs" in source and source["status"] not in {"BLOCKED_SOURCE", "UNVERIFIED_RUN_ATTEMPT"}
+              and (not managed_job or managed_job.get("conclusion") == "skipped")):
+            if trigger["conclusion"] == "success":
+                receipt["status"] = "MANAGED_REFRESH_NOT_RUN"
+    except Exception as exc:
+        # API failures may contain signed download URLs or sensitive metadata.
+        receipt["status"] = "BLOCKED_SOURCE_COMPLETION"
+        receipt["error_type"] = type(exc).__name__
+        if isinstance(exc, ValueError) and re.fullmatch(r"[a-z_]+", str(exc)):
+            receipt["reason"] = str(exc)
+    return receipt
 
 
 def write_feature_source_coverage_csv(path: Path, payload: dict[str, Any]) -> None:
@@ -1077,6 +1194,8 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--min-price-files", type=int, default=500)
     parser.add_argument("--min-scored-rows", type=int, default=500)
     parser.add_argument("--strict", action="store_true", help="Exit nonzero when blockers are present.")
+    parser.add_argument("--source-completion-event", type=Path,
+                        help="Observe the exact Free Data Daily Update completion event; never infer data readiness from success.")
     parser.add_argument(
         "--require-policy-replay-ready",
         action="store_true",
@@ -1089,6 +1208,9 @@ def main() -> int:
     args = parse_args()
     payload = build_payload(args)
     output_dir = repo_path(args.output_dir)
+    if args.source_completion_event:
+        payload["source_completion"] = source_completion_receipt(args.source_completion_event)
+        write_json(output_dir / "source_completion.json", payload["source_completion"])
     write_json(output_dir / "summary.json", payload)
     write_text(output_dir / "report.md", render_report(payload))
     write_feature_source_coverage_csv(output_dir / "feature_source_coverage.csv", payload)

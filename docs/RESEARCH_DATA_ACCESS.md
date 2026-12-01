@@ -44,6 +44,63 @@ A4의 현재 진단·과거 평가·미래 시나리오별 자료 상태는
    PARTIAL catalog에서 성공한 자료로 탐색은 가능하지만 전체 성공으로
    표현하지 않는다. 실패/STALE_RETAINED 자료는 기본 소비 경로가 차단한다.
 
+## 같은 원본을 여러 엔진에서 재사용하는 기준
+
+이 문서와 기계 색인은 **접근 경로**이며 현재 데이터 적격성을 승인하는
+새 Registry가 아니다. 연구/모델 버전이 바뀌어도 원본 generation·원본 hash는
+유지하고, parser·feature recipe·model binding만 구분한다.
+
+| 자료 | 기존 접근 경로 | 기간의 의미 |
+|---|---|---|
+| 보관 OHLCV | `retained_private_ohlcv` 색인 → 원본 receipt → `research_data_access.py` | 증권·조정 방식·거래소 session별 검증 범위 |
+| SEC 재무 | Lake의 `sec/<CIK>` 또는 원본 generation을 고정한 financial Reader | 회계기간·공시 가용시각·정정 버전을 각각 보존 |
+| 거시·금리·신용 | 기존 Lake와 `a4_primary_*`/RTDSM typed Reader | 관측기간·발표/보수적 가용시각·vintage별 범위 |
+| 모델 입력 | `research_model_inputs.py` | 동일 검증 입력의 `input_id`와 모델별 binding |
+| 로컬 workflow 출력 | `build_data_catalog.py` | 로컬 존재·읽기 성공·실제 관측 범위의 진단; 전체 Drive 보유량 아님 |
+
+로컬 catalog의 `freshness`는 기존 호환 필드로서 **파일 수정시각만** 뜻한다.
+`freshness_basis=FILESYSTEM_MTIME_ONLY`이며 `data_currentness_verified=false`다.
+파일 복원·복사로 갱신된 mtime은 가격/공시의 현재성을 입증하지 않는다.
+`observed_coverage`의 기업·조정 방식별 시작/종료·고유 날짜 수와 실제 Reader의
+calendar·availability·expiry 검사를 함께 확인한다. 내부 결측은 기대 session을
+검증하기 전까지 `UNKNOWN`이다. JSON/ZIP 파싱 실패·빈 폴더·미래 파일시각은
+해당 자료의 진단을 차단/저하시키며 다른 자료의 검증 결과를 지우지 않는다.
+
+원본이 있으면 먼저 기존 Reader 범위를 확장하거나 같은 raw를 새 recipe로
+재추출한다. `reextract_retained_sec`의 오프라인 연구 뷰는 provider 호출 없이
+가능하다. 현재성 확인이 필요한 정상 SEC 갱신은 조건부 요청을 보내며, 304이면
+보관 본문을 검증해 재추출한다. 조건부 HTTP 요청 1회와 본문 다운로드 0회를
+구분한다. 정정·새 공시·입증된 누락만 기존 Source owner가 기존 한도 안에서
+수집한다. 해시 오류·접근 오류·미검증 범위는 자동 재수집 승인 사유가 아니다.
+
+새 데이터/지표는 기존 typed dataset 계약에 단위, 증권/series identity,
+관측기간, 실제 공개/가용시각, 수집시각, vintage/기업행동, 원본 receipt와
+용도별 적격성을 정의한 뒤 기존 Reader와 이 접근 색인에 연결한다. 일별 가격,
+분기 재무, 월별 거시는 각자의 주기를 유지한다. 결정시점 이전에 알려진 값만
+as-of 결합하며 미래값 역채움이나 발표 전 분기말 값 사용을 허용하지 않는다.
+새 source가 꼭 필요한 경우에만 기존 수집 workflow owner에 증분 단계를 추가한다.
+
+## 자동 갱신과 소비 완료
+
+현재 실행 계약은 `.github/workflows/`와 정확한 run/attempt의 receipt에서 읽는다.
+기계 색인의 `retained_private_ohlcv.automatic_private_capture_enabled=null`은
+정적인 활성/비활성 주장을 제거한 것이다. 실제 설정은 색인의
+`capture_configuration_source`로, 실제 수행은 완료 실행 결과로 확인한다.
+
+기존 `free_data_daily_update.yml`은 일별 Source owner다. 기존
+`data_readiness_preflight.yml`은 Source보다 먼저 돌던 독립 cron 대신
+**같은 저장소 master의 Source 완료 이벤트**를 받는다. 성공한 workflow라는
+이유만으로 자료가 준비됐다고 판단하지 않고 정확한 run/head/attempt,
+artifact hash, 실패·SKIP·현재/과거 checkpoint를 별도 `source_completion.json`에
+기록한다. 복원한 legacy 입력과 triggering private generation은 자동으로
+동일해지지 않으므로 `restored_inputs_bound_to_source=false`를 유지한다.
+
+소비자는 같은 generation의 실제 내용을 읽고 저장·재조회·ACK까지 해야
+연결 완료다. A4/A5의 고정 입력 포인터나 거래·원장 작업을 가진 workflow를
+수집 완료 이벤트만으로 재실행하지 않는다. 실패한 최신 실행을 이전 성공으로
+감추지 않으며, 원본 확인 실패는 해당 필수 입력에 의존하는 판단만 차단한다.
+선택 지표 실패는 결측을 표시하고 사전에 동결한 비교 계약을 따른다.
+
 ## 경로와 자료
 
 Drive의 기존 구성 base 아래:
@@ -185,6 +242,59 @@ owner의 `INCREMENTAL_ONLY`/`BACKFILL_REQUIRED` 계약으로 전달한다. 재�
 
 다른 채팅이 이 문서를 읽었다고 자료 접근·공유 권한이 새로 생기지는 않는다.
 같은 승인된 GitHub/Drive 연결을 사용하며 최신 evidence를 직접 확인한다.
+
+### 기간이 다른 자료의 고정 평가창 계획
+
+`plan_model_input_windows`는 기존 Reader가 검증한 행을 이용해 준비 기간,
+평가 기간, 미래 결과의 만기를 분리한다. 호출자는 사전에 동결한 거래일 목록을
+그대로 전달한다. 자료의 시작일이 다르더라도 7년·10년 평가창을 공통 교집합으로
+자동 축소하지 않는다. 원래 Reader 요청의 `optional` 구분을 그대로 사용하고,
+원래 필수 구성요소를 계획에서 빼거나 선택 사항으로 바꾸는 요청은 거절한다.
+
+```python
+from tools.research_model_inputs import plan_model_input_windows
+
+# 아래 목록은 기존 평가 계약에서 동결한다. 이 함수가 거래일·학습창·horizon을
+# 만들어 주거나 운영 적격성을 승인하지 않는다.
+coverage = plan_model_input_windows(
+    bundle,
+    [{"component_id": name} for name in requested_component_ids],
+    decision_time=cutoff,                 # 원본 Reader와 동일한 cutoff
+    warmup_sessions=frozen_warmup_sessions,
+    training_sessions=frozen_training_sessions,
+    evaluation_sessions=frozen_evaluation_sessions,
+    label_end_sessions=frozen_label_end_sessions,  # 평가 날짜별로 하나씩 정렬
+)
+```
+
+| 결과 | 의미와 다음 처리 |
+|---|---|
+| `source_observed_start/end` | 원본 Reader가 읽은 가격 행의 실제 범위. 전체 archive 범위나 연속성 증명은 아님 |
+| `requested_windows` | warmup·training·evaluation·도래한 label endpoint를 각각 보존 |
+| `required_source_verified_evaluation_sessions` | 필수 구성요소 모두의 같은 cutoff에서 검증된 가격 행이 있는 평가 날짜 |
+| `required_source_unverified_evaluation_sessions` | 고정 평가창 안의 미검증 날짜. 자료 자체의 부재로 단정하지 않음 |
+| `pending_outcome_evaluation_sessions` | label 종료일이 cutoff보다 뒤에 있어 아직 결과를 평가할 수 없는 날짜 |
+| `VERIFIED_REQUIRED_RESEARCH_WINDOW_WITH_OPTIONAL_GAPS` | 필수 창은 검증됐지만 선택 입력에 부족/미검증 구간이 있음. 필수 평가창은 그대로 보존 |
+| `REVALIDATION_REQUIRED` | 검증된 부분집합보다 넓은 날짜가 필요함. 기존 generation을 Reader로 확장 검증할 단계 |
+| `BLOCKED_RESEARCH_COVERAGE` | exact-session 증명이 없거나 cutoff가 바뀌었거나 dataset 전용 검증이 필요한 상태 |
+
+`COVERAGE_UNKNOWN`과 확인한 범위 밖의 날짜를 Source 재수집 목록으로 바꾸지
+않는다. `collection_sessions=[]`, provider refresh 0을 유지한다. 같은 원본·요청을
+같은 cutoff에서 계획하면 동일 `plan_sha256`을 얻고 기존 `input_id`와 모델 binding은
+바뀌지 않는다. 메타데이터·세션 상한은 기존 계약을 유지한다. 큰 요청은 같은 동결
+평가창을 유지하는 명시적 Reader 배치로 처리하며, 상한을 피하려고 창을 자르지 않는다.
+
+이 계획은 연구 행 coverage에 한정된다. `historical_pit_admission`,
+`training_admission`, `label_values_verified`, `calendar_source_verified`,
+`per_fold_training_verified`, `eligible_for_economics`는 모두 false이다.
+도래한 endpoint의 가격 행 존재만으로 배당 포함 수익률이나 검증된 label을 만들지
+않는다. warmup과 초기 training 날짜는 평가 시작일 이전이어야 하며, rolling 학습의
+fold별 누출 방지·purge/embargo는 기존 평가 계약이 따로 검증한다.
+
+재무의 분기·연간 기간, 거시의 발표일·vintage에는 해당 dataset의 기존 typed adapter를
+사용한다. 가격 거래일 목록으로 확장하거나 미래 관측으로 이전 날짜를 채우지 않는다.
+새 지표도 자신의 단위·주기·발표/가용 시각·coverage 계약을 가진 adapter를 기존
+공통 접근 경로에 연결해야 한다. 이번 함수는 그런 adapter나 운영 승인 근거를 대신하지 않는다.
 
 ## 현재 알려진 범위와 미완료 항목
 

@@ -12304,3 +12304,44 @@ The early-cycle gate gave identical positive credit to missing and observed-flat
   the original November 25 value and November 27 23:59:59 UTC availability.
   This normalizer correction does not authenticate historical PIT, grant data
   rights, complete Native risk coverage, or authorize backtests or trading.
+
+### 2026-12-02 — Reuse source bodies without shrinking evaluation history
+
+- HTTP source validators and extraction recipe/window validity are separate.
+  A new parser or wider start date can re-extract a hash-verified retained SEC
+  body after a 304. Preserve original retrieval time and record source-check
+  time separately. Offline views must not advance the retained cutoff or
+  accept contradictory/invalid source clocks. A broken retained reference
+  blocks that issuer; it does not silently authorize a fresh full download.
+- A successful Reader slice is not the whole archive's coverage. Preserve the
+  requested evaluation window, required/optional components, preparation dates
+  and future outcome endpoints. Unknown dates require expanded Reader checks,
+  not automatic collection. A late optional indicator must not shorten every
+  model's baseline; financial periods and macro vintages retain typed adapters.
+- The local catalog previously treated malformed JSON/ZIP and empty directories
+  as healthy, and filesystem mtime could look fresh after copying old data.
+  Isolate parse/I/O errors, name the mtime-only freshness basis, expose observed
+  identity/date ranges and leave calendar completeness unknown. Compare future
+  clocks before rounding age and include clock anomalies in degraded health.
+- Data Readiness Preflight ran at 00:15 UTC, before the 00:30 UTC Source. Reuse
+  Source completion with exact repository/branch/run/head/attempt/artifact
+  validation. Preserve upstream BLOCKED/SKIP/failure; a checkpoint receipt does
+  not bind restored legacy cache bytes to the private producer generation.
+  Source admission, PIT, ER, A5 and fullrun authority remain separate.
+
+### 2026-12-02 — Revalidate current reuse dependencies and preserve historical pins
+
+- PR validation 46763202917/job143056907832 stopped when the current Lake
+  bytes no longer matched the reuse catalog. Keep that failure as evidence;
+  rerunning unchanged code or relaxing the hash check cannot resolve it.
+- Distinguish current-equivalent pins from deliberately frozen historical
+  documentation and Reader fixtures. Revalidate only the two affected current
+  Lake dependencies and the current readiness capability. Preserve original
+  source heads, classifications, expiry rules and historical fixture hashes.
+- A new import changes the capability's consumed closure, even when its CLI
+  path is optional. Bind the existing Source monitor, its local import closure
+  and default contract together with readiness; reject omitted or changed
+  dependencies. A matching top-level file alone is insufficient evidence.
+- This reviewed metadata repair grants no Source, PIT, economic, dispatch or
+  portfolio authority. The revised head needs its own full PR checks and
+  independent review; successful checks from the earlier head do not carry over.

@@ -282,7 +282,10 @@ def plan_model_input_reuse(bundle, requests, *, decision_time):
     require an expanded Reader check, not a provider request or a 'missing' claim.
     Financial periods and macro vintages must use their own existing contracts.
     """
-    manifest = _validated_bundle(bundle)
+    return _plan_model_input_reuse(bundle, requests, decision_time, _validated_bundle(bundle))
+
+
+def _plan_model_input_reuse(bundle, requests, decision_time, manifest):
     decision = clock(decision_time)
     check(type(requests) in (list, tuple) and 0 < len(requests) <= 256, 'REUSE_REQUESTS')
     current_cutoff = decision == clock(manifest['decision_time'])
@@ -322,3 +325,133 @@ def plan_model_input_reuse(bundle, requests, *, decision_time):
     return _freeze(dict(schema='research-model-input-reuse-plan-v1', input_id=bundle.input_id,
         decision_time=decision_time, components=plans, provider_refresh_count=0,
         collection_approved=False, eligible_for_economics=False, eligible_for_selector=False))
+
+
+def plan_model_input_windows(bundle, requests, *, decision_time, evaluation_sessions,
+                             warmup_sessions=(), training_sessions=(), label_end_sessions=None):
+    """Keep requested evaluation dates fixed while exposing research coverage.
+
+    This is an invocation-local view over the existing exact-session reuse plan,
+    not a backtest, PIT admission, or a new calendar/data registry. ``requests``
+    names components; required/optional status remains the original Reader's.
+    All required components must be present. Optional late-starting inputs do
+    not trim the required evaluation window. Caller-supplied preparation dates
+    precede evaluation; rolling/purged per-fold training remains model-owned.
+
+    ``label_end_sessions`` is aligned with evaluation dates. Future endpoints
+    are kept as pending outcomes, never requested from the Reader. Reached
+    endpoints only establish retained price coverage, not validated labels or
+    dividend-inclusive returns. Financial periods and macro vintages still
+    require their existing typed adapters and cannot become price sessions.
+    """
+    decision = clock(decision_time)
+    _metadata(dict(requests=requests, evaluation_sessions=evaluation_sessions,
+                   warmup_sessions=warmup_sessions, training_sessions=training_sessions,
+                   label_end_sessions=label_end_sessions))
+    manifest = _validated_bundle(bundle)
+    check(type(requests) in (list, tuple) and 0 < len(requests) <= 256,
+          'WINDOW_COMPONENTS')
+    original = {c['component_id']: c for c in manifest['components']}
+    names = []
+    for request in requests:
+        check(type(request) is dict and set(request) == {'component_id'}, 'WINDOW_COMPONENTS')
+        name = request['component_id']
+        check(type(name) is str and name in original and name not in names, 'WINDOW_COMPONENTS')
+        names.append(name)
+    required = {name for name, c in original.items() if not c.get('optional', False)}
+    check(required and required <= set(names), 'WINDOW_REQUIRED_COMPONENTS')
+    names.sort()
+
+    def sessions(values, *, nonempty=False):
+        check(type(values) in (list, tuple) and len(values) <= 10000 and
+              (bool(values) or not nonempty), 'WINDOW_SESSIONS')
+        parsed = [day(s) for s in values]
+        check(parsed == sorted(set(parsed)) and
+              all(s <= decision.date() for s in parsed), 'WINDOW_SESSIONS')
+        return list(values)
+
+    evaluation = sessions(evaluation_sessions, nonempty=True)
+    warmup, training = sessions(warmup_sessions), sessions(training_sessions)
+    check(all(s < evaluation[0] for s in warmup + training), 'WINDOW_PREPARATION_ORDER')
+    labels, pending, reached = None, [], []
+    if label_end_sessions is not None:
+        check(type(label_end_sessions) in (list, tuple) and
+              len(label_end_sessions) == len(evaluation), 'WINDOW_LABEL_ENDPOINTS')
+        labels = list(label_end_sessions)
+        ends = [day(s) for s in labels]
+        check(ends == sorted(ends) and all(end >= day(start)
+              for start, end in zip(evaluation, ends)), 'WINDOW_LABEL_ENDPOINTS')
+        pending = [start for start, end in zip(evaluation, ends) if end > decision.date()]
+        reached = sorted({s for s, end in zip(labels, ends) if end <= decision.date()})
+    phases = dict(warmup=warmup, training=training, evaluation=evaluation,
+                  reached_label_endpoints=reached)
+    check(len(names) * sum(len(v) for v in phases.values()) <= 100000, 'WINDOW_SESSION_BUDGET')
+    needed = sorted(set(warmup + training + evaluation + reached))
+    reuse = _plan_model_input_reuse(bundle,
+        [dict(component_id=name, required_sessions=needed) for name in names],
+        decision_time, manifest)
+    components = []
+    verified_required_evaluation = set(evaluation)
+    verified_required_label_dates = set(reached)
+    required_blocked, required_expansion, optional_gaps = False, False, False
+    for item in reuse['components']:
+        name, verified = item['component_id'], set(item['verified_sessions'])
+        optional = original[name].get('optional', False)
+        scoped = {}
+        for phase, dates in phases.items():
+            missing = [s for s in dates if s not in verified]
+            status = ('NOT_REQUESTED' if not dates else
+                      'REUSE_EXISTING' if not missing else
+                      'BLOCKED' if item['status'] == 'BLOCKED' else 'REVALIDATION_REQUIRED')
+            scoped[phase] = dict(status=status, verified_sessions=[s for s in dates if s in verified],
+                unverified_sessions=missing)
+        if not optional:
+            verified_required_evaluation &= verified
+            verified_required_label_dates &= verified
+            required_blocked |= item['status'] == 'BLOCKED'
+            required_expansion |= any(v['unverified_sessions'] for v in scoped.values())
+        else:
+            optional_gaps |= item['status'] != 'REUSE_EXISTING'
+        source = bundle.read.results.get(name)
+        observed = (sorted(row['session_date'] for row in source.rows)
+                    if source is not None and manifest['dataset_id'] == 'ds.us.prices.daily' else [])
+        components.append(dict(component_id=name, optional=optional,
+            status=item['status'], reason=item['reason'],
+            source_observed_start=observed[0] if observed else None,
+            source_observed_end=observed[-1] if observed else None,
+            source_observed_sessions=len(observed), phases=scoped,
+            source_observed_range_meaning='ORIGINAL_READER_ROWS_NOT_REQUEST_COMPLETENESS',
+            # A narrower successful slice does not prove that other archive
+            # dates are absent; preserve UNKNOWN and explicit Reader refusals.
+            archive_absence_proven=False,
+            reader_refusal=bundle.read.refusals.get(name),
+            collection_sessions=[], collection_approved=False))
+    reusable_labels = ([] if labels is None else [start for start, end in zip(evaluation, labels)
+        if start in verified_required_evaluation and end in verified_required_label_dates])
+    status = ('BLOCKED_RESEARCH_COVERAGE' if required_blocked else
+              'REVALIDATION_REQUIRED' if required_expansion else
+              'PENDING_OUTCOMES' if pending else
+              'VERIFIED_REQUIRED_RESEARCH_WINDOW_WITH_OPTIONAL_GAPS' if optional_gaps else
+              'VERIFIED_REQUESTED_RESEARCH_WINDOW')
+    plan = dict(schema='research-model-input-window-plan-v1', status=status,
+        input_id=bundle.input_id, dataset_id=manifest['dataset_id'],
+        generation_id=manifest['generation_id'], consumer_id=manifest['consumer_id'],
+        decision_time=decision.isoformat(), source_decision_time=manifest['decision_time'],
+        mode='RESEARCH_ONLY', coverage_scope='VERIFIED_COMPONENT_SLICE_NOT_WHOLE_ARCHIVE',
+        requested_windows=phases, requested_label_end_sessions=labels,
+        requested_evaluation_start=evaluation[0], requested_evaluation_end=evaluation[-1],
+        requested_evaluation_sessions=evaluation,
+        required_source_verified_evaluation_sessions=sorted(verified_required_evaluation),
+        required_source_unverified_evaluation_sessions=sorted(set(evaluation) - verified_required_evaluation),
+        evaluation_sessions_with_source_verified_label_endpoints=reusable_labels,
+        pending_outcome_evaluation_sessions=pending,
+        optional_input_policy='PRESERVE_REQUIRED_EVALUATION_WINDOW', components=components,
+        provider_refresh_count=0, collection_approved=False, archive_absence_proven=False,
+        requested_window_shortened=False, backtest_run=False, label_values_verified=False,
+        per_fold_training_verified=False, calendar_source_verified=False,
+        historical_pit_admission=False, training_admission=False,
+        eligible_for_economics=False, eligible_for_selector=False)
+    raw = _metadata(plan)
+    plan['plan_sha256'] = digest(raw)
+    _metadata(plan)  # Bound the returned metadata including its identifier.
+    return _freeze(plan)

@@ -278,9 +278,89 @@ def sec_future_boundary(raw,through):
 
 
 def sec_conditional(old,start,through):
+    """Whether a source 304 may reuse the prior normalized extraction as-is."""
     return old.get('http') if (old.get('start')==start and old.get('through','9999')<=through
         and 'deferred_until' in old and (old['deferred_until'] is None or old['deferred_until']>through)
         and old.get('extraction_sha256')==extraction_identity()) else None
+
+
+def sec_source_conditional(old):
+    """Provider body identity is independent of our parser or requested window.
+
+    A 304 still requires verified retained original bytes before re-extraction.
+    Legacy entries without originals keep their existing fetch/reuse behavior;
+    corrupt referenced bytes are never healed by an unrequested second GET.
+    """
+    raw=old.get('raw_objects')
+    http=old.get('http')
+    if not (isinstance(raw,list) and len(raw)==1 and old.get('normalized')
+            and old.get('evidence')=='SEC_FILED_DATE_CURRENT_ARCHIVE_NOT_CERTIFIED_PIT'
+            and isinstance(http,dict)):
+        return None
+    return http if any(isinstance(http.get(k),str) and http[k]
+                       for k in ('etag','last_modified')) else None
+
+
+def _retained_sec_original(lake,cik,old):
+    raw=old.get('raw_objects')
+    require(isinstance(raw,list) and len(raw)==1 and isinstance(raw[0],str)
+            and re.fullmatch('[a-f0-9]{64}',raw[0])
+            and raw[0] in old.get('objects',[]) and old.get('cik',cik)==cik,
+            'retained_sec_original_reference')
+    # The legacy collector fans out issuer requests while Lake has one shared
+    # pack cache. Serialize these retained reads without serializing HTTP I/O.
+    with lake._sec_original_lock:
+        original=lake.get_bytes(raw[0])
+    # Pending local objects are also checked; Lake.get_bytes verifies restored
+    # packs but does not claim an uncommitted pending object is already durable.
+    require(digest(original)==raw[0],'retained_sec_original_hash')
+    data=unpacked(original)
+    require(0<len(data)<=32*1024*1024,'retained_sec_original_size')
+    return data
+
+
+def _retained_sec_clock(value):
+    # datetime.fromisoformat normalizes out-of-range offsets such as +00:99.
+    # Retained provenance requires the original explicit clock to be valid.
+    require(isinstance(value,str) and not value.endswith('-00:00')
+            and re.fullmatch(r'[0-9]{4}-[0-9]{2}-[0-9]{2}T(?:[01][0-9]|2[0-3]):'
+                r'[0-5][0-9]:[0-5][0-9](?:\.[0-9]{1,6})?'
+                r'(?:Z|[+-](?:[01][0-9]|2[0-3]):[0-5][0-9])',value),
+            'retained_sec_clock')
+    return hybrid_clock(value)
+
+
+def reextract_retained_sec(lake,cik,start,through):
+    """Prepare an offline research view without source or catalog mutation.
+
+    This never checks freshness or advances the original source cutoff/clocks.
+    A wider historical start can use facts in the whole retained Companyfacts
+    body. A later through needs the normal source refresh path first.
+    """
+    require(isinstance(cik,str) and re.fullmatch('[0-9]{10}',cik),'issuer_identity')
+    require(all(isinstance(v,str) and date.fromisoformat(v).isoformat()==v
+                for v in (start,through)) and start<=through,'retained_sec_window')
+    old=lake.catalog['datasets']['sec/'+cik]
+    require(old.get('status') in ('COLLECTED','UNCHANGED')
+            and old.get('evidence')=='SEC_FILED_DATE_CURRENT_ARCHIVE_NOT_CERTIFIED_PIT',
+            'retained_sec_source_state')
+    require(isinstance(old.get('through'),str)
+            and date.fromisoformat(old['through']).isoformat()==old['through']
+            and through<=old['through'],'retained_sec_cutoff_not_checked')
+    require(_retained_sec_clock(old.get('retrieved_at'))
+            <=_retained_sec_clock(old.get('checked_at')),'retained_sec_clock_order')
+    data=_retained_sec_original(lake,cik,old)
+    rows,rejected=sec_rows(data,cik,start,through)
+    require(rows,'NO_FACTS_IN_WINDOW')
+    return dict(schema='long-history-sec-reextraction-v1',status='REEXTRACTED_RESEARCH_ONLY',
+        dataset_key='sec/'+cik,start=start,through=through,
+        original_raw_object_sha256=old['raw_objects'][0],original_body_sha256=digest(data),
+        original_retrieved_at=old['retrieved_at'],original_checked_at=old['checked_at'],
+        original_through=old['through'],extraction_sha256=extraction_identity(),
+        normalized_sha256=digest(packed(b''.join(encoded(r) for r in rows))),
+        coverage=fact_coverage(rows,start,through),rejected_rows=rejected,records=rows,
+        provider_requests=0,provider_body_downloaded=False,source_freshness_checked=False,
+        catalog_changed=False,eligible_for_selector=False,historical_pit_certified=False)
 
 
 def hybrid_clock(value):
@@ -1144,6 +1224,7 @@ class Lake:
         self.workspace.mkdir(parents=True,exist_ok=True)
         self.pending={}
         self._pack_cache=(None,None)
+        self._sec_original_lock=threading.Lock()
         self.pack_batch_observations=[]
         self.parent,self.catalog=self.restore_catalog()
         self.before=copy.deepcopy(self.catalog)
@@ -1462,21 +1543,34 @@ def collect_financials(lake,cohort,start,through,*,_hybrid=None):
             _hybrid['budget'].provider(6,6*(32*1024*1024+1))
             _hybrid['attempted_keys'].add(key)
         try:
-            # An older restored object can only be reused for the same extraction
-            # floor/schema. A changed window forces a full response.
-            conditional=sec_conditional(old,start,through)
+            # Source freshness and normalized-extraction validity are separate.
+            # A new parser/window may reuse a provider-confirmed unchanged body.
+            conditional=sec_source_conditional(old) or sec_conditional(old,start,through)
             data,http=get_public(f'https://data.sec.gov/api/xbrl/companyfacts/CIK{cik}.json',conditional)
+            source_checked_at=utc_now()
+            reused_body=data is None
             if data is None:
                 require(old.get('objects') and old.get('normalized'),'304_without_prior')
-                return key,None,None,dict(old,tickers=symbols,through=through,
-                    missing_years=[y for y in range(int(start[:4]),int(through[:4])) if y not in old['years_with_any_facts']],
-                    status='UNCHANGED',changed=False,checked_at=utc_now())
+                if sec_conditional(old,start,through):
+                    return key,None,None,dict(old,tickers=symbols,through=through,
+                        missing_years=[y for y in range(int(start[:4]),int(through[:4])) if y not in old['years_with_any_facts']],
+                        status='UNCHANGED',changed=False,checked_at=source_checked_at,
+                        source_checked_at=source_checked_at,source_validation='HTTP_304',
+                        provider_body_downloaded=False)
+                data=_retained_sec_original(lake,cik,old)
+                require(_retained_sec_clock(old.get('retrieved_at'))
+                        <=_retained_sec_clock(old.get('checked_at'))
+                        <=_retained_sec_clock(source_checked_at),'retained_sec_clock_order')
             rows,rejected=sec_rows(data,cik,start,through)
             require(rows,'NO_FACTS_IN_WINDOW')
             metadata=dict(cik=cik,tickers=symbols,start=start,through=through,http=http,
                 extraction_sha256=extraction_identity(),
                 deferred_until=sec_future_boundary(data,through),
-                retrieved_at=utc_now(),evidence='SEC_FILED_DATE_CURRENT_ARCHIVE_NOT_CERTIFIED_PIT',
+                retrieved_at=old['retrieved_at'] if reused_body else source_checked_at,
+                source_checked_at=source_checked_at,
+                source_validation='HTTP_304_REEXTRACTED' if reused_body else 'PROVIDER_RESPONSE',
+                provider_body_downloaded=not reused_body,
+                evidence='SEC_FILED_DATE_CURRENT_ARCHIVE_NOT_CERTIFIED_PIT',
                 rejected_rows=rejected,**fact_coverage(rows,start,through))
             return key,[data],rows,metadata
         except (ValueError,KeyError,TypeError,OSError) as exc:

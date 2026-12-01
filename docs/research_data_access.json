@@ -52,7 +52,10 @@
     "storage": "Explicit private local write-once metadata; original source objects remain in their existing archive",
     "replay": "Original Reader revalidation with externally supplied trust; stored metadata is not admission",
     "collection_policy": "Reuse verified session slices; expand Reader before declaring gaps; no provider calls or automatic collection approval",
-    "scope": "Existing price/financial component APIs; macro remains pinned Lake; research only"
+    "scope": "Existing price/financial component APIs; macro remains pinned Lake; research only",
+    "window_planner": "tools/research_model_inputs.py:plan_model_input_windows",
+    "window_policy": "Freeze evaluation sessions; distinguish warmup, training, source coverage and pending outcomes; optional late-start inputs never shorten the required window",
+    "unknown_coverage_policy": "Expand the same generation through its Reader before proving absence; no automatic backfill or forward fill"
   },
   "current_coverage_source": "verified catalog datasets and execution-linked quality report; never this static index",
   "a4_dated_vintage_component": {
@@ -60,7 +63,11 @@
     "reader": "tools/a4_rtdsm_sources.py:read_generation",
     "schema": "a4-rtdsm-vintage-bundle-v1",
     "shared_archive_prefix": "shared-research-v1/macro-primary",
-    "source_ids": ["rtdsm:EMPLOY", "rtdsm:PCPI", "rtdsm:RUC"],
+    "source_ids": [
+      "rtdsm:EMPLOY",
+      "rtdsm:PCPI",
+      "rtdsm:RUC"
+    ],
     "historical_use": "DATE_ARCHIVE_RESEARCH_ONLY; documented conservative availability bounds, not exact announcement times",
     "current_risk_operands_replaced": false,
     "source_admitted": false,
@@ -127,11 +134,19 @@
     "removal_policy": "MOVE_TO_WATCH; continue price tracking and preserve history",
     "preparation": "tools/prepare_a1_managed_ohlcv.py",
     "bounded_execution_adapter": "tools/alpaca_sip_managed_refresh.py",
-    "execution_status": "DRAFT_IMPLEMENTED; WAIT_OWNER_EVIDENCE; NOT_ACTIVATED",
+    "execution_status": "RESOLVE_EXACT_RUN_AND_MANAGED_POLICY; STATIC_INDEX_IS_NOT_RUNTIME_STATE",
     "existing_workflow": ".github/workflows/free_data_daily_update.yml",
-    "automatic_private_capture_enabled": false,
+    "automatic_private_capture_enabled": null,
     "supplier_rights_verified": false,
     "source_admission": false,
-    "pit_verified": false
+    "pit_verified": false,
+    "capture_configuration_source": "data_static/a1_ohlcv_managed_v1.json:automatic_capture_enabled plus .github/workflows/free_data_daily_update.yml runtime conditions"
+  },
+  "local_output_diagnostics": {
+    "catalog": "tools/build_data_catalog.py",
+    "scope": "LOCAL_WORKFLOW_OUTPUT_DIAGNOSTIC",
+    "freshness_basis": "FILESYSTEM_MTIME_ONLY; not proof of source currentness",
+    "coverage": "Observed rows by declared date/identity columns; expected calendar and internal gaps remain UNKNOWN",
+    "failure_policy": "Isolate unreadable/missing/stale feeds; preserve independently verified components; original Reader remains admission authority"
   }
 }

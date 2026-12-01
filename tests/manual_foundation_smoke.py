@@ -6937,6 +6937,95 @@ class ManualTests(unittest.TestCase):
                         target.write_bytes(original)
                         (self.root / manual.CATALOG).write_bytes(canonical)
 
+    def readiness_completion_imports(self):
+        # Independent witnesses for the optional audit -> monitor read path.
+        return (
+            'docs/run287_daily_research_monitor_contract.json',
+            'tools/candidate_reassessment_bridge.py',
+            'tools/run287_code_identity.py',
+            'tools/run287_etf_rotation.py',
+            'tools/run287_research_report_html.py',
+            'tools/run287_research_score_handoff.py',
+            'tools/run_run287_daily_research_monitor.py',
+            'tools/theme_etf_source_bridge.py',
+            'tools/theme_etf_upstream_admission.py',
+        )
+
+    def test_readiness_completion_catalog_pins_actual_monitor_imports(self):
+        names = set(self.readiness_completion_imports())
+        self.assertEqual(set(manual.CATALOG_FIXED_IMPORTS['tools/audit_data_readiness.py']), names)
+        tree = ast.parse(fixture_dependency_bytes('tools/audit_data_readiness.py', 'HEAD'))
+        helper = next(n for n in tree.body
+                      if isinstance(n, ast.FunctionDef) and n.name == 'source_completion_receipt')
+        self.assertTrue(any(isinstance(n, ast.ImportFrom) and n.module == 'tools'
+                            and any(a.name == 'run_run287_daily_research_monitor' for a in n.names)
+                            for n in ast.walk(helper)))
+        pending, closure = ['tools/run_run287_daily_research_monitor.py'], set()
+        while pending:
+            name = pending.pop()
+            if name in closure:
+                continue
+            closure.add(name)
+            parsed = ast.parse(fixture_dependency_bytes(name, 'HEAD'))
+            for node in parsed.body:
+                if isinstance(node, ast.ImportFrom) and node.module == 'tools':
+                    pending.extend('tools/' + a.name + '.py' for a in node.names)
+                elif isinstance(node, ast.ImportFrom) and node.module and node.module.startswith('tools.'):
+                    pending.append(node.module.replace('.', '/') + '.py')
+                elif isinstance(node, ast.Import):
+                    pending.extend(a.name.replace('.', '/') + '.py'
+                                   for a in node.names if a.name.startswith('tools.'))
+        self.assertEqual(closure, {name for name in names if name.endswith('.py')})
+        monitor = ast.parse(fixture_dependency_bytes('tools/run_run287_daily_research_monitor.py', 'HEAD'))
+        contract = next(n for n in monitor.body if isinstance(n, ast.Assign)
+                        and any(isinstance(t, ast.Name) and t.id == 'CONTRACT' for t in n.targets))
+        self.assertIn('docs/run287_daily_research_monitor_contract.json',
+                      [n.value for n in ast.walk(contract) if isinstance(n, ast.Constant)])
+        self.assertTrue(names.issubset(manual.required_dependencies('A6_INDEPENDENT_QA', self.root)))
+
+    def test_readiness_completion_catalog_refuses_changed_and_omitted_dependencies(self):
+        canonical = (self.root / manual.CATALOG).read_bytes()
+        production = (ROOT / manual.CATALOG).read_bytes()
+        packet, scope = self.packet()
+        packet['reuse_entries'] = ['group_559']
+        result = self.validate(self.bind(packet), scope)
+        self.assertEqual(result['status'], 'VALIDATED_PREPARE_ONLY')
+        self.assertFalse(result['economic_authority'])
+        self.assertFalse(result['worker_invoked'])
+        self.assertFalse(result['completed_task'])
+        for name in self.readiness_completion_imports():
+            with self.subTest(name=name):
+                target = self.root / name
+                original = target.read_bytes()
+                try:
+                    target.write_bytes(b'pass\n' if name.endswith('.py') else b'{}\n')
+                    with self.assertRaisesRegex(manual.ContractError,
+                            '^catalog_dependency_changed:' + re.escape(name) + '$'):
+                        manual.lookup_reuse('group_559', self.root)
+                    self.rejected(self.rebind_all(packet, scope), scope,
+                                  'catalog_dependency_changed:' + name)
+                    target.write_bytes(original)
+                    catalog = json.loads(canonical)
+                    row = next(r for r in catalog['entries'] if r['entry_id'] == 'group_559')
+                    row['dependency_hashes'].pop(name)
+                    self.write(manual.CATALOG, catalog)
+                    for selected in (False, True):
+                        packet, scope = self.packet()
+                        packet['reuse_entries'] = ['group_559'] if selected else []
+                        self.rejected(self.rebind_all(packet, scope), scope,
+                                      'catalog_unpinned_reuse_path')
+                    if name in ('docs/run287_daily_research_monitor_contract.json',
+                                'tools/run287_code_identity.py'):
+                        cli = self.cli_fixture(packet, scope)
+                        self.assertEqual(cli.returncode, 2, cli.stdout + cli.stderr)
+                        self.assertEqual(json.loads(cli.stdout)['reason'], 'catalog_unpinned_reuse_path')
+                        self.assertEqual(cli.stderr, '')
+                finally:
+                    target.write_bytes(original)
+                    (self.root / manual.CATALOG).write_bytes(canonical)
+        self.assertEqual((ROOT / manual.CATALOG).read_bytes(), production)
+        self.assertTrue(manual.lookup_reuse('group_559', self.root)['allowed'])
+
     def test_historical_macro_normalizer_never_recertifies_current_source(self):
         name = 'tools/build_run287_chameleon_macro_inputs.py'
         expected = '86e42fd0191e3823b327170332356b5927fce03c80040bf5f8aff13e66b2be1b'
