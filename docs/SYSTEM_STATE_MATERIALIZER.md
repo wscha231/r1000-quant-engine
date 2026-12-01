@@ -96,6 +96,59 @@ The registered `tests/agent_board_smoke.py` executes both planning and materiali
 regressions. No frozen Tier-1 registry, review policy or protected evidence pin is
 changed. No workflow hook is necessary: generation is an explicit bounded command.
 
+## Existing manual Agent Board: private archival reference replay
+
+The existing `agent_board_manual.yml` has an opt-in `private_context_mode` for
+`ARCHIVAL_REFERENCE_REPLAY_T2`. Its helper calls this same materializer and public
+A0 consumer. It creates no scheduler, Registry, collector, Source admission,
+investment decision or worker dispatch. The legacy artifact path stays separate.
+
+The operator supplies an owner-only root, an independently pinned private control
+file and SHA256, and the exact reviewed current master SHA. Private values are
+read from the genuine `GITHUB_EVENT_PATH`, not logged step environment variables
+or shell arguments. This path requires a default-branch manual run, attempt 1,
+a clean checked-out head matching the input and live master, and the existing
+owner OAuth transport. No secrets are copied or changed.
+
+The control has schema `agent-board-private-context-v1`, purpose
+`ARCHIVAL_REFERENCE_REPLAY_T2`, `analysis_folder_id`, `input_bundle` (file ID,
+bytes, SHA256, manifest path), `intake_path`, `historical_run_id`,
+`handoff_comment_id`, and `expected_context_sha256`. The ZIP uses the existing
+`research-handoff-bundle-v1` files/byte/hash manifest. Membership must match
+exactly; duplicate, unlisted, traversal, symlink or encrypted entries fail before
+extraction. Compressed and expanded inputs are bounded at 16,000,000 bytes and
+1,024 members. `_current` is reserved for the caller's new observations.
+
+The template contains only `partial_research`, existing `requests`, and empty
+`completed_tasks`. It cannot inject current source roles, books or authority.
+The caller reads fresh master, historical-run, issue/handoff and receiving-run
+metadata from the fixed repository. Collection completion becomes intake
+`observed_at`, with a 45-minute outer window. Archive/request clocks, expiry and
+bytes remain unchanged. Missing domain roles stay UNKNOWN. An expired A1 request
+can be BLOCKED while the archive channel and actual receiving evidence are valid.
+
+After saving state, the helper invokes public `run_agent_board.run` with the same
+evidence/request root and current intake, reads the saved queue, then replays
+public `build_tasks` and `verify_state`. Publication requires a valid archive
+channel matching the external semantic pin, unchanged original bytes and live
+master, closed economic authority, and no A0 materialization error.
+
+Existing `OwnerDrive` verifies the authenticated owner, `shared=false`, one owner
+permission, and exact root/analysis/file parents. Full observations, intake,
+current source bytes, state, queue and hashes go into a bounded private ZIP. A
+separate private publication receipt binds it to the actual run/attempt/head and
+consumer ACK. Both use existing create-only writes and actual byte readback.
+The new receipt never relabels the original LOCAL_ONLY research review as
+operational Source or A6 approval.
+
+Actions uploads only `outputs/agent_board_public/receipt.json`: fixed states,
+counts, hashes, run identity and closed authority. It contains no issuer, Drive
+ID, original path, task parameter, full board manifest, dynamic exception or
+provider body. Failure revokes success; an uncertain write retains only a safe
+phase/hash recovery locator and is not retried or deleted automatically. Owned
+temporary inputs and credentials are cleaned on exit. Hosted reference ACK is
+this bounded consumer's evidence, not recurring operation, ER or production.
+
 ## Optional archived partial research
 
 The existing intake accepts an optional `partial_research` transport inventory:

@@ -1443,11 +1443,17 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument('--system-state', help='Explicit current v2 state; otherwise <latest-run>/control_plane/system_state.json')
     parser.add_argument('--model-policy', help='External reviewed MODEL policy; never extracted from task/context parameters')
     parser.add_argument('--expected-model-policy-sha256',help='External SHA256 of exact policy file bytes (not economic permission)')
+    parser.add_argument('--private-context-event', action='store_true',
+                        help='Consume the bounded owner-only archival Context dispatch; no worker execution')
     return parser.parse_args()
 
 
 def main() -> int:
-    result = run(parse_args())
+    args = parse_args()
+    if args.private_context_event:
+        from tools.agent_board_private_context import main as private_context_main
+        return private_context_main()
+    result = run(args)
     print(json.dumps(result, indent=2, sort_keys=True))
     return 2 if result['status'] == 'BLOCKED' else 0
 

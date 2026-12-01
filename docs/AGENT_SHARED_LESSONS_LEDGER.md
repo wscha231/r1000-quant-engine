@@ -1,5 +1,21 @@
 # Agent Shared Lessons Ledger
 
+### 2026-12-01 — Connect private Context through the existing public A0 consumer
+
+- A local state/public A0 replay does not prove a hosted receiver. The manual
+  Agent Board must supply a freshly observed intake and the same evidence/request
+  root, retaining archive expiry and separately reporting expired task BLOCKED.
+- Read private dispatch controls from the runner event; step environment values
+  can be logged before add-mask. Keep original/task bodies outside the public
+  artifact path. Normalize errors to fixed codes, never schema/provider text.
+- Reuse OwnerDrive's authenticated-owner, exact-parent, create-only write and byte
+  readback. Bound ZIP membership/expansion before extraction. Preserve a phase/hash
+  locator after an uncertain write without retrying POST, granting Source/ER/A5
+  authority, or claiming the next consumer ACK before private readback completes.
+- ZIP central-directory sizes do not bound deflate allocation: bind local headers
+  and cap the decompressor itself. Final success must follow temporary-file cleanup;
+  a second receipt-write failure must retain the first verified output's hash.
+
 ## 2026-12-01 KST — Preserve archived research meaning and cross-index identity
 
 - A generic A1 task accepting an inventory does not prove that Context has

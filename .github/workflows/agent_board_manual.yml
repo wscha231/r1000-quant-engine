@@ -19,20 +19,58 @@ on:
         description: 'Optional GitHub Actions run URL to include in packets'
         type: string
         required: false
+      private_context_mode:
+        description: 'Owner-only archived Context replay and A0 preparation; no worker execution'
+        type: boolean
+        default: false
+      private_root_folder_id:
+        description: 'Existing owner-only root; private mode reads this from the event file'
+        type: string
+        default: ''
+      context_control_file_id:
+        description: 'Owner-only archival transport control; required for private mode'
+        type: string
+        default: ''
+      context_control_sha256:
+        description: 'Independent SHA256 of the exact private transport control'
+        type: string
+        default: ''
+      expected_context_head:
+        description: 'Exact reviewed master SHA; required for private mode'
+        type: string
+        default: ''
 permissions:
   contents: read
   actions: read
+  issues: read
 
 jobs:
   agent_board:
+    if: ${{ !inputs.private_context_mode || (github.repository == 'wscha231/r1000-quant-engine' && github.ref == 'refs/heads/master') }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
 
     steps:
       - name: Checkout
+        if: ${{ !inputs.private_context_mode }}
         uses: actions/checkout@v4
         with:
           fetch-depth: 1
+      - name: Checkout private Context consumer
+        if: ${{ inputs.private_context_mode }}
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+          persist-credentials: false
+          sparse-checkout: |
+            tools
+            research
+            schemas
+            config
+            configs
+            src
+            r1000
+            data_static
 
       - name: Setup Python
         uses: actions/setup-python@v5
@@ -47,6 +85,7 @@ jobs:
           pip install -r requirements_github.txt
 
       - name: Build Agent Board
+        if: ${{ !inputs.private_context_mode }}
         env:
           GH_TOKEN: ${{ github.token }}
           SOURCE_RUN_ID: ${{ github.event.inputs.source_run_id || '' }}
@@ -76,11 +115,39 @@ jobs:
           python tools/run_agent_board.py --latest-run "$LATEST_RUN" --output-dir outputs/agent_board --run-url "$RUN_URL" 2>&1 | tee outputs/full_rebuild_logs/agent_board.log
 
       - name: Upload Agent Board artifact
-        if: always()
+        if: ${{ always() && !inputs.private_context_mode }}
         uses: actions/upload-artifact@v4
         with:
           name: agent-board-${{ github.run_id }}
           path: |
             outputs/agent_board/
             outputs/full_rebuild_logs/agent_board.log
+          retention-days: 14
+
+      - name: Install existing pinned private transport
+        if: ${{ inputs.private_context_mode }}
+        env:
+          MACRO_RCLONE_RELEASE: 1.75.0
+          MACRO_RCLONE_SHA256: aa2804e08f48250e71009c727124b6341cd0288465804a9a09d14663cabafbaa
+        run: |
+          set -euo pipefail
+          curl --fail --silent --show-error --location "https://downloads.rclone.org/v${MACRO_RCLONE_RELEASE}/rclone-v${MACRO_RCLONE_RELEASE}-linux-amd64.zip" -o "$RUNNER_TEMP/context-rclone.zip"
+          printf '%s  %s\n' "$MACRO_RCLONE_SHA256" "$RUNNER_TEMP/context-rclone.zip" | sha256sum --check --strict
+          unzip -q "$RUNNER_TEMP/context-rclone.zip" -d "$RUNNER_TEMP/context-rclone-bin"
+          echo "MACRO_RCLONE_BIN=$RUNNER_TEMP/context-rclone-bin/rclone-v${MACRO_RCLONE_RELEASE}-linux-amd64/rclone" >> "$GITHUB_ENV"
+
+      - name: Consume archived Context privately
+        if: ${{ inputs.private_context_mode }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          MACRO_DRIVE_CONFIG: ${{ secrets.RCLONE_CONFIG_GDRIVE }}
+        run: python tools/run_agent_board.py --private-context-event
+
+      - name: Upload private Context status only
+        if: ${{ always() && inputs.private_context_mode }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: agent-board-context-status-${{ github.run_id }}
+          path: outputs/agent_board_public/receipt.json
+          if-no-files-found: ignore
           retention-days: 14
