@@ -276,3 +276,42 @@ as-traded prices. The two records keep their own session, clocks, hashes and
 price basis. Neither record alone authorizes the current Native risk packet or
 historical model inputs. The existing paired 608-symbol bundle retains its
 relative-strength and lag checks.
+
+### One current price read after an approved Source refresh
+
+The same manual workflow accepts `a1_price_control_file_id`,
+`a1_price_control_sha256`, and `expected_price_head` together with
+`a1_price_check_only=true`. These inputs do not change the scheduled pins or
+secrets. The helper reads the original runner event and refuses a branch,
+retry, partial control, non-price invocation, dirty checkout or changed master.
+Any supplied control also suppresses both collection jobs, even if other
+manual inputs conflict.
+
+The owner-only control in the existing analysis folder uses schema
+`a4-a1-current-price-control-v1`, purpose `PRIVATE_RESEARCH_ONLY`, a
+`created_at`/`expires_at` window of at most one hour, exact `bundle`,
+`checkpoint` and `source_control` references (`file_id`, `sha256`, `bytes`),
+and `source_run_id`, `source_head_sha`, `source_session`. The source-control
+reference preserves the original managed Source control bytes and hash; it is
+not a renewed grant. Its existing root and owner must equal the original A4
+scope. Only its bound journal may replace the old scope's journal, after
+authenticated owner-only and direct-parent checks. The output folder remains
+the existing A4 analysis folder.
+
+The helper checks the actual successful Source run and the actual current A4
+receiving run independently. A Source head can precede the reviewed A4 head.
+The COMPLETE checkpoint must bind that Source control, run, head, current
+session and exact 608-symbol membership. The existing evaluator verifies the
+252-session bundle, breadth, benchmark dates and relative-strength window.
+It must report the current common session; a delayed archive stays a delayed
+archive. Control expiry, current session, live master and all original input
+hashes are rechecked before the existing create-only report publication and
+byte readback.
+
+The public receipt contains hashes, run identities, dates and counts, with a
+`current_price_consumer_ack` only after actual report readback. Private IDs,
+control bodies and price values stay on the original Drive path. This is a
+price-research handoff with zero provider requests. Source admission, Native
+risk readiness, historical PIT, formal ER, A5 and portfolio authority remain
+separate gates. It does not refresh the Native/credit inputs or make the
+scheduled fixed snapshot current on subsequent sessions.
