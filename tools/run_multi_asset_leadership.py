@@ -105,6 +105,12 @@ def capture(registry, attempt, fetcher=request_bytes):
     rows=[]
     receipts=[]
     for asset in registry["assets"]:
+        if asset.get("pricing_source") == "ALPACA_SIP":
+            # Retained private inputs require their own reviewed byte binding.
+            # The public capture route must not silently recollect another feed.
+            receipts.append({"asset_id":asset["asset_id"],"status":"RETAINED_SOURCE_REQUIRED",
+                             "reason":"reviewed_retained_price_input_required"})
+            continue
         if asset["asset_class"]=="CRYPTO":
             crypto_rows,crypto_receipts=capture_crypto(asset,sessions,attempt,fetcher)
             rows.extend(crypto_rows);receipts.extend(crypto_receipts)
@@ -627,7 +633,7 @@ def main():
     mode.add_argument("--capture",action="store_true")
     p.add_argument("--expected-input-sha256")
     p.add_argument("--artifact-root",type=Path,
-                   help="Existing private A3 evidence tree for hash-pinned --input artifact_files; no collection")
+                   help="Existing private A3/retained-price evidence tree for hash-pinned --input artifact_files; no collection")
     p.add_argument("--registry",type=Path,default=ROOT/"docs/multi_asset_registry_v1.json")
     p.add_argument("--policy",type=Path,default=ROOT/"docs/multi_asset_policy_v1.json")
     p.add_argument("--expected-registry-sha256")
@@ -671,7 +677,8 @@ def main():
             payload=capture(registry,capture_dir)
             input_sha256=hashlib.sha256((capture_dir/"input.json").read_bytes()).hexdigest()
         resolver=None
-        if "requested_security_ids" in payload or "a3_reference_entries" in payload:
+        if any(key in payload for key in
+               ("requested_security_ids", "a3_reference_entries", "price_research_admission_ref")):
             resolver=a3_artifacts(payload,args.artifact_root)
         else:
             require(args.artifact_root is None and "artifact_files" not in payload,"a3_artifacts_without_reference_scope")

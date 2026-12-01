@@ -19,6 +19,8 @@ def feature_identity(payload, registry):
            **{k:payload.get(k,[]) for k in ("prices","metrics","events","base_equity_ids","collection_receipts")}}
     if "requested_security_ids" in payload:
         value["requested_security_ids"]=payload["requested_security_ids"]
+    if "price_research_admission_ref" in payload:
+        value["price_research_admission_ref"]=payload["price_research_admission_ref"]
     return digest(value)
 
 
@@ -164,6 +166,11 @@ def run(payload, registry, policy, *, artifact_resolver=None, review_root=None, 
     cutoff=payload["as_of"]
     stamp(cutoff)
     underlyings,assets=registry_rows(registry)
+    price_admission=None
+    if "price_research_admission_ref" in payload:
+        from .retained_price_research import verify_price_research_admission
+        price_admission=verify_price_research_admission(
+            payload,registry,policy,artifact_resolver,cutoff)
     sessions=grid(cutoff)
     as_of=list(sessions)[-1]
     identity=feature_identity(payload,registry)
@@ -293,7 +300,8 @@ def run(payload, registry, policy, *, artifact_resolver=None, review_root=None, 
     admitted,errors={},{}
     for aid,a in assets.items():
         try:
-            admitted[aid]=admit_prices(groups[(aid,"NYSE_CLOSE")],a,cutoff,policy,sessions)
+            admitted[aid]=admit_prices(groups[(aid,"NYSE_CLOSE")],a,cutoff,policy,sessions,
+                                      retained_price_admission=price_admission)
         except (ContractError,ValueError) as exc:
             errors[aid]=str(exc)
     benchmark=policy["benchmark_id"]
@@ -539,6 +547,16 @@ def run(payload, registry, policy, *, artifact_resolver=None, review_root=None, 
             "incremental_recompute_asset_ids":sorted({a for e in events for a in e["affected_asset_ids"]}),
             "historical_replay":historical_readiness(payload),"orders_generated":False,
             "accepted_target_written":False,"production_activation_allowed":False}
+    if price_admission is not None:
+        bound_assets={aid for aid,_ in price_admission.asset_sha256s}
+        result["retained_price_research"]=dict(
+            status="EXACT_REVIEWED_RETAINED_PRICE_BYTES_VERIFIED",
+            admission_sha256=price_admission.admission_sha256,
+            row_count=len(price_admission.row_sha256s),
+            consumed_price_assets=sorted(bound_assets.intersection(admitted)),
+            source_admission_granted=False,historical_pit_certified=False,
+            total_return_verified=False,training_allowed=False,formal_er_approved=False,
+            allocation_approved=False)
     if a3_coverage is not None:
         result["proposal_context"]=dict(mode="MODEL" if model_positions or not positions else "ACCOUNT_RESEARCH_COMPARISON",
             book_kind=payload.get("position_book_kind") if positions or model_positions else None,

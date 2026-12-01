@@ -33,8 +33,13 @@ def _session_grid(cutoff, count):
     return tuple((d.date().isoformat(), close.to_pydatetime()) for d, close in table["market_close"].items())
 
 
-def admit_prices(rows, asset, cutoff, policy, sessions, clock="NYSE_CLOSE"):
+def admit_prices(rows, asset, cutoff, policy, sessions, clock="NYSE_CLOSE", *, retained_price_admission=None):
     require(asset.get("corporate_action_quarantine") is False, "registry_corporate_action_quarantine")
+    if any(policy["sources"].get(row.get("source"), {}).get("required_price_research_admission") is True
+           for row in rows):
+        from .retained_price_research import retained_price_asset_verified
+        require(retained_price_asset_verified(asset, policy, cutoff, retained_price_admission),
+                "retained_price_asset_binding_required")
     values = {}
     for row in rows:
         require(row.get("asset_id") == asset["asset_id"], "price_identity")
@@ -42,7 +47,8 @@ def admit_prices(rows, asset, cutoff, policy, sessions, clock="NYSE_CLOSE"):
         require(row.get("currency") == "USD" and row.get("unit") == asset["price_unit"], "price_unit_currency")
         require(row.get("return_basis") in {"TOTAL_RETURN","PROVIDER_ADJUSTED_CLOSE_PROXY"}, "total_return_required")
         require(row.get("corporate_action_quarantine") is False, "corporate_action_quarantine")
-        obs, _, _ = metadata(row, cutoff, policy, "price", fresh=False)
+        obs, _, _ = metadata(row, cutoff, policy, "price", fresh=False,
+                             retained_price_admission=retained_price_admission)
         require(row["return_basis"] in policy["sources"][row["source"]].get("return_bases",[]),"source_return_basis_not_approved")
         session = row.get("session")
         day(session)
@@ -66,7 +72,8 @@ def admit_prices(rows, asset, cutoff, policy, sessions, clock="NYSE_CLOSE"):
         last = (stamp(cutoff)-timedelta(days=1)).date()
         required = [(last-timedelta(days=x)).isoformat() for x in range(260, -1, -1)]
     require(all(s in values for s in required), "stale_or_incomplete_price_grid")
-    metadata(values[required[-1]], cutoff, policy, "price")
+    metadata(values[required[-1]], cutoff, policy, "price",
+             retained_price_admission=retained_price_admission)
     return values
 
 

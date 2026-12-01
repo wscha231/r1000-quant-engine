@@ -134,6 +134,16 @@
         "metric"
       ],
       "max_age_days": 4
+    },
+    "ALPACA_SIP": {
+      "return_bases": [
+        "PROVIDER_ADJUSTED_CLOSE_PROXY"
+      ],
+      "kinds": [
+        "price"
+      ],
+      "max_age_days": 4,
+      "required_price_research_admission": true
     }
   },
   "reviewed_pins": {
@@ -145,7 +155,8 @@
     "base_universe": [],
     "positions": [],
     "history": [],
-    "history_availability": []
+    "history_availability": [],
+    "price_research_admission": []
   },
   "validated_models": {},
   "metric_units": {

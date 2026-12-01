@@ -12,6 +12,28 @@ historical strategy performance are separate evidence levels.
 
 ## A. Starting state and reuse
 
+### Retained private price research (2026-12-01)
+
+The existing Registry now includes MCK as a current research reference, using
+the issuer's SEC filing and a separately observed provider asset identifier.
+Its provider trading flag does not set broker/account eligibility: `tradable`
+remains false. Historical identity, total-return certification and model
+approval remain separate.
+
+`ALPACA_SIP` is restricted to `PROVIDER_ADJUSTED_CLOSE_PROXY` price research and
+requires a separately reviewed retained-price admission. Its canonical policy
+pin list is empty. The input cannot grant its own admission. The public capture
+route reports `RETAINED_SOURCE_REQUIRED` for this source and does not replace
+the retained private series with a new public-provider request.
+
+The optional admission binds original rows, Registry identity, same-account
+research rights and original Source completion bytes through the existing
+bounded `MemoryArtifacts` resolver. Its finite window is checked at consumption.
+An accepted research binding preserves `RETAINED_PROVIDER_ARCHIVE_RESEARCH_ONLY`
+and does not grant historical PIT, training, formal ER, allocation or orders.
+Price and relative-strength diagnostics may become available while the full
+A3/ER/A5 result remains blocked by its independent requirements.
+
 - H1 #463 is merged. The supplied INPUT_INTEGRITY_FIX handoff predates that
   publication and is not the current source status.
 - Registered champion remains `run287-generated-book-champion-20260710`,

@@ -82,7 +82,7 @@ def unique(rows, key):
     return out
 
 
-def metadata(row, cutoff, policy, kind, *, fresh=True):
+def metadata(row, cutoff, policy, kind, *, fresh=True, retained_price_admission=None):
     observed, available, collected = [stamp(row.get(k)) for k in
                                       ("observed_at", "available_at", "collected_at")]
     now = stamp(cutoff)
@@ -90,7 +90,14 @@ def metadata(row, cutoff, policy, kind, *, fresh=True):
     spec = policy["sources"].get(row.get("source"))
     require(spec is not None and kind in spec["kinds"], "unapproved_source")
     require(row.get("data_quality") == "OBSERVED", "invalid_data_quality")
-    require(row.get("evidence_kind") in ("FORWARD_CAPTURE", "PIT_ARCHIVE"), "synthetic_or_unknown_evidence")
+    retained = False
+    if kind == "price" and spec.get("required_price_research_admission") is True:
+        from .retained_price_research import retained_price_row_verified
+        retained = retained_price_row_verified(row, policy, cutoff, retained_price_admission)
+        # A FORWARD_CAPTURE label cannot bypass an independently required binding.
+        require(retained, "retained_price_admission_required")
+    require(retained or row.get("evidence_kind") in ("FORWARD_CAPTURE", "PIT_ARCHIVE"),
+            "synthetic_or_unknown_evidence")
     require(bool(re.fullmatch(r"[a-f0-9]{64}", row.get("raw_sha256", ""))), "raw_hash_required")
     if fresh:
         require((now-observed).total_seconds() <= spec["max_age_days"] * 86400, "stale_observation")

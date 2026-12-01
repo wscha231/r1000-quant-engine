@@ -1106,6 +1106,56 @@
       "identity_checked_at": null,
       "corporate_action_quarantine": false,
       "price_unit": "USD_PER_SHARE"
+    },
+    {
+      "asset_class": "US_EQUITY",
+      "asset_id": "US:MCK",
+      "benchmark": "US:SPY",
+      "canonical_tradability_scope": "NOT_ACCOUNT_OR_PORTFOLIO_APPROVED",
+      "corporate_action_quarantine": false,
+      "corporate_action_total_return_certified": false,
+      "currency": "USD",
+      "exchange": "XNYS",
+      "fundamental_source": "REVIEWED_UNDERLYING_AND_COMPANY_PACKET",
+      "historical_identity_verified": false,
+      "identity_checked_at": "2026-12-01T07:56:31.711133+00:00",
+      "identity_evidence": [
+        {
+          "scope": "Authenticated connector reference; clock is bounded before identity_checked_at; not source account entitlement or historical lifecycle",
+          "sha256": "53dbb23b797f7c3ea72608e1f35907399a90568cd14e2b9382c308f6e5f10d0c",
+          "source": "ALPACA_ASSET_REFERENCE",
+          "source_url": "alpaca://get_asset/MCK"
+        },
+        {
+          "scope": "Common stock MCK registered on NYSE; original filing bytes reused",
+          "sha256": "43809921b5bda3f8c5e17e0443601cb6ba2452c67f93db1a5c61631ca5306cbd",
+          "source": "SEC_10Q_COVER",
+          "source_url": "https://www.sec.gov/Archives/edgar/data/927653/000092765326000281/mck-20260930.htm"
+        }
+      ],
+      "identity_scope": "CURRENT_RESEARCH_REFERENCE_ONLY",
+      "identity_source": "SEC_10Q_000092765326000281_AND_ALPACA_ASSET_UUID",
+      "identity_verified": true,
+      "issuer_id": "CIK:0000927653",
+      "liquidity": null,
+      "news_keywords": [
+        "MCK",
+        "McKesson"
+      ],
+      "price_unit": "USD_PER_SHARE",
+      "pricing_source": "ALPACA_SIP",
+      "provider_asset_id": "73706fa6-f7b8-4919-9381-ff7377a56726",
+      "provider_tradable": true,
+      "research_only": true,
+      "risk_group_ids": [
+        "US_EQUITY_MARKET"
+      ],
+      "subclass": "US_LISTED",
+      "symbol": "MCK",
+      "theme_ids": [],
+      "tradable": false,
+      "underlying": null,
+      "vehicle_type": "COMMON"
     }
   ],
   "listing_notes": {
