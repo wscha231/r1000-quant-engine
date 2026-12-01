@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Single data catalog — one source of truth for every data store.
+"""Read-only diagnostics for the existing local dataset inventory.
 
 Walks the engine's scattered data lakes (data_pit/, data_raw/, cache_prices/,
 key outputs/) against a registry and emits ``data/catalog.json``: for each
@@ -8,20 +8,21 @@ available_from date range, column list, the workflow that OWNS it, and a
 freshness verdict against an expected cadence. Missing or stale feeds are
 visible at a glance instead of silently producing zero alpha.
 
-The registry below is the authoritative inventory. Adding a new feed = one
-DATASETS entry, so the catalog stays the single place that knows where data
-lives, who refreshes it, and whether it's current.
+DATASETS describes local workflow outputs, not every retained Drive generation.
+The existing docs/research_data_access.json routes callers to the authoritative
+Reader, Lake and managed-price receipts. This diagnostic never grants admission.
 
-Read-only. Loads parquet/csv metadata (and a small sample for date ranges); it
+Read-only. Loads parquet/csv/normalized JSONL rows for observed date ranges; it
 never mutates data, never hits the network.
 """
 from __future__ import annotations
 
 import argparse
 import json
+import re
 import sys
 import zipfile
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 from pathlib import Path
 from typing import Any, Optional
 
@@ -123,26 +124,82 @@ def _load_frame(path: Path, kind: str, max_rows: int = 0) -> Optional[pd.DataFra
             return pd.read_parquet(path)
         if kind == "csv":
             return pd.read_csv(path, low_memory=False, nrows=(max_rows or None))
+        if kind == "jsonl_gzip":
+            return pd.read_json(path, lines=True, compression="gzip", convert_dates=False)
     except Exception:
         return None
     return None
 
 
-def inspect_dataset(spec: dict[str, Any]) -> dict[str, Any]:
-    path = repo_path(spec["path"])
-    entry: dict[str, Any] = {
-        "name": spec["name"],
-        "layer": spec["layer"],
-        "path": spec["path"],
-        "kind": spec["kind"],
-        "owner_workflow": spec["owner_workflow"],
-        "cadence_days": spec["cadence_days"],
-        "exists": path.exists(),
-        "status": "missing",
+def _observed_dates(values: pd.Series, date_format: str | None = None) -> pd.Series:
+    # Numeric YYYYMMDD / epoch values need an explicit recipe. Otherwise pandas
+    # can silently turn them into 1970 nanoseconds and invent historical coverage.
+    if date_format:
+        return pd.to_datetime(values.astype("string"), format=date_format, errors="coerce", utc=True)
+    def unambiguous(value: Any) -> Any:
+        if isinstance(value, (date, datetime, pd.Timestamp)):
+            return value
+        if isinstance(value, str) and re.match(r"^\d{4}-\d{2}-\d{2}(?:$|[T ])", value):
+            return value
+        return None
+    safe = values.map(unambiguous)
+    return pd.to_datetime(safe, format="mixed", errors="coerce", utc=True)
+
+
+def _frame_coverage(frame: pd.DataFrame, spec: dict[str, Any]) -> dict[str, Any]:
+    dcol = spec.get("date_col")
+    coverage: dict[str, Any] = {
+        "state": "UNKNOWN", "date_column": dcol or None,
+        "date_role": spec.get("date_role", "UNSPECIFIED"),
+        "expected_sessions_verified": False, "internal_gaps": "UNKNOWN",
     }
-    if not path.exists():
+    if not dcol or dcol not in frame.columns:
+        coverage["reason"] = "NO_DECLARED_DATE_COLUMN"
+        return coverage
+    dates = _observed_dates(frame[dcol], spec.get("date_format"))
+    valid = dates.dropna()
+    coverage["valid_date_rows"] = int(valid.size)
+    coverage["invalid_or_missing_date_rows"] = int(dates.isna().sum())
+    if valid.empty:
+        coverage["reason"] = "NO_PARSEABLE_DATES"
+        return coverage
+    coverage.update(state="OBSERVED_ROWS_ONLY", start=valid.min().isoformat(),
+                    end=valid.max().isoformat(), distinct_dates=int(valid.nunique()))
+    identity_cols = spec.get("identity_cols") or ([spec["ticker_col"]] if spec.get("ticker_col") else [])
+    if identity_cols and all(column in frame.columns for column in identity_cols):
+        identities = frame[identity_cols].copy()
+        identities["_observed_date"] = dates
+        # Missing identity is not a security called "nan"; disclose it separately.
+        present = identities[identity_cols].notna().all(axis=1)
+        coverage["missing_identity_rows"] = int((~present).sum())
+        groups = identities.loc[present].groupby(identity_cols, sort=True, dropna=False)
+        coverage["identity_columns"] = identity_cols
+        coverage["identity_count"] = int(groups.ngroups)
+        coverage["entities"] = []
+        for key, rows in groups:
+            if len(coverage["entities"]) >= 2000:
+                break
+            values = key if isinstance(key, tuple) else (key,)
+            observed = rows["_observed_date"].dropna()
+            coverage["entities"].append({
+                "identity": {column: str(value) for column, value in zip(identity_cols, values)},
+                "rows": int(len(rows)), "valid_date_rows": int(observed.size),
+                "start": observed.min().isoformat() if not observed.empty else None,
+                "end": observed.max().isoformat() if not observed.empty else None,
+                "distinct_dates": int(observed.nunique()),
+            })
+        coverage["entities_truncated"] = groups.ngroups > len(coverage["entities"])
+    return coverage
+
+
+def _inspect_dataset(spec: dict[str, Any], entry: dict[str, Any]) -> dict[str, Any]:
+    path = repo_path(spec["path"])
+    entry["exists"] = path.exists()
+    if not entry["exists"]:
         entry["action"] = f"MISSING — expected to be written by {spec['owner_workflow']}"
         return entry
+    if (spec["kind"] == "dir") != path.is_dir():
+        raise ValueError("dataset_path_kind_mismatch")
 
     stat = path.stat() if not path.is_dir() else None
     if path.is_dir():
@@ -152,12 +209,12 @@ def inspect_dataset(spec: dict[str, Any]) -> dict[str, Any]:
             entry["file_glob"] = file_glob
         entry["bytes"] = sum(p.stat().st_size for p in files)
         entry["file_count"] = len(files)
-        if file_glob and not files:
+        if not files:
             entry["modified_utc"] = None
             entry["age_days"] = None
             entry["freshness"] = "unknown"
             entry["status"] = "empty"
-            entry["action"] = f"EMPTY — no {file_glob} files written by {spec['owner_workflow']}"
+            entry["action"] = f"EMPTY — no {file_glob or 'data'} files written by {spec['owner_workflow']}"
             return entry
         mtime = max((p.stat().st_mtime for p in files), default=None)
     else:
@@ -171,26 +228,28 @@ def inspect_dataset(spec: dict[str, Any]) -> dict[str, Any]:
     age = entry.get("age_days")
     if age is None:
         entry["freshness"] = "unknown"
+    elif modified > now_utc():
+        entry["freshness"] = "unknown"
+        entry["clock_issue"] = "FUTURE_FILESYSTEM_MTIME"
     elif age > float(spec["cadence_days"]):
         entry["freshness"] = "STALE"
     else:
         entry["freshness"] = "fresh"
 
     if spec["kind"] == "zip":
-        try:
-            with zipfile.ZipFile(path) as z:
-                entry["zip_member_count"] = len(z.namelist())
-        except Exception:
-            entry["zip_member_count"] = None
+        with zipfile.ZipFile(path) as z:
+            entry["zip_member_count"] = len(z.namelist())
+            # Listing a central directory is not a payload hash/CRC verification.
+            entry["archive_member_bytes_verified"] = False
+        if not entry["zip_member_count"]:
+            entry.update(status="empty", action="EMPTY — archive has no members")
+            return entry
     elif spec["kind"] == "json":
-        try:
-            payload = json.loads(path.read_text(encoding="utf-8"))
-            entry["json_keys"] = sorted(payload)[:20] if isinstance(payload, dict) else None
-            if isinstance(payload, dict) and "end" in payload:
-                entry["manifest_end"] = payload.get("end")
-        except Exception:
-            entry["json_keys"] = None
-    elif spec["kind"] in ("parquet", "csv"):
+        payload = json.loads(path.read_text(encoding="utf-8"))
+        entry["json_keys"] = sorted(payload)[:20] if isinstance(payload, dict) else None
+        if isinstance(payload, dict) and "end" in payload:
+            entry["manifest_end"] = payload.get("end")
+    elif spec["kind"] in ("parquet", "csv", "jsonl_gzip"):
         frame = _load_frame(path, spec["kind"])
         if frame is None:
             entry["status"] = "unreadable"
@@ -201,24 +260,40 @@ def inspect_dataset(spec: dict[str, Any]) -> dict[str, Any]:
         entry["n_columns"] = int(frame.shape[1])
         tcol = spec.get("ticker_col")
         if tcol and tcol in frame.columns:
-            entry["ticker_count"] = int(frame[tcol].astype(str).nunique())
-        dcol = spec.get("date_col")
-        if dcol and dcol in frame.columns:
-            dts = pd.to_datetime(frame[dcol], errors="coerce")
-            valid = dts.dropna()
-            if not valid.empty:
-                entry["available_from_min"] = str(valid.min())
-                entry["available_from_max"] = str(valid.max())
-                entry["available_from_nonnull_ratio"] = round(float(valid.shape[0]) / max(len(frame), 1), 4)
-            else:
-                entry["available_from_nonnull_ratio"] = 0.0
+            entry["ticker_count"] = int(frame[tcol].dropna().astype(str).nunique())
+        coverage = _frame_coverage(frame, spec)
+        entry["observed_coverage"] = coverage
+        # Retain legacy keys for readers, while naming the actual column/role.
+        if coverage["state"] == "OBSERVED_ROWS_ONLY":
+            entry["available_from_min"] = coverage["start"]
+            entry["available_from_max"] = coverage["end"]
+        if "valid_date_rows" in coverage:
+            entry["available_from_nonnull_ratio"] = round(coverage["valid_date_rows"] / max(len(frame), 1), 4)
         if entry.get("row_count", 0) == 0:
             entry["status"] = "empty"
             entry["action"] = f"EMPTY — {spec['owner_workflow']} ran but produced no rows"
             return entry
+    elif spec["kind"] != "dir":
+        raise ValueError("unsupported_dataset_kind")
 
     entry["status"] = "ok"
     return entry
+
+
+def inspect_dataset(spec: dict[str, Any]) -> dict[str, Any]:
+    entry: dict[str, Any] = {
+        key: spec[key] for key in ("name", "layer", "path", "kind", "owner_workflow", "cadence_days")
+    }
+    entry.update(exists=None, status="missing", freshness_basis="FILESYSTEM_MTIME_ONLY",
+                 data_currentness_verified=False)
+    try:
+        return _inspect_dataset(spec, entry)
+    except (OSError, ValueError, TypeError, KeyError, zipfile.BadZipFile) as exc:
+        # Isolate a broken feed. Never convert it to a healthy empty/default feed,
+        # and never erase other datasets' independently inspected coverage.
+        entry.update(status="unreadable", error_type=type(exc).__name__,
+                     action="UNREADABLE — verify retained bytes with the owning Reader before requesting collection")
+        return entry
 
 
 def build_catalog() -> dict[str, Any]:
@@ -227,20 +302,27 @@ def build_catalog() -> dict[str, Any]:
     empty = [d["name"] for d in datasets if d["status"] == "empty"]
     unreadable = [d["name"] for d in datasets if d["status"] == "unreadable"]
     stale = [d["name"] for d in datasets if d.get("freshness") == "STALE"]
+    clock_issues = [d["name"] for d in datasets if d.get("clock_issue")]
     by_layer: dict[str, list[str]] = {}
     for d in datasets:
         by_layer.setdefault(d["layer"], []).append(d["name"])
     health = "ok"
-    if missing or empty or unreadable:
+    if missing or empty or unreadable or stale or clock_issues:
         health = "DEGRADED"
     return {
         "generated_utc": now_utc().isoformat(),
+        "scope": "LOCAL_WORKFLOW_OUTPUT_DIAGNOSTIC",
+        "research_access_index": "docs/research_data_access.json",
+        "data_currentness_verified": False,
+        "source_admission": False,
+        "pit_verified": False,
         "health": health,
         "n_datasets": len(datasets),
         "missing": missing,
         "empty": empty,
         "unreadable": unreadable,
         "stale": stale,
+        "clock_issues": clock_issues,
         "layers": by_layer,
         "datasets": datasets,
     }

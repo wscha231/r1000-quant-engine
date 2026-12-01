@@ -24,20 +24,45 @@ on:
         description: 'SEC companyfacts refresh threshold when sec_companyfacts=true'
         required: false
         default: '3'
-  schedule:
-    # Tue-Sat 09:15 KST, after the free-data daily update window.
-    - cron: '15 0 * * 2-6'
+  workflow_run:
+    # Observe the exact completed Source run, including failures and no-capture skips.
+    # A wall-clock delay cannot guarantee producer completion or fresh data.
+    workflows: ["Free Data Daily Update"]
+    branches: [master]
+    types: [completed]
 
 permissions:
+  actions: read
   contents: read
+
+concurrency:
+  group: data-readiness-preflight-${{ github.event.workflow_run.id || github.run_id }}
+  cancel-in-progress: false
 
 jobs:
   data_readiness_preflight:
+    if: >-
+      github.repository == 'wscha231/r1000-quant-engine' &&
+      github.ref == 'refs/heads/master' &&
+      (github.event_name == 'workflow_dispatch' ||
+       (github.event_name == 'workflow_run' &&
+        github.event.action == 'completed' &&
+        github.event.workflow_run.name == 'Free Data Daily Update' &&
+        github.event.workflow_run.path == '.github/workflows/free_data_daily_update.yml' &&
+        github.event.workflow_run.status == 'completed' &&
+        github.event.workflow_run.head_branch == 'master' &&
+        github.event.workflow_run.repository.full_name == github.repository &&
+        github.event.workflow_run.head_repository.full_name == github.repository &&
+        contains(fromJSON('["schedule", "workflow_dispatch"]'), github.event.workflow_run.event)))
     runs-on: ubuntu-latest
     timeout-minutes: 45
 
     steps:
       - uses: actions/checkout@v4
+        with:
+          # Consumer code is the trusted default-branch workflow SHA, not artifact code.
+          ref: ${{ github.sha }}
+          persist-credentials: false
 
       - name: Set up Python
         uses: actions/setup-python@v5
@@ -158,19 +183,26 @@ jobs:
             2>&1 | tee outputs/full_rebuild_logs/sec_companyfacts_refresh.log
 
       - name: Run data readiness audit
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SOURCE_COMPLETION_EVENT: ${{ github.event_name == 'workflow_run' && github.event_path || '' }}
         run: |
-          set -e
+          set -euo pipefail
           mkdir -p outputs/full_rebuild_logs
           STRICT_FLAG=""
           if [ "${{ github.event.inputs.strict || 'false' }}" = "true" ]; then
             STRICT_FLAG="--strict"
           fi
           LATEST_RUN="${{ github.event.inputs.latest_run || 'cloud_results/full_rebuild/latest_global_alpha_universe' }}"
+          SOURCE_ARGS=()
+          if [ -n "$SOURCE_COMPLETION_EVENT" ]; then
+            SOURCE_ARGS+=(--source-completion-event "$SOURCE_COMPLETION_EVENT")
+          fi
           python tools/audit_data_readiness.py \
             --latest-run "$LATEST_RUN" \
             --price-cache cache_prices \
             --output-dir outputs/data_readiness \
-            $STRICT_FLAG \
+            $STRICT_FLAG "${SOURCE_ARGS[@]}" \
             2>&1 | tee outputs/full_rebuild_logs/data_readiness.log
 
       - name: Upload preflight artifact

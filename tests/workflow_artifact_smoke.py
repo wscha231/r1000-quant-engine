@@ -1205,8 +1205,17 @@ def test_data_readiness_preflight_workflow_restores_drive_and_audits_without_ful
     text = DATA_PREFLIGHT_WORKFLOW.read_text(encoding="utf-8")
     for token in [
         "Data Readiness Preflight",
-        "schedule:",
-        "15 0 * * 2-6",
+        "workflow_run:",
+        'workflows: ["Free Data Daily Update"]',
+        "branches: [master]",
+        "types: [completed]",
+        "github.event.workflow_run.head_repository.full_name == github.repository",
+        "github.event.workflow_run.path == '.github/workflows/free_data_daily_update.yml'",
+        "source-completion-event",
+        'SOURCE_ARGS+=(--source-completion-event "$SOURCE_COMPLETION_EVENT")',
+        "actions: read",
+        "persist-credentials: false",
+        "set -euo pipefail",
         "tools/audit_data_readiness.py",
         "cache_prices",
         "data_raw/free",
@@ -1234,6 +1243,130 @@ def test_data_readiness_preflight_workflow_restores_drive_and_audits_without_ful
         "GOOGLE_SERVICE_ACCOUNT_KEY",
     ]:
         assert token in text, token
+    assert "  schedule:" not in text
+    assert "github.event.workflow_run.conclusion == 'success'" not in text
+    assert "github.event_name == 'workflow_dispatch' && inputs.sec_companyfacts" in text
+    assert "contents: write" not in text
+    assert "ref: ${{ github.event.workflow_run.head_sha }}" not in text
+
+
+def test_data_readiness_source_completion_binds_exact_run_and_preserves_skips() -> None:
+    import copy
+    import hashlib
+    import io
+    import zipfile
+    from datetime import datetime, timezone
+
+    if str(ROOT) not in sys.path:
+        sys.path.insert(0, str(ROOT))
+    from tools.audit_data_readiness import source_completion_receipt
+
+    repository = {"id": 22, "full_name": "wscha231/r1000-quant-engine", "default_branch": "master"}
+    run = {
+        "id": 9, "run_attempt": 1, "head_sha": "a" * 40, "head_branch": "master",
+        "name": "Free Data Daily Update", "path": ".github/workflows/free_data_daily_update.yml",
+        "event": "schedule", "status": "completed", "conclusion": "success",
+        "created_at": "2026-12-01T01:00:00Z", "updated_at": "2026-12-01T02:00:00Z",
+        "repository": repository, "head_repository": repository,
+    }
+    marker = {
+        "schema": "a1-managed-no-capture-v1", "status": "SKIP_MARKET_WINDOW",
+        "run_id": 9, "run_attempt": 1, "source_sha": "a" * 40,
+        "observed_at_utc": "2026-12-01T01:15:00Z", "phase": "BEFORE_CREDENTIALS",
+        "provider_requests": 0, "drive_requests": 0, "dispatches": 0,
+        "collection_enabled": False, "source_admission": False, "pit_verified": False,
+        "economic_authority": False,
+    }
+
+    class FixtureGitHub:
+        def __init__(self, source_run, result, meter):
+            self.run = source_run
+            self.paths = []
+            archive = io.BytesIO()
+            with zipfile.ZipFile(archive, "w") as output:
+                output.writestr("managed_result.json", json.dumps(result))
+                output.writestr("managed_meter.json", json.dumps(meter))
+                output.writestr("do_not_execute.py", "raise RuntimeError('artifact code must never execute')")
+            self.raw = archive.getvalue()
+            self.digest = "sha256:" + hashlib.sha256(self.raw).hexdigest()
+            self.artifact = {
+                "id": 10, "name": "a1-managed-ohlcv-9", "expired": False,
+                "size_in_bytes": len(self.raw), "digest": self.digest,
+                "created_at": "2026-12-01T01:30:00Z",
+                "workflow_run": {"id": 9, "head_sha": source_run["head_sha"], "head_branch": "master",
+                                 "repository_id": 22, "head_repository_id": 22},
+            }
+
+        def json(self, path):
+            self.paths.append(path)
+            if path == "/actions/runs/9":
+                return self.run
+            if path == f"/actions/runs/9/attempts/{self.run['run_attempt']}/jobs?per_page=100":
+                if getattr(self, "bad_jobs", False):
+                    return {"total_count": 2, "jobs": []}
+                jobs = [{"id": i + 1, "name": name, "run_id": 9, "run_attempt": self.run["run_attempt"],
+                         "head_sha": self.run["head_sha"], "status": "completed",
+                         "conclusion": self.run["conclusion"]}
+                        for i, name in enumerate(("daily_update", "Managed A1 private OHLCV refresh"))]
+                return {"total_count": len(jobs), "jobs": jobs}
+            if path == "/actions/runs/9/artifacts?per_page=100":
+                return {"total_count": 1, "artifacts": [self.artifact]}
+            raise AssertionError(f"unexpected or latest-run fallback request: {path}")
+
+        def archive(self, artifact_id, destination, limit):
+            assert artifact_id == 10 and len(self.raw) <= limit
+            destination.write_bytes(self.raw)
+            return self.digest
+
+    def observe(result=marker, meter=None, *, change_run=None, change_event=None, bad_digest=False, bad_jobs=False):
+        source_run = copy.deepcopy(run)
+        if change_run:
+            source_run.update(change_run)
+        fixture = FixtureGitHub(source_run, result, result if meter is None else meter)
+        fixture.bad_jobs = bad_jobs
+        if bad_digest:
+            fixture.artifact["digest"] = "sha256:" + "f" * 64
+        event = {"action": "completed", "repository": repository, "workflow_run": copy.deepcopy(source_run)}
+        if change_event:
+            event["workflow_run"].update(change_event)
+        with tempfile.TemporaryDirectory(prefix="preflight-completion-test-") as folder:
+            event_path = Path(folder) / "event.json"
+            event_path.write_text(json.dumps(event), encoding="utf-8")
+            receipt = source_completion_receipt(event_path, client=fixture,
+                now=datetime(2026, 12, 1, 3, tzinfo=timezone.utc), expected_session="2026-11-30")
+            assert not (Path(folder) / "do_not_execute.py").exists()
+        assert not any("/actions/workflows/" in path for path in fixture.paths)
+        for key in ("data_ready", "restored_inputs_bound_to_source", "source_admission", "pit_verified",
+                    "economic_authority", "dispatch"):
+            assert receipt[key] is False, (key, receipt)
+        return receipt
+
+    skipped = observe()
+    assert skipped["status"] == "SKIP_MARKET_WINDOW", skipped
+    assert skipped["artifact_hash_verified"] is True
+    assert skipped["trigger"]["run_id"] == 9 and skipped["trigger"]["head_sha"] == "a" * 40
+    assert skipped["managed_generation"]["checkpoint_sha256"] is None
+    assert observe(change_event={"head_sha": "b" * 40})["status"] == "BLOCKED_SOURCE_COMPLETION"
+    assert observe(change_run={"head_repository": {"full_name": "someone/fork"}})["status"] == "BLOCKED_SOURCE_COMPLETION"
+    assert observe(change_run={"event": "pull_request"})["status"] == "BLOCKED_SOURCE_COMPLETION"
+    assert observe(change_run={"run_attempt": 2})["status"] == "UNVERIFIED_RUN_ATTEMPT"
+    assert observe(bad_digest=True)["status"] == "BLOCKED_SOURCE"
+    malformed_jobs = observe(bad_jobs=True)
+    assert malformed_jobs["status"] == "BLOCKED_SOURCE", malformed_jobs
+    assert malformed_jobs["reason"] == "forward_job_list_incomplete", malformed_jobs
+    assert observe(change_run={"conclusion": "failure"})["status"] == "UPSTREAM_FAILED"
+
+    checkpoint = {"status": "REFRESH_CHECKPOINT_VERIFIED", "session": "2026-11-30",
+                  "checkpoint_sha256": "c" * 64, "source_admission": False,
+                  "pit_verified": False, "economic_authority": False}
+    meter = {"schema": "a1-sip-campaign-meter-v1", "run_id": 9, "run_attempt": 1,
+             "source_sha": "a" * 40, "finalized": True, "status": "COMPLETE",
+             "managed_checkpoint_sha256": "c" * 64, "source_admission": False,
+             "pit_verified": False, "economic_authority": False}
+    current = observe(checkpoint, meter)
+    assert current["status"] == "MANAGED_CHECKPOINT_REPORTED_FOR_SESSION", current
+    assert current["managed_generation"]["checkpoint_sha256"] == "c" * 64
+    assert observe(dict(checkpoint, session="2026-11-27"), meter)["status"] == "STALE"
 
 
 def test_daily_operating_selection_refresh_workflow_updates_fresh_data_contract() -> None:
@@ -2957,6 +3090,7 @@ def main() -> int:
     test_free_data_daily_workflow_updates_metrics_after_close()
     test_daily_autolearning_installs_market_calendar_and_remains_report_only()
     test_data_readiness_preflight_workflow_restores_drive_and_audits_without_full_rebuild()
+    test_data_readiness_source_completion_binds_exact_run_and_preserves_skips()
     test_daily_operating_selection_refresh_workflow_updates_fresh_data_contract()
     test_daily_operating_catchup_capture_is_read_only_and_closed()
     test_daily_operating_capture_config_is_visible_in_current_step()

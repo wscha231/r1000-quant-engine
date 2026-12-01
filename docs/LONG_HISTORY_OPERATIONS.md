@@ -78,8 +78,16 @@ objects are never deleted or overwritten. Only new object bytes are uploaded;
 SEC conditional GET is used where the provider supplies validators. Macro history
 is re-polled to catch revisions, with content deduplication on storage. This is
 incremental storage, not a claim that every provider offers incremental APIs.
-SEC validators are reused only for the same extraction-code fingerprint and date
-window. A parser/form/coverage change forces re-extraction. Current issuer metrics
+SEC source validators are independent of the extraction-code fingerprint and date
+window when a retained Companyfacts original is available. A parser/form/coverage
+or start-window change still forces re-extraction, but a provider304 replays the
+hash-verified retained body rather than requiring the whole body again. Its
+original `retrieved_at` is preserved; `source_checked_at` and
+`source_validation=HTTP_304_REEXTRACTED` record the new freshness check separately.
+The existing mapping request and Companyfacts conditional request still occur.
+`provider_body_downloaded=false` does not mean zero provider requests. A corrupt,
+missing or mismatched referenced body blocks the issuer without a full-GET fallback.
+Current issuer metrics
 use only the current CIK mapping. A prior official mapping may retain
 historical collection identity with `lifecycle_review_required=true`, but it never
 proves current eligibility. New catalogs name and hash the cohort and SEC mapping
@@ -151,6 +159,36 @@ rows, not a magically PIT-safe feature panel. A historical cutoff against curren
 revised macro inputs is rejected. SEC filed-date filters remain uncertified PIT.
 Engine consumers must pin catalog + execution hashes, read quality/freshness and
 honor `eligible_for_selector=false` / zero weights.
+
+### Offline SEC re-extraction from retained originals
+
+`reextract_retained_sec(lake, cik, start, through)` prepares a research view from
+the existing Lake's one Companyfacts original. It performs no provider requests,
+catalog mutation, object publication or freshness check. Source status must be
+`COLLECTED` or `UNCHANGED`; the exact original hash and issuer are rechecked even
+for an uncommitted local object. The output preserves `original_retrieved_at`,
+`original_checked_at` and `original_through`.
+
+```python
+from tools.long_history_lake import reextract_retained_sec
+
+# lake is an existing verified Lake, e.g. the Reader's pinned_lake result.
+view = reextract_retained_sec(lake, "0000000001", "2014-01-01", "2026-09-12")
+# Inspect view["coverage"], view["records"] and the original-source hashes.
+# view["provider_requests"] == 0; view["source_freshness_checked"] is False.
+```
+
+A wider historical start may reveal older facts already present in the original
+whole-company response. No facts in a requested range remain a coverage gap, not
+zero-valued observations. The requested end must not exceed the retained source's
+checked `through`; extending that end requires the normal source-refresh path.
+Stale/blocked source state, broken original references or invalid clocks stop this
+offline operation. Clocks require valid explicit UTC offsets and the original
+retrieval must not follow its check; a 304 re-extraction additionally requires both
+original clocks to be at or before the new source check. It does not create a new
+catalog generation, renew an expired request, certify historical PIT or permit
+current investment use. Current refresh
+and immutable publication continue through the existing collector and writer.
 
 ## Remaining research scope
 

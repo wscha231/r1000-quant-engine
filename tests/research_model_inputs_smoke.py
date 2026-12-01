@@ -15,7 +15,7 @@ from tools.macro_history_sources import digest, encoded
 from tools.research_data_access import ContractError, ResearchDataReader
 from tools.research_model_inputs import (
     prepare_model_inputs, store_model_inputs, replay_model_inputs, plan_model_input_reuse,
-    MAX_METADATA_BYTES,
+    plan_model_input_windows, MAX_METADATA_BYTES,
 )
 DECISION, SESSIONS = reader_fixtures.DECISION, reader_fixtures.SESSIONS
 
@@ -284,6 +284,143 @@ class ModelInputsTest(unittest.TestCase):
         with self.assertRaisesRegex(ContractError, 'MODEL_INPUT_READ_BINDING'):
             store_model_inputs(replace(bundle, input_id=digest(raw), input_bytes=raw),
                                self.fixture.root / 'must-not-write')
+
+
+    def window_plan(self, bundle=None, **changes):
+        args = dict(decision_time=DECISION, evaluation_sessions=SESSIONS)
+        args.update(changes)
+        return plan_model_input_windows(bundle or self.prepare(),
+            args.pop('requests', [dict(component_id='spy')]), **args)
+
+    def test_windows_late_optional_preserves_full_required_evaluation_and_input_identity(self):
+        optional = dict(component_id='qqq', instrument_id='FIXTURE:US:QQQ',
+            required_start=SESSIONS[1], required_end=SESSIONS[-1], minimum_rows=2,
+            required_sessions=SESSIONS[1:], optional=True)
+        bundle = self.prepare(components=self.components + [optional])
+        original = (bundle.input_id, bundle.input_bytes, bundle.binding_bytes)
+        requests = [dict(component_id='spy'), dict(component_id='qqq')]
+        with patch.object(self.fixture.transport, 'read', side_effect=AssertionError('no new read')), \
+             patch('tools.long_history_lake.get_public', side_effect=AssertionError('no provider')):
+            plan = self.window_plan(bundle, requests=requests)
+            repeated = self.window_plan(bundle, requests=list(reversed(requests)),
+                                        decision_time='2026-10-08T07:30:00+00:00')
+        self.assertEqual(plan, repeated)
+        self.assertEqual(plan['status'], 'VERIFIED_REQUIRED_RESEARCH_WINDOW_WITH_OPTIONAL_GAPS')
+        self.assertEqual(plan['requested_evaluation_sessions'], tuple(SESSIONS))
+        self.assertEqual(plan['required_source_verified_evaluation_sessions'], tuple(SESSIONS))
+        qqq = next(c for c in plan['components'] if c['component_id'] == 'qqq')
+        self.assertEqual(qqq['source_observed_start'], SESSIONS[1])
+        self.assertEqual(qqq['phases']['evaluation']['unverified_sessions'], (SESSIONS[0],))
+        self.assertEqual(original, (bundle.input_id, bundle.input_bytes, bundle.binding_bytes))
+        self.assertFalse(plan['requested_window_shortened'])
+        self.assertFalse(plan['historical_pit_admission'])
+        self.assertFalse(plan['training_admission'])
+
+    def test_windows_required_partial_window_stays_explicit_and_is_not_recollection(self):
+        bundle = self.prepare(components=[dict(self.components[0], required_start=SESSIONS[1],
+            minimum_rows=2, required_sessions=SESSIONS[1:])])
+        plan = self.window_plan(bundle)
+        self.assertEqual(plan['status'], 'REVALIDATION_REQUIRED')
+        self.assertEqual(plan['requested_evaluation_start'], SESSIONS[0])
+        self.assertEqual(plan['requested_evaluation_sessions'], tuple(SESSIONS))
+        self.assertEqual(plan['required_source_unverified_evaluation_sessions'], (SESSIONS[0],))
+        self.assertFalse(plan['archive_absence_proven'])
+        self.assertEqual(plan['components'][0]['collection_sessions'], ())
+        self.assertEqual(plan['provider_refresh_count'], 0)
+
+    def test_windows_unknown_grid_and_new_cutoff_do_not_borrow_old_coverage(self):
+        unknown = self.prepare(components=[dict(self.components[0], required_sessions=None)])
+        plan = self.window_plan(unknown)
+        self.assertEqual(plan['status'], 'BLOCKED_RESEARCH_COVERAGE')
+        self.assertEqual(plan['components'][0]['reason'], 'COVERAGE_UNKNOWN')
+        self.assertEqual(plan['components'][0]['source_observed_start'], SESSIONS[0])
+        self.assertEqual(plan['required_source_verified_evaluation_sessions'], ())
+        moved = self.window_plan(decision_time='2026-10-10T07:30:00Z')
+        self.assertEqual(moved['components'][0]['reason'], 'NEW_DECISION_REQUIRES_READER')
+        self.assertEqual(moved['status'], 'BLOCKED_RESEARCH_COVERAGE')
+
+    def test_windows_separate_preparation_evaluation_and_future_outcome_endpoints(self):
+        plan = self.window_plan(evaluation_sessions=SESSIONS[1:], warmup_sessions=SESSIONS[:1],
+            training_sessions=SESSIONS[:1], label_end_sessions=[SESSIONS[-1], '2027-07-06'])
+        self.assertEqual(plan['status'], 'PENDING_OUTCOMES')
+        self.assertEqual(plan['requested_windows']['warmup'], (SESSIONS[0],))
+        self.assertEqual(plan['requested_windows']['training'], (SESSIONS[0],))
+        self.assertEqual(plan['requested_windows']['evaluation'], tuple(SESSIONS[1:]))
+        self.assertEqual(plan['requested_windows']['reached_label_endpoints'], (SESSIONS[-1],))
+        self.assertEqual(plan['pending_outcome_evaluation_sessions'], (SESSIONS[-1],))
+        self.assertEqual(plan['evaluation_sessions_with_source_verified_label_endpoints'], (SESSIONS[1],))
+        self.assertFalse(plan['label_values_verified'])
+        self.assertFalse(plan['per_fold_training_verified'])
+        self.assertFalse(plan['eligible_for_economics'])
+
+    def test_windows_missing_preparation_is_not_hidden_by_complete_evaluation(self):
+        plan = self.window_plan(warmup_sessions=['2016-01-04'], training_sessions=['2018-01-02'])
+        self.assertEqual(plan['status'], 'REVALIDATION_REQUIRED')
+        self.assertEqual(plan['required_source_verified_evaluation_sessions'], tuple(SESSIONS))
+        phases = plan['components'][0]['phases']
+        self.assertEqual(phases['warmup']['unverified_sessions'], ('2016-01-04',))
+        self.assertEqual(phases['training']['unverified_sessions'], ('2018-01-02',))
+
+    def test_windows_required_scope_cannot_be_omitted_or_demoted(self):
+        bundle = self.prepare(components=self.components + [dict(component_id='qqq',
+            instrument_id='FIXTURE:US:QQQ', required_start=SESSIONS[0], required_end=SESSIONS[-1],
+            required_sessions=SESSIONS)])
+        with self.assertRaisesRegex(ContractError, 'WINDOW_REQUIRED_COMPONENTS'):
+            self.window_plan(bundle)
+        with self.assertRaisesRegex(ContractError, 'WINDOW_COMPONENTS'):
+            self.window_plan(requests=[dict(component_id='spy', optional=True)])
+
+    def test_windows_future_evaluation_bad_order_or_label_alignment_refuse(self):
+        for changes in (dict(evaluation_sessions=['2027-01-01']),
+                        dict(warmup_sessions=[SESSIONS[-1]]),
+                        dict(training_sessions=[SESSIONS[0]]),
+                        dict(label_end_sessions=['2027-01-01']),
+                        dict(label_end_sessions=['2026-06-30'] * len(SESSIONS)),
+                        dict(evaluation_sessions=list(reversed(SESSIONS)))):
+            with self.subTest(changes=changes), self.assertRaises(ContractError):
+                self.window_plan(**changes)
+
+    def test_windows_financial_periods_do_not_become_price_sessions(self):
+        holder, trust, blobs, _, _ = self.fixture.financial_reader_fixture()
+        class Transport:
+            def read(_, path):
+                if path == 'shared-research-v1/generations/' + digest(holder['manifest']):
+                    return holder['manifest']
+                return blobs[path.rsplit('/', 1)[-1]]
+        bundle = prepare_model_inputs(ResearchDataReader(Transport()),
+            'ds.us.financials.sec.companyfacts', digest(holder['manifest']),
+            decision_time='2026-10-31T18:01:00Z', consumer_id='CONTRACT_FIXTURE:financial_consumer',
+            components=[dict(component_id='financial', issuer_cik=trust.issuer_cik,
+                required_period_end_start='2016-01-01', required_period_end_end='2026-10-23')],
+            models=[model()], financial_trust=trust)
+        plan = self.window_plan(bundle, requests=[dict(component_id='financial')],
+                                decision_time='2026-10-31T18:01:00Z')
+        self.assertEqual(plan['status'], 'BLOCKED_RESEARCH_COVERAGE')
+        self.assertEqual(plan['components'][0]['reason'], 'DATASET_SPECIFIC_COVERAGE_REQUIRED')
+        self.assertIsNone(plan['components'][0]['source_observed_start'])
+
+    def test_windows_tampered_input_cannot_borrow_verified_source_range(self):
+        bundle = self.prepare()
+        with self.assertRaisesRegex(ContractError, 'MODEL_INPUT_ROW_BINDING'):
+            self.window_plan(self.changed_row_bundle(bundle))
+        with self.assertRaisesRegex(ContractError, 'MODEL_INPUT_METADATA_LIMIT'):
+            self.window_plan(bundle, evaluation_sessions=['x' * MAX_METADATA_BYTES])
+
+    def test_windows_cannot_backdate_availability_or_bind_future_rows(self):
+        bundle = self.prepare()
+        item = bundle.read.results['spy']
+        row = dict(item.rows[0], available_from=SESSIONS[0] + 'T00:00:00Z')
+        changed = replace(item, rows=(MappingProxyType(row),) + item.rows[1:])
+        forged = replace(bundle, read=replace(bundle.read,
+            results=MappingProxyType(dict(spy=changed))))
+        with self.assertRaisesRegex(ContractError, 'MODEL_INPUT_ROW_BINDING'):
+            self.window_plan(forged)
+        rows = reader_fixtures.prices()
+        rows[0]['available_from'] = '2026-10-09T00:00:00Z'
+        self.fixture.replace_spy(rows)
+        self.generation = self.fixture.generation()
+        with self.assertRaisesRegex(ContractError, 'FUTURE_AVAILABLE_FROM'):
+            self.prepare()
 
 
 if __name__ == '__main__':

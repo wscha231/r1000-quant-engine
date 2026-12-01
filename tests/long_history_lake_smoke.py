@@ -958,6 +958,188 @@ class HistoryTest(unittest.TestCase):
         old=dict(start='2016-01-01',through='2017-12-31',http={'etag':'v1'},extraction_sha256=extraction_identity(),deferred_until=boundary)
         self.assertIsNone(sec_conditional(old,old['start'],'2018-01-01'))
 
+    def _put_retained_sec_source(self, *, fingerprint=None):
+        from tools.long_history_lake import extraction_identity
+        payload=source()
+        values=payload['facts']['us-gaap']['Revenues']['units']['USD']
+        values.append(dict(values[0],start='2014-01-01',end='2014-12-31',
+                           filed='2015-02-01',accn='0000000001-15-000001',val=70))
+        raw=encoded(payload)
+        rows,_=sec_rows(raw,'0000000001','2016-01-01','2018-02-01')
+        with patch('tools.long_history_lake.utc_now',return_value='2018-02-02T12:00:00Z'):
+            self.lake.dataset('sec/0000000001',[raw],rows,dict(cik='0000000001',
+                start='2016-01-01',through='2018-02-01',http={'etag':'prior-body'},
+                retrieved_at='2018-02-02T12:00:00Z',deferred_until=None,
+                evidence='SEC_FILED_DATE_CURRENT_ARCHIVE_NOT_CERTIFIED_PIT',
+                extraction_sha256=fingerprint or extraction_identity(),
+                **fact_coverage(rows,'2016-01-01','2018-02-01')))
+        return raw
+
+    def _collect_sec_response(self, response, start='2016-01-01', through='2018-03-01'):
+        from tools import long_history_lake as history
+        members=[dict(ticker='A'+str(i)) for i in range(1000)]
+        cohort=self.root/'reuse-cohort.json'
+        cohort.write_bytes(encoded(dict(candidate_count=1000,as_of='2018-02-01',rows=members)))
+        mapping=encoded({'0':dict(ticker='A0',cik_str=1)})
+        with patch.object(history,'COHORT_SHA',digest(cohort.read_bytes())), \
+             patch.object(history,'get_public',side_effect=[(mapping,{}),response]) as fetch, \
+             patch.object(history,'utc_now',return_value='2018-03-02T12:00:00Z'):
+            history.collect_financials(self.lake,cohort,start,through)
+        return fetch.call_args_list
+
+    def test_retained_sec_reextraction_widens_start_without_provider_or_mutation(self):
+        from tools import long_history_lake as history
+        self._put_retained_sec_source(fingerprint='old-parser')
+        before=copy.deepcopy(self.lake.catalog)
+        pending=dict(self.lake.pending)
+        with patch.object(history,'get_public',side_effect=AssertionError('provider forbidden')) as fetch:
+            result=history.reextract_retained_sec(self.lake,'0000000001','2014-01-01','2018-02-01')
+        self.assertEqual(result['coverage']['earliest'],'2014-12-31')
+        self.assertEqual(result['coverage']['rows'],3)
+        self.assertEqual(result['original_retrieved_at'],'2018-02-02T12:00:00Z')
+        self.assertEqual(result['original_checked_at'],'2018-02-02T12:00:00Z')
+        self.assertEqual(result['provider_requests'],0)
+        self.assertFalse(result['source_freshness_checked'])
+        self.assertFalse(result['catalog_changed'])
+        self.assertFalse(result['historical_pit_certified'])
+        self.assertEqual(self.lake.catalog,before)
+        self.assertEqual(self.lake.pending,pending)
+        fetch.assert_not_called()
+
+    def test_retained_sec_reextraction_refuses_unchecked_cutoff_and_stale_source(self):
+        from tools.long_history_lake import reextract_retained_sec
+        self._put_retained_sec_source()
+        for start,through,reason in [('2014-01-01','2018-03-01','retained_sec_cutoff_not_checked'),
+                                     ('2009-01-01','2010-01-01','NO_FACTS_IN_WINDOW')]:
+            with self.subTest(start=start,through=through):
+                with self.assertRaisesRegex(ValueError,reason):
+                    reextract_retained_sec(self.lake,'0000000001',start,through)
+        self.lake.blocked('sec/0000000001',ValueError('last_source_failed'))
+        with self.assertRaisesRegex(ValueError,'retained_sec_source_state'):
+            reextract_retained_sec(self.lake,'0000000001','2016-01-01','2018-02-01')
+
+    def test_retained_sec_reextraction_rechecks_pending_hash_and_cik(self):
+        from tools.long_history_lake import reextract_retained_sec,packed
+        raw=self._put_retained_sec_source()
+        old=copy.deepcopy(self.lake.catalog['datasets']['sec/0000000001'])
+        path=self.lake.pending[old['raw_objects'][0]]
+        path.write_bytes(b'corrupt')
+        with self.assertRaisesRegex(ValueError,'retained_sec_original_hash'):
+            reextract_retained_sec(self.lake,'0000000001','2016-01-01','2018-02-01')
+        path.unlink()
+        with self.assertRaises(FileNotFoundError):
+            reextract_retained_sec(self.lake,'0000000001','2016-01-01','2018-02-01')
+        path.write_bytes(packed(raw))
+        wrong=json.loads(raw); wrong['cik']=2
+        wrong_sha=self.lake.object(packed(encoded(wrong)))
+        self.lake.catalog['datasets']['sec/0000000001'].update(
+            raw_objects=[wrong_sha],objects=[wrong_sha,old['normalized']])
+        with self.assertRaisesRegex(ValueError,'issuer_identity'):
+            reextract_retained_sec(self.lake,'0000000001','2016-01-01','2018-02-01')
+
+    def test_retained_sec_reextraction_rejects_invalid_and_reversed_clocks(self):
+        from tools.long_history_lake import reextract_retained_sec
+        self._put_retained_sec_source()
+        old=copy.deepcopy(self.lake.catalog['datasets']['sec/0000000001'])
+        for field,value,reason in [
+                ('retrieved_at','2018-02-02T12:00:00+00:99','retained_sec_clock'),
+                ('checked_at','2018-02-02T12:00:00+24:00','retained_sec_clock'),
+                ('retrieved_at','2018-02-02T12:00:00-00:00','retained_sec_clock'),
+                ('checked_at','2018-02-02T12:00:00','retained_sec_clock'),
+                ('retrieved_at','2018-02-03T12:00:00Z','retained_sec_clock_order')]:
+            with self.subTest(field=field,value=value):
+                self.lake.catalog['datasets']['sec/0000000001']=dict(old,**{field:value})
+                with self.assertRaisesRegex(ValueError,reason):
+                    reextract_retained_sec(self.lake,'0000000001','2016-01-01','2018-02-01')
+
+    def test_sec_304_reextracts_new_parser_and_window_from_original_body(self):
+        self._put_retained_sec_source(fingerprint='old-parser')
+        old=copy.deepcopy(self.lake.catalog['datasets']['sec/0000000001'])
+        calls=self._collect_sec_response((None,{'etag':'prior-body'}),start='2014-01-01')
+        result=self.lake.catalog['datasets']['sec/0000000001']
+        self.assertEqual(len(calls),2)  # Mapping plus one Companyfacts conditional request.
+        self.assertEqual(calls[-1].args[1],{'etag':'prior-body'})
+        self.assertEqual(result['raw_objects'],old['raw_objects'])
+        self.assertNotEqual(result['normalized'],old['normalized'])
+        self.assertEqual(result['earliest'],'2014-12-31')
+        self.assertEqual(result['through'],'2018-03-01')
+        self.assertEqual(result['retrieved_at'],old['retrieved_at'])
+        self.assertEqual(result['source_checked_at'],'2018-03-02T12:00:00Z')
+        self.assertEqual(result['source_validation'],'HTTP_304_REEXTRACTED')
+        self.assertFalse(result['provider_body_downloaded'])
+
+    def test_sec_normal_304_keeps_normalized_and_200_uses_new_original(self):
+        from tools import long_history_lake as history
+        self._put_retained_sec_source()
+        old=copy.deepcopy(self.lake.catalog['datasets']['sec/0000000001'])
+        with patch.object(history,'_retained_sec_original',side_effect=AssertionError('unneeded extraction')):
+            calls=self._collect_sec_response((None,{'etag':'prior-body'}))
+        result=self.lake.catalog['datasets']['sec/0000000001']
+        self.assertEqual(result['status'],'UNCHANGED')
+        self.assertEqual(result['normalized'],old['normalized'])
+        self.assertEqual(result['retrieved_at'],old['retrieved_at'])
+        self.assertEqual(result['source_validation'],'HTTP_304')
+        self.assertEqual(calls[-1].args[1],{'etag':'prior-body'})
+        revised=source(); revised['facts']['us-gaap']['Revenues']['units']['USD'][0]['val']=110
+        calls=self._collect_sec_response((encoded(revised),{'etag':'new-body'}))
+        current=self.lake.catalog['datasets']['sec/0000000001']
+        self.assertEqual(current['status'],'COLLECTED')
+        self.assertNotEqual(current['raw_objects'],old['raw_objects'])
+        self.assertEqual(current['retrieved_at'],'2018-03-02T12:00:00Z')
+        self.assertTrue(current['provider_body_downloaded'])
+
+    def test_sec_304_reextracts_when_a_retained_filing_becomes_due(self):
+        from tools.long_history_lake import extraction_identity,sec_future_boundary
+        raw=encoded(source())
+        start,through='2016-01-01','2017-12-31'
+        rows,_=sec_rows(raw,'0000000001',start,through)
+        self.assertEqual(len(rows),1)
+        with patch('tools.long_history_lake.utc_now',return_value='2018-02-02T12:00:00Z'):
+            self.lake.dataset('sec/0000000001',[raw],rows,dict(cik='0000000001',
+                start=start,through=through,http={'etag':'prior-body'},
+                retrieved_at='2018-02-02T12:00:00Z',
+                deferred_until=sec_future_boundary(raw,through),
+                evidence='SEC_FILED_DATE_CURRENT_ARCHIVE_NOT_CERTIFIED_PIT',
+                extraction_sha256=extraction_identity(),**fact_coverage(rows,start,through)))
+        calls=self._collect_sec_response((None,{'etag':'prior-body'}))
+        result=self.lake.catalog['datasets']['sec/0000000001']
+        self.assertEqual(len(calls),2)
+        self.assertEqual(calls[-1].args[1],{'etag':'prior-body'})
+        self.assertEqual(result['rows'],2)
+        self.assertIsNone(result['deferred_until'])
+        self.assertEqual(result['retrieved_at'],'2018-02-02T12:00:00Z')
+        self.assertEqual(result['source_validation'],'HTTP_304_REEXTRACTED')
+        self.assertFalse(result['provider_body_downloaded'])
+
+    def test_sec_304_reextraction_rejects_invalid_or_future_source_clocks(self):
+        self._put_retained_sec_source(fingerprint='old-parser')
+        old=copy.deepcopy(self.lake.catalog['datasets']['sec/0000000001'])
+        cases=[dict(retrieved_at='2018-02-02T12:00:00+00:99'),
+               dict(retrieved_at='2018-02-03T12:00:00Z'),
+               dict(retrieved_at='2018-03-03T12:00:00Z',checked_at='2018-03-03T12:00:00Z')]
+        for clocks in cases:
+            with self.subTest(clocks=clocks):
+                self.lake.catalog['datasets']['sec/0000000001']=dict(old,**clocks)
+                calls=self._collect_sec_response((None,{'etag':'prior-body'}))
+                result=self.lake.catalog['datasets']['sec/0000000001']
+                self.assertEqual(len(calls),2)
+                self.assertEqual(result['status'],'STALE_RETAINED')
+                self.assertIn(result['last_failure'],('retained_sec_clock','retained_sec_clock_order'))
+                self.assertEqual(result['normalized'],old['normalized'])
+                self.assertEqual(result['retrieved_at'],clocks['retrieved_at'])
+
+    def test_sec_304_corrupt_reextraction_fails_without_full_get_fallback(self):
+        self._put_retained_sec_source(fingerprint='old-parser')
+        old=copy.deepcopy(self.lake.catalog['datasets']['sec/0000000001'])
+        self.lake.pending[old['raw_objects'][0]].write_bytes(b'corrupt')
+        calls=self._collect_sec_response((None,{'etag':'prior-body'}))
+        result=self.lake.catalog['datasets']['sec/0000000001']
+        self.assertEqual(len(calls),2)
+        self.assertEqual(result['status'],'STALE_RETAINED')
+        self.assertEqual(result['last_failure'],'retained_sec_original_hash')
+        self.assertEqual(result['normalized'],old['normalized'])
+        self.assertEqual(result['retrieved_at'],old['retrieved_at'])
+
     def test_old_catalog_corruption_is_not_hidden_by_valid_tip(self):
         self.put(); first=self.lake.publish('one',{})
         other=Lake(self.t,self.root/'second'); self.put(other,90); other.publish('two',{})
