@@ -10,11 +10,13 @@ from __future__ import annotations
 
 import argparse
 import copy
+import hashlib
 import json
 import re
 import sys
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from types import SimpleNamespace
 
 ROOT = Path(__file__).resolve().parent.parent
 if str(ROOT) not in sys.path:
@@ -199,6 +201,146 @@ def book_state(src, role):
     return result
 
 
+def partial_research_state(src):
+    """Read archived issuer references without admitting current research.
+
+    Original indices are replayed at their own cutoff with the existing A3
+    verifier. Their expiry is preserved and assessed separately at consumption.
+    This optional transport inventory is not another Registry or a grant.
+    """
+    from research import candidate_registry_v1 as registry
+    from research.a3_candidate_packet_v1 import _strict_json_object
+
+    supplied = src.manifest['partial_research']
+    result = dict(status='BLOCKED', authority='PROPOSAL_NOT_CANONICAL',
+        scope='ARCHIVAL_PARTIAL_REFERENCE_METADATA_ONLY',
+        source_descriptors=copy.deepcopy(supplied['indices']),
+        index_count=0, input_count=0, issuer_count=0, generation_count=0,
+        referenced_row_count=0, referenced_period_count=0, expired_input_count=0,
+        indices=[], records=[], blockers=[], current_research_eligible=False,
+        formal_a3=False, er=False, a5=False, selector_eligible=False, historical_pit=False)
+    cache, locators, immutable_ids = {}, {}, {}
+    total_bytes = 0
+    scanned, fatal_reason = set(), None
+
+    def read_bytes(path, expected, limit):
+        nonlocal total_bytes
+        resolved = board.artifact_path(src.root, path)
+        key = (path, expected)
+        if key in cache:
+            return cache[key]
+        size = resolved.stat().st_size
+        need(0 < size <= limit and total_bytes + size <= registry.MAX_TOTAL_BYTES,
+             'partial_research_byte_budget')
+        with resolved.open('rb') as stream:
+            raw = stream.read(min(limit, registry.MAX_TOTAL_BYTES - total_bytes) + 1)
+        need(len(raw) == size, 'partial_research_source_changed')
+        need(hashlib.sha256(raw).hexdigest() == expected, 'partial_research_hash_mismatch')
+        total_bytes += size
+        cache[key] = raw
+        return raw
+
+    def parsed(raw):
+        return json.loads(raw.decode('utf-8'), object_pairs_hook=board._review_pairs,
+                          parse_constant=board._review_invalid)
+
+    def bind(aid, sha):
+        nonlocal fatal_reason
+        if aid in immutable_ids and immutable_ids[aid] != sha:
+            fatal_reason = 'partial_research_immutable_id_conflict'
+            raise board.ContractError(fatal_reason)
+        immutable_ids[aid] = sha
+
+    bindings = SimpleNamespace(register=bind)
+
+    def resolve(aid, sha):
+        bind(aid, sha)
+        need(aid in locators and locators[aid]['sha256'] == sha,
+             'partial_research_artifact_missing_or_conflicting')
+        raw = read_bytes(locators[aid]['path'], sha, registry.MAX_ARTIFACT_BYTES)
+        if (aid, sha) not in scanned:
+            # Partial dependencies are structured JSON. Reuse the existing
+            # bounded decoder and registration walk for nested, unconsumed
+            # immutable refs too; never fetch a ref merely to register it.
+            registry._register_nested(_strict_json_object(raw), bindings)
+            scanned.add((aid, sha))
+        return raw
+
+    try:
+        for locator in supplied['artifacts']:
+            aid, sha = locator['artifact_id'], locator['sha256']
+            bind(aid, sha)
+            need(aid not in locators, 'partial_research_duplicate_artifact_id')
+            locators[aid] = locator
+        records, indices, seen_indices, seen_rows, seen_packets, seen_results = [], [], set(), set(), set(), set()
+        for ref in supplied['indices']:
+            need(ref['identity'] not in seen_indices, 'partial_research_duplicate_index')
+            seen_indices.add(ref['identity'])
+            observed, available, collected, expires = [board.timestamp(ref[k]) for k in
+                ('observed_at', 'available_at', 'collected_at', 'expires_at')]
+            need(observed <= available <= collected <= src.observed and expires > collected,
+                 'partial_research_source_time_conflict')
+            # An expired archive is readable here only. Sources.read and all
+            # current/admitted input checks retain their original expiry rules.
+            saved = parsed(read_bytes(ref['path'], ref['sha256'], 4 * 1024 * 1024))
+            need(isinstance(saved, dict) and
+                 saved.get('schema') == 'candidate-registry-v1-partial-reference-index',
+                 'partial_research_index_schema')
+            cutoff = board.timestamp(saved['cutoff'])
+            need(cutoff <= observed, 'partial_research_future_index')
+            rows = saved['records']
+            need(isinstance(rows, list) and len(records) + len(rows) <= registry.MAX_ENTRIES,
+                 'partial_research_entry_budget')
+            entries = [{k: row[k] for k in ('issuer_id', 'partial_packet_ref', 'partial_result_ref')}
+                       for row in rows]
+            replay = registry.build_partial_reference_index(entries, cutoff=saved['cutoff'],
+                                                            artifact_resolver=resolve)
+            need(fatal_reason is None, fatal_reason or 'partial_research_immutable_id_conflict')
+            need(board.digest(replay) == board.digest(saved), 'partial_research_index_replay_mismatch')
+            need(replay['blocked_count'] == 0 and replay['reference_verified_count'] == len(rows),
+                 'partial_research_reference_blocked')
+            indices.append(dict(identity=ref['identity'], sha256=ref['sha256'],
+                index_sha256=replay['index_sha256'], cutoff=replay['cutoff'], input_count=len(rows)))
+            for row in replay['records']:
+                metadata = row['metadata']
+                identity = (row['issuer_id'], metadata['generation_id'], metadata['row_set_sha256'])
+                packet, output = row['partial_packet_ref'], row['partial_result_ref']
+                need(identity not in seen_rows and packet['sha256'] not in seen_packets and
+                     output['sha256'] not in seen_results, 'partial_research_duplicate_evidence')
+                seen_rows.add(identity); seen_packets.add(packet['sha256']); seen_results.add(output['sha256'])
+                actual = parsed(resolve(output['artifact_id'], output['sha256']))
+                expiry_values = [ref['expires_at'], packet['expires_at'], output['expires_at'],
+                    actual['snapshot_expires_at'], actual['research_expires_at']]
+                expiry_values += [item['expires_at'] for item in row['upstream_artifact_refs'].values()]
+                expiry = ('EXPIRED' if any(value is not None and board.timestamp(value) <= src.now
+                                         for value in expiry_values)
+                          else 'UNKNOWN' if any(value is None for value in expiry_values) else 'UNEXPIRED')
+                blockers = set(row['consumption_blockers'])
+                blockers.add('PARTIAL_REFERENCE_METADATA_NOT_INVESTMENT_THESIS')
+                if expiry != 'UNEXPIRED':
+                    blockers.add('CURRENT_REFERENCE_EXPIRY_' + expiry)
+                records.append(dict(index_identity=ref['identity'], issuer_id=row['issuer_id'],
+                    **{k: metadata[k] for k in ('generation_id', 'row_set_sha256', 'reader_rows',
+                                              'period_count', 'latest_period_end', 'as_of')},
+                    original_cutoff=replay['cutoff'], expiry_state=expiry,
+                    partial_packet_ref=packet, partial_result_ref=output,
+                    upstream_artifact_refs=row['upstream_artifact_refs'],
+                    consumption_blockers=sorted(blockers)))
+        records.sort(key=lambda row: (row['issuer_id'], row['generation_id'], row['row_set_sha256']))
+        result.update(status='ARCHIVAL_REFERENCES_VERIFIED', indices=indices, records=records,
+            index_count=len(indices), input_count=len(records),
+            issuer_count=len({row['issuer_id'] for row in records}),
+            generation_count=len({row['generation_id'] for row in records}),
+            referenced_row_count=sum(row['reader_rows'] for row in records),
+            referenced_period_count=sum(row['period_count'] for row in records),
+            expired_input_count=sum(row['expiry_state'] == 'EXPIRED' for row in records))
+    except (OSError, ValueError, KeyError, TypeError, AttributeError, OverflowError, RecursionError) as exc:
+        # No partial successes survive an ambiguous or incomplete supplied set.
+        result['blockers'] = [str(exc) if isinstance(exc, (board.ContractError, registry.ReferenceIndexError))
+                              else 'partial_research_malformed_or_unavailable']
+    return result
+
+
 def materialize(manifest, root, now=None, code_sha=None):
     now = now or datetime.now(timezone.utc)
     code_sha = code_sha or board.source_identity()[0]
@@ -299,6 +441,14 @@ def materialize(manifest, root, now=None, code_sha=None):
     # statuses. A5 MODEL preparation may scope these exact reasons separately;
     # this is not G0, current-reference, model-state or economic admission.
     state['context']['account_only_blockers'] = sorted(board.account_only_blockers(state))
+    if 'partial_research' in manifest:
+        state['context']['partial_research'] = partial_research_state(src)
+        state['dependency_identity'] = board.digest({'base': state['dependency_identity'],
+            'partial_research': manifest['partial_research']})
+        state['materialization']['runtime_sha256'] = board.digest({
+            'base': state['materialization']['runtime_sha256'],
+            **{name: board.file_hash(ROOT / name) for name in
+               ('research/candidate_registry_v1.py', 'research/a3_candidate_packet_v1.py')}})
     state['state_sha256'] = semantic_hash(state)
     board.schema_validate(state, 'system_state_schema.json')
     return state
@@ -328,6 +478,13 @@ def projection(state):
              '| Selector allowed | false |',
              '| CURRENT_STATUS freshness | ' + state['context']['current_status_freshness'] + ' |']
     lines += ['| ' + role + ' | ' + row['status'] + ' |' for role, row in state['books'].items()]
+    partial = state['context'].get('partial_research')
+    if partial is not None:
+        lines += ['| Archived partial references | ' + partial['status'] + ' |',
+                  '| Archived issuers / inputs | ' + str(partial['issuer_count']) + ' / ' + str(partial['input_count']) + ' |',
+                  '| Expired archived inputs | ' + str(partial['expired_input_count']) + ' |',
+                  '', 'Archived references expose coverage and missing evidence, not current thesis, ER or A5 approval.']
+        lines += ['- Archived reference blocker: ' + value for value in partial['blockers']]
     lines += ['', 'Model research permission is limited to admitted data; it is not A5 readiness.',
               'Model proposals are NOT_ACTUAL_HOLDINGS. Fullrun and all economic mutations remain false.',
               '', 'Blockers:', *['- ' + x for x in state['blockers']], '']
