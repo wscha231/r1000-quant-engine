@@ -1,5 +1,21 @@
 # Agent Shared Lessons Ledger
 
+### 2026-12-01 — Admit retained prices only for their reviewed research purpose
+
+- Current SEC and provider security references can resolve a research Registry
+  identity while broker eligibility and historical identity remain unverified.
+  Keep the provider's tradable flag separate from the Registry's account flag.
+- A source allowlist alone does not bind retained prices to the original account,
+  rights, source completion or rows. Require an independently pinned, finite
+  research admission and replay its original operands. Preserve the original
+  retained-evidence kind and clocks; do not relabel it as historical PIT.
+- Bind the requirement to the Registry's pricing source as well as row metadata.
+  Relabelling retained rows as another allowlisted feed must not drop the original
+  evidence requirement or permit changed rows to reuse a valid asset seal.
+- A split-adjusted proxy can support observed price diagnostics while formal ER
+  and allocation remain blocked. An existing model file must satisfy the current
+  benchmark, label-clock and validation contract before it supplies an ER.
+
 ### 2026-12-01 — Bind a new Source completion to the existing A4 consumer
 
 - A successful Source refresh does not update A4's fixed bundle or checkpoint

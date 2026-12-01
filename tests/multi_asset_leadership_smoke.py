@@ -2386,4 +2386,188 @@ class StockCashResearch(unittest.TestCase):
             _stock_exit(exits[0],direct,.15,{row['asset_id']:row for row in rows},CUTOFF,current,None,rr)
 
 
+class RetainedPriceResearch(unittest.TestCase):
+    """Synthetic account/price witnesses; never real supplier permission."""
+
+    def setUp(self):
+        from research.a2_research_intake_v1 import MemoryArtifacts
+        from research.multi_asset_v1.retained_price_research import _CLOSED
+        self.MemoryArtifacts=MemoryArtifacts
+        self.at="2026-12-01T10:00:00Z"
+        self.review_at="2026-12-01T09:30:00Z"
+        self.capture_at="2026-12-01T09:00:00Z"
+        self.sessions=grid(self.at)
+        dates=list(self.sessions)[-261:]
+        self.registry=load_json((ROOT/"docs/multi_asset_registry_v1.json").read_bytes())
+        self.registry["assets"]=[a for a in self.registry["assets"] if a["asset_id"] in {"US:MCK","US:SPY"}]
+        self.policy=load_json((ROOT/"docs/multi_asset_policy_v1.json").read_bytes())
+        self.raws={}
+        self.refs={}
+
+        def add(role, value):
+            raw=value if type(value) is bytes else encoded(value)
+            h=hashlib.sha256(raw).hexdigest()
+            ref=dict(artifact_id="SHA256:"+h,sha256=h,bytes=len(raw))
+            self.raws[ref["artifact_id"]]=raw
+            self.refs[role]=ref
+            return ref
+
+        self.add=add
+        bundle=dict(sessions=dates,prices={})
+        for symbol,step in (("MCK",.7),("SPY",.2)):
+            vals=[str(round(100+step*i+math.sin(i*.3),6)) for i in range(261)]
+            bundle["prices"][symbol]=dict(raw_close=vals,split_close=vals)
+        bundle_ref=add("source_price_bundle",bundle)
+        prices=[]
+        for symbol in ("MCK","SPY"):
+            for i,session in enumerate(dates):
+                prices.append(dict(asset_id="US:"+symbol,session=session,clock="NYSE_CLOSE",
+                    observed_at=self.sessions[session].isoformat(),available_at=self.capture_at,
+                    collected_at=self.capture_at,source="ALPACA_SIP",currency="USD",unit="USD_PER_SHARE",
+                    price=float(bundle["prices"][symbol]["raw_close"][i]),volume=1_000_000,
+                    total_return_index=float(bundle["prices"][symbol]["split_close"][i]),
+                    return_basis="PROVIDER_ADJUSTED_CLOSE_PROXY",corporate_action_quarantine=False,
+                    data_quality="OBSERVED",evidence_kind="RETAINED_PROVIDER_ARCHIVE_RESEARCH_ONLY",
+                    raw_sha256=bundle_ref["sha256"]))
+        add("original_price_rows",dict(prices=prices,source_admission=False,
+            historical_pit_certified=False,total_return_verified=False))
+        legal_ref=add("rights_bundle",b"SYNTHETIC original rights witness, not actual supplier terms")
+        rights_ref=add("rights",dict(schema="a1-reviewed-account-rights-v1",provider="alpaca",
+            purpose="PRIVATE_NONCOMMERCIAL_RESEARCH",historical_sip_allowed=True,private_retention_allowed=True,
+            credential_binding="a"*64,source_documents=[legal_ref]))
+        control_ref=add("source_control",dict(credential_binding="a"*64,private_noncommercial=True,
+            source_admission=False,rights_ref=rights_ref,expires_at="2026-12-02T10:00:00Z"))
+        cp_ref=add("source_checkpoint",dict(state="COMPLETE",held={},run_id=123,source_sha="b"*40,
+            session=dates[-1],control_sha256=control_ref["sha256"]))
+        manifest_ref=add("source_manifest",dict(run_id=123,source_code_sha="b"*40,checkpoint=cp_ref))
+        add("source_execution",dict(source_run_id=123,source_code_sha="b"*40,
+            source_operand_manifest=manifest_ref,current_261_bundle=bundle_ref,reviewed_at=self.review_at))
+        add("source_replay",dict(status="PASS",source_run_id=123,current_source_groups_verified=4,
+            older_source_groups_verified=2,exact_nyse_sessions=261,historical_pit=False,
+            total_return_verified=False,verified_at=self.review_at))
+        mck=next(a for a in self.registry["assets"] if a["asset_id"]=="US:MCK")
+        for symbol,exchange,ident in (("MCK","NYSE",mck["provider_asset_id"]),("SPY","ARCA","synthetic-spy-uuid")):
+            add(symbol.lower()+"_asset_reference",dict(symbol=symbol,asset_class="us_equity",status="active",
+                tradable=True,exchange=exchange,id=ident))
+        add("sec_current_ticker_map",dict(fields=["cik","name","ticker","exchange"],
+            data=[[927653,"SYNTHETIC MCK","MCK","NYSE"],[884394,"SYNTHETIC SPY","SPY","NYSE"]]))
+        add("sec_mck_filing",b"<p>SYNTHETIC Common stock, $0.01 par value MCK New York Stock Exchange</p>")
+        bindings=[]
+        for asset in self.registry["assets"]:
+            selected=[r for r in prices if r["asset_id"]==asset["asset_id"]]
+            bindings.append(dict(asset_id=asset["asset_id"],rowset_sha256=digest(selected),
+                registry_asset_sha256=digest(asset),row_count=261,first_session=dates[0],last_session=dates[-1]))
+        self.admission=dict(schema="retained-price-research-admission-v1",purpose="PRIVATE_NONCOMMERCIAL_RESEARCH",
+            source="ALPACA_SIP",available_at=self.review_at,expires_at="2026-12-01T21:00:00Z",
+            asset_bindings=bindings,evidence_refs=dict(self.refs),credential_binding="a"*64,
+            authority=dict.fromkeys(_CLOSED,False))
+        self.payload=dict(schema="multi-asset-input-v1",as_of=self.at,prices=prices,events=[],metrics=[],base_equity_ids=[])
+        self.rebind()
+
+    def rebind(self):
+        self.payload["price_research_admission_ref"]=self.add("admission",self.admission)
+        self.policy["reviewed_pins"]["price_research_admission"]=[digest(self.admission)]
+        self.memory=self.MemoryArtifacts(self.raws)
+
+    def seal(self):
+        from research.multi_asset_v1.retained_price_research import verify_price_research_admission
+        return verify_price_research_admission(self.payload,self.registry,self.policy,self.memory,self.at)
+
+    def test_original_rows_consumed_without_er_or_allocation(self):
+        before=encoded(self.payload["prices"])
+        out=run(self.payload,self.registry,self.policy,artifact_resolver=self.memory)
+        self.assertEqual(out["status"],"PARTIAL_RESEARCH")
+        self.assertEqual(out["retained_price_research"]["consumed_price_assets"],["US:MCK","US:SPY"])
+        self.assertEqual(out["retained_price_research"]["row_count"],522)
+        row=next(r for r in out["multi_asset_leadership_latest"] if r["asset_id"]=="US:MCK")
+        self.assertEqual(row["data_quality"],"PRICE_PROXY_RESEARCH_ONLY")
+        self.assertIsNotNone(row["RS240"])
+        self.assertIsNone(row["expected_return_12m"])
+        self.assertEqual(out["proposal"]["status"],"BLOCKED")
+        self.assertFalse(out["global_ranking_ready"])
+        self.assertFalse(out["orders_generated"])
+        self.assertEqual(encoded(self.payload["prices"]),before)
+
+    def test_external_pin_and_original_bytes_required(self):
+        self.policy["reviewed_pins"]["price_research_admission"]=[]
+        with self.assertRaisesRegex(ContractError,"unreviewed_retained_price_admission"):self.seal()
+        self.rebind()
+        ref=self.admission["evidence_refs"]["rights"]
+        self.raws[ref["artifact_id"]]+=b" "
+        self.memory=self.MemoryArtifacts(self.raws)
+        with self.assertRaisesRegex(ValueError,"ARTIFACT_HASH"):self.seal()
+
+    def test_no_forward_label_or_source_allowlist_bypass(self):
+        p=copy.deepcopy(self.payload);p.pop("price_research_admission_ref")
+        for kind in ("RETAINED_PROVIDER_ARCHIVE_RESEARCH_ONLY","FORWARD_CAPTURE","PIT_ARCHIVE"):
+            row=copy.deepcopy(p["prices"][-1]);row["evidence_kind"]=kind
+            with self.subTest(kind=kind),self.assertRaisesRegex(ContractError,"retained_price_admission_required"):
+                metadata(row,self.at,self.policy,"price")
+        out=run(p,self.registry,self.policy)
+        self.assertTrue(all(r["price"] is None for r in out["multi_asset_leadership_latest"]))
+
+    def test_registry_source_cannot_be_bypassed_by_relabelling_rows(self):
+        seal=self.seal()
+        asset=next(a for a in self.registry["assets"] if a["asset_id"]=="US:MCK")
+        rows=copy.deepcopy([r for r in self.payload["prices"] if r["asset_id"]=="US:MCK"])
+        for row in rows:
+            row.update(source="YAHOO_CHART",evidence_kind="FORWARD_CAPTURE")
+        with self.assertRaisesRegex(ContractError,"retained_price_asset_binding_required"):
+            admit_prices(rows,asset,self.at,self.policy,self.sessions)
+        with self.assertRaisesRegex(ContractError,"retained_price_admission_required"):
+            admit_prices(rows,asset,self.at,self.policy,self.sessions,retained_price_admission=seal)
+
+    def test_seal_binds_rows_registry_policy_and_cutoff(self):
+        from research.multi_asset_v1.retained_price_research import retained_price_row_verified,retained_price_asset_verified
+        seal=self.seal();row=copy.deepcopy(self.payload["prices"][-1])
+        for field,value in (("price",1),("volume",2),("return_basis","TOTAL_RETURN"),("available_at",self.at)):
+            changed=dict(row);changed[field]=value
+            self.assertFalse(retained_price_row_verified(changed,self.policy,self.at,seal))
+        self.assertFalse(retained_price_row_verified(row,self.policy,self.at,{}))
+        self.assertFalse(retained_price_row_verified(row,self.policy,"2026-12-01T10:01:00Z",seal))
+        changed=copy.deepcopy(self.policy);changed["sources"]["ALPACA_SIP"]["max_age_days"]=40
+        self.assertFalse(retained_price_row_verified(row,changed,self.at,seal))
+        asset=copy.deepcopy(self.registry["assets"][0]);asset["tradable"]=True
+        self.assertFalse(retained_price_asset_verified(asset,self.policy,self.at,seal))
+
+    def test_row_registry_and_expiry_tampering_rejected(self):
+        original_price=self.payload["prices"][0]["price"]
+        self.payload["prices"][0]["price"]+=1
+        with self.assertRaisesRegex(ContractError,"retained_price_original_rows_changed"):self.seal()
+        self.payload["prices"][0]["price"]=original_price
+        original_exchange=self.registry["assets"][0]["exchange"]
+        self.registry["assets"][0]["exchange"]="BAD"
+        with self.assertRaisesRegex(ContractError,"retained_price_registry_changed"):self.seal()
+        self.registry["assets"][0]["exchange"]=original_exchange
+        self.at="2026-12-01T21:00:00Z"
+        with self.assertRaisesRegex(ContractError,"retained_price_admission_expired_or_future"):self.seal()
+
+    def test_review_cannot_expand_rights_or_proxy_scope(self):
+        self.admission["authority"]["training"]=True;self.rebind()
+        with self.assertRaisesRegex(ContractError,"retained_price_authority_escalation"):self.seal()
+        self.admission["authority"]["training"]=False
+        self.admission["credential_binding"]="c"*64;self.rebind()
+        with self.assertRaisesRegex(ContractError,"retained_price_account_binding"):self.seal()
+        self.admission["credential_binding"]="a"*64;self.rebind()
+        self.policy["sources"]["ALPACA_SIP"]["return_bases"].append("TOTAL_RETURN")
+        with self.assertRaisesRegex(ContractError,"retained_price_policy_scope"):self.seal()
+
+    def test_control_and_source_receipts_must_bind_same_account(self):
+        ref=self.admission["evidence_refs"]["source_control"]
+        control=load_json(self.raws[ref["artifact_id"]]);control["extra_unrelated_control"]=True
+        self.admission["evidence_refs"]["source_control"]=self.add("source_control",control)
+        self.rebind()
+        with self.assertRaisesRegex(ContractError,"retained_price_source_control_binding"):self.seal()
+
+    def test_public_capture_does_not_recollect_retained_provider(self):
+        from tools import run_multi_asset_leadership as publisher
+        registry=copy.deepcopy(self.registry)
+        registry["assets"]=[a for a in registry["assets"] if a["symbol"]=="MCK"]
+        with tempfile.TemporaryDirectory() as temp,patch.object(publisher,"capture_spot_metrics",return_value=([],[])),patch.object(publisher,"capture_fundamentals",return_value=([],[])):
+            def refuse(_):raise AssertionError("provider must not be called")
+            result=publisher.capture(registry,Path(temp),refuse)
+        self.assertEqual(result["prices"],[])
+        self.assertEqual(result["collection_receipts"][0]["status"],"RETAINED_SOURCE_REQUIRED")
+
+
 if __name__=="__main__":unittest.main()
