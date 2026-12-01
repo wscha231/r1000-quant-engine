@@ -50,6 +50,11 @@ DEFAULT_PRICE_CACHE = "G:/내 드라이브/r1000_top30_institutional/cache_price
 NON_EQUITY_PLACEHOLDERS = frozenset({"CASH", "__CASH__"})
 US_FEDERAL_BUSINESS_DAY = CustomBusinessDay(calendar=USFederalHolidayCalendar())
 TREASURY_DAILY_YIELD_SERIES = frozenset({"DGS2", "DGS10", "DGS3MO", "DFII10"})
+# Exact reviewed non-operation date for the reproduced RRPTSYD incident.
+# NYFed FAQ: operations on business days; official 2026 holiday schedule:
+# https://www.newyorkfed.org/aboutthefed/holiday_schedule.html
+# Do not extend this to all federal holidays: Desk schedules can differ.
+REVIEWED_RRP_NON_OPERATION_DATES = frozenset({"2026-11-26"})
 
 SAFETY = {
     "report_only": True,
@@ -270,13 +275,20 @@ def normalize_fred(
         }
     ).dropna(subset=["observation_date"])
     non_observation_dates: list[str] = []
-    if preserve_missing and expected_series_id in TREASURY_DAILY_YIELD_SERIES and not output.empty:
-        # H.15 does not publish on federal holidays. A provider empty/dot on
-        # such a date is not a missing scheduled release. Do not create a value
-        # for it: retain the last real observation's date and availability in
-        # the existing as-of join. Ordinary-business-day gaps still block.
-        holidays = USFederalHolidayCalendar().holidays(
-            start=output["observation_date"].min(), end=output["observation_date"].max()
+    is_treasury_yield = expected_series_id in TREASURY_DAILY_YIELD_SERIES
+    if preserve_missing and not output.empty and (
+        is_treasury_yield or expected_series_id == "RRPTSYD"
+    ):
+        # Classify only scheduled non-observation markers. Keep raw bytes,
+        # finite observations, malformed tokens and business-day gaps intact.
+        # Existing as-of selection retains the last real date and availability.
+        holidays = (
+            USFederalHolidayCalendar().holidays(
+                start=output["observation_date"].min(),
+                end=output["observation_date"].max(),
+            )
+            if is_treasury_yield
+            else pd.DatetimeIndex(sorted(REVIEWED_RRP_NON_OPERATION_DATES))
         )
         no_release = (
             output["observation_date"].isin(holidays)
@@ -966,7 +978,7 @@ def build(args: argparse.Namespace) -> dict[str, Any]:
                         first_date=observations["observation_date"].min(),
                         last_date=observations["observation_date"].max(),
                         note=("current vintage; historical use is FREE_PROXY only; "
-                              "Treasury federal-holiday empty/dot non-observations="
+                              "reviewed scheduled empty/dot non-observations="
                               + str(len(observations.attrs["scheduled_non_observation_dates"]))),
                         source_sha256_override=raw_sha,
                     )
