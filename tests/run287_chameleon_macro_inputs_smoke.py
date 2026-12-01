@@ -693,12 +693,65 @@ def test_treasury_holiday_non_observation_keeps_original_clocks_and_business_day
         raise AssertionError("Treasury holiday handling affected a different provider series")
 
 
+def test_rrp_reviewed_non_operation_keeps_real_clocks_and_other_gaps_blocking() -> None:
+    # Contract fixture reproducing the observed November 26, 2026 marker.
+    # It is not a replacement for the retained original or historical PIT.
+    raw = (b"observation_date,RRPTSYD\n2026-11-24,0.301\n"
+           b"2026-11-25,0.300\n2026-11-26,.\n2026-11-27,0.350\n")
+    calendar = pd.DataFrame({
+        "decision_date": ["2026-11-27", "2026-11-30", "2026-12-01"],
+        "decision_time_utc": ["2026-11-27T18:15:00Z", "2026-11-30T21:15:00Z", "2026-12-01T21:15:00Z"],
+    })
+    observed = inputs.normalize_fred(raw, "RRPTSYD", preserve_missing=True)
+    if observed.attrs["scheduled_non_observation_dates"] != ["2026-11-26"]:
+        raise AssertionError("Reviewed RRPTSYD non-operation date was not classified")
+    if observed["observation_date"].dt.strftime("%Y-%m-%d").tolist() != ["2026-11-24", "2026-11-25", "2026-11-27"]:
+        raise AssertionError("RRPTSYD rule created or removed a real observation")
+    def aligned(frame):
+        return inputs.align_releases(calendar, frame, inputs.fred_available_from(
+            frame["observation_date"], "NEXT_BUSINESS_DAY_END_UTC"), preserve_missing=True)
+    result = aligned(observed)
+    expected = [
+        ("2026-11-27", 0.301, "2026-11-24", "2026-11-25T23:59:59Z"),
+        ("2026-11-30", 0.300, "2026-11-25", "2026-11-27T23:59:59Z"),
+        ("2026-12-01", 0.350, "2026-11-27", "2026-11-30T23:59:59Z"),
+    ]
+    for decision, value, observation, available in expected:
+        row = result.loc[pd.Timestamp(decision)]
+        if row["value"] != value or row["source_observation_date"] != pd.Timestamp(observation) or row["available_from"] != pd.Timestamp(available):
+            raise AssertionError("RRPTSYD correction changed real values or original clocks")
+    empty = inputs.normalize_fred(raw.replace(b"2026-11-26,.\n", b"2026-11-26,\n"), "RRPTSYD", preserve_missing=True)
+    pd.testing.assert_frame_equal(observed, empty)
+    future = inputs.normalize_fred(raw + b"2026-11-30,99.0\n", "RRPTSYD", preserve_missing=True)
+    pd.testing.assert_frame_equal(result, aligned(future))
+    for day, token in [
+        ("2026-11-24", "."), ("2026-11-24", ""),
+        ("2026-11-26", "NA"), ("2026-11-26", "NaN"), ("2026-11-26", "bad"),
+        ("2026-11-26", "0.0"), ("2026-11-26", "0.4"),
+        ("2026-07-03", "."), ("2026-11-11", "."), ("2027-11-25", "."),
+    ]:
+        check = inputs.normalize_fred(("observation_date,RRPTSYD\n" + day + "," + token + "\n").encode(), "RRPTSYD", preserve_missing=True)
+        if len(check) != 1 or check.attrs["scheduled_non_observation_dates"]:
+            raise AssertionError("RRPTSYD rule hid an unreviewed gap or a finite value")
+    for series in ["BAMLH0A0HYM2", "BAMLC0A0CM", "WALCL", "WDTGAL", "RRPONTSYD"]:
+        check = inputs.normalize_fred(("observation_date," + series + "\n2026-11-26,.\n").encode(), series, preserve_missing=True)
+        if len(check) != 1 or check.attrs["scheduled_non_observation_dates"] or not pd.isna(check.iloc[0]["value"]):
+            raise AssertionError("RRPTSYD correction widened to another source series")
+    missing_day = inputs.normalize_fred(raw.replace(b"2026-11-25,0.300", b"2026-11-25,."), "RRPTSYD", preserve_missing=True)
+    if not pd.isna(aligned(missing_day).loc[pd.Timestamp("2026-11-30"), "value"]):
+        raise AssertionError("Ordinary business-day missing observation resurrected an earlier value")
+    legacy = inputs.normalize_fred(raw, "RRPTSYD")
+    if len(legacy) != 3 or legacy.attrs["scheduled_non_observation_dates"]:
+        raise AssertionError("Default legacy reader semantics changed")
+
+
 def main() -> int:
     test_normalizer_is_free_proxy_report_only_and_fail_closed()
     test_source_identity_date_and_cross_section_guards()
     test_empty_context_header_engine_propagation_and_input_limits()
     test_explicit_missing_release_blocks_prior_value_until_next_release()
     test_treasury_holiday_non_observation_keeps_original_clocks_and_business_day_blocks()
+    test_rrp_reviewed_non_operation_keeps_real_clocks_and_other_gaps_blocking()
     print("run287_chameleon_macro_inputs_smoke: PASS")
     return 0
 
