@@ -12328,3 +12328,20 @@ The early-cycle gate gave identical positive credit to missing and observed-flat
   validation. Preserve upstream BLOCKED/SKIP/failure; a checkpoint receipt does
   not bind restored legacy cache bytes to the private producer generation.
   Source admission, PIT, ER, A5 and fullrun authority remain separate.
+
+### 2026-12-02 — Revalidate current reuse dependencies and preserve historical pins
+
+- PR validation 46763202917/job143056907832 stopped when the current Lake
+  bytes no longer matched the reuse catalog. Keep that failure as evidence;
+  rerunning unchanged code or relaxing the hash check cannot resolve it.
+- Distinguish current-equivalent pins from deliberately frozen historical
+  documentation and Reader fixtures. Revalidate only the two affected current
+  Lake dependencies and the current readiness capability. Preserve original
+  source heads, classifications, expiry rules and historical fixture hashes.
+- A new import changes the capability's consumed closure, even when its CLI
+  path is optional. Bind the existing Source monitor, its local import closure
+  and default contract together with readiness; reject omitted or changed
+  dependencies. A matching top-level file alone is insufficient evidence.
+- This reviewed metadata repair grants no Source, PIT, economic, dispatch or
+  portfolio authority. The revised head needs its own full PR checks and
+  independent review; successful checks from the earlier head do not carry over.

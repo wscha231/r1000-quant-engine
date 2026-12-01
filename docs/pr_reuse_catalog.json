@@ -316,7 +316,7 @@
       "superseded_by": null,
       "do_not_repeat_refs": [],
       "dependency_hashes": {
-        "tools/long_history_lake.py": "82a1d005cd6e575d65fb518a6a3fa97b626cf8457a6c23183af629f0c90a1e47",
+        "tools/long_history_lake.py": "9499e54b779c651ab956be97f9d87e5f090adc65c58639bd7775c235e02f8148",
         "tools/research_data_access.py": "03e910163612c14560ae3826eede3ba2106867908bc9a2a8f9895989dce0dafc",
         "docs/RESEARCH_DATA_ACCESS.md": "403680df3e2856e248a552687f776c10697d0951ce233ee78a3df7a7365beb3a",
         "data_static/research_dataset_registry_v1.json": "bb216a8b7fc37ce3861d56d1996b712f365f275d33f6aad383353316410efc88",
@@ -755,7 +755,16 @@
       "do_not_repeat_refs": [],
       "dependency_hashes": {
         "tools/run_pit_membership_audit.py": "c3ef59b9eb862b0dba49a5320174a5e5c7cceb216f0edb6bcced8c64f7576229",
-        "tools/audit_data_readiness.py": "60eb06638645e1a6c67ef5af87fb9e60f27672954cd5c4e03659c1540d727824"
+        "tools/audit_data_readiness.py": "563bca4a191ef3c70ba1c9945b82acd41f75a922e55b5054fcfc07868239bdea",
+        "docs/run287_daily_research_monitor_contract.json": "12f90d7005284ce22acac01f9c52456fed4e335205b9c26c91ab1772d42b290f",
+        "tools/candidate_reassessment_bridge.py": "0356996ea199cb42333304a227824495ee0cdc29dd83949ee621f38d9fb8032a",
+        "tools/run287_code_identity.py": "f2d8943c047f414af8159402d65bb9ab5b51aba486e59f521568cba0a6dbcc0b",
+        "tools/run287_etf_rotation.py": "60c4ae9abcf7096211ef23766da5330e7746b85f6659e36092552e17fd613e3c",
+        "tools/run287_research_report_html.py": "666c2fb4d277105df82832e26b12e6310ed8b8a33830107965a25da7e2259898",
+        "tools/run287_research_score_handoff.py": "2ddc967783fec494282907687304f62a76f47711b0215ee71a096d3e98ba2af6",
+        "tools/run_run287_daily_research_monitor.py": "6abf75102da65dd829e63f2dc72409aed442adc78b930b9da2b54764f75af5b3",
+        "tools/theme_etf_source_bridge.py": "9b480f400d273b22c57f0f274e78a7a6c590ded6442b61169eec30355c830bfa",
+        "tools/theme_etf_upstream_admission.py": "264907943a325d670a24dffe0762fcbd3de1f0335b52cd8f8a12117c2d926645"
       }
     },
     {
@@ -1106,7 +1115,7 @@
         "tools/research_data_access.py": "03e910163612c14560ae3826eede3ba2106867908bc9a2a8f9895989dce0dafc",
         "data_static/research_dataset_registry_v1.json": "bb216a8b7fc37ce3861d56d1996b712f365f275d33f6aad383353316410efc88",
         "r1000_legacy_input_guard.py": "9ac8ab6e95c43c3de8e63f72f1393ac600ae53628d0c339f8df6587b6408bc89",
-        "tools/long_history_lake.py": "82a1d005cd6e575d65fb518a6a3fa97b626cf8457a6c23183af629f0c90a1e47",
+        "tools/long_history_lake.py": "9499e54b779c651ab956be97f9d87e5f090adc65c58639bd7775c235e02f8148",
         "tools/macro_history_sources.py": "14e5588e9945bd537583a807abddcc10c99ac6ccf347d190d5202b02257bec18",
         "tools/macro_research_checkpoint.py": "f7d91f1529ac5052bc4b2011a45121b1deb210b75dc3967e765c175bc71a0175",
         "tools/run_data_freshness_contract.py": "6d5f2af03b3a713a83b4ff75ffc50cb7480916cb6aae1323c383944b7c1e13be"

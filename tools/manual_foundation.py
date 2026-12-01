@@ -137,7 +137,19 @@ CATALOG_FIXED_IMPORTS = {
         'r1000_regime_data.py',
         'r1000_risk_sensing.py',
     ),
-    'tools/audit_data_readiness.py': (),
+    # Optional Source-completion observation imports the existing monitor and
+    # its module closure; the read-only contract is also a consumed input.
+    'tools/audit_data_readiness.py': (
+        'docs/run287_daily_research_monitor_contract.json',
+        'tools/candidate_reassessment_bridge.py',
+        'tools/run287_code_identity.py',
+        'tools/run287_etf_rotation.py',
+        'tools/run287_research_report_html.py',
+        'tools/run287_research_score_handoff.py',
+        'tools/run_run287_daily_research_monitor.py',
+        'tools/theme_etf_source_bridge.py',
+        'tools/theme_etf_upstream_admission.py',
+    ),
     'tools/build_earnings_estimate_archive_manifest.py': (
         'r1000_config.py',
         'tools/collect_earnings_estimates_finnhub.py',
