@@ -1,5 +1,18 @@
 # Agent Shared Lessons Ledger
 
+## 2026-12-01 KST — Preserve archived research meaning and cross-index identity
+
+- A generic A1 task accepting an inventory does not prove that Context has
+  consumed the linked research. Bind the existing partial indices to Context
+  and replay their complete A3 results with original clocks and closed rights.
+- Archived expiry is a diagnostic, not a reason to renew its research window.
+  Expose issuer/period/row coverage and missing evidence while keeping current
+  research, formal A3, ER and A5 admission separate.
+- Independent review found that per-index checks miss conflicting immutable
+  IDs nested in unconsumed references across indices. Register those nested
+  descriptors globally using the existing bounded decoder, without fetching
+  them. Keep disjoint same-issuer period sets while refusing duplicate evidence.
+
 ## 2026-11-30 KST — Bind broad ER input across price generations
 
 - Partition the price archive by security and keep each security's complete

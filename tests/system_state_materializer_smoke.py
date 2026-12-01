@@ -2,6 +2,7 @@
 """Synthetic offline invariants for the canonical system-state intake boundary."""
 import argparse
 import copy
+import hashlib
 import json
 import subprocess
 import sys
@@ -67,6 +68,200 @@ class StateTests(unittest.TestCase):
 
     def state(self):
         return m.materialize(self.manifest,self.root,self.now,self.sha)
+
+    def partial_archive(self, name='one', *, issuer='CIK:0000000001',
+                        generation='a'*64, rowset='b'*64, period='2026-08-31', nested_ref=None):
+        """Real partial validators over synthetic archival bytes, never admission."""
+        from a3_candidate_packet_v1_smoke import partial_fixture
+        from research import a3_candidate_packet_v1 as a3
+        from research import candidate_registry_v1 as registry
+        cutoff = '2026-09-19T04:00:00+00:00'
+
+        def financial_change(financial):
+            financial['periods'][0]['period'] = period
+            if nested_ref is not None:
+                financial['unconsumed_upstream_ref'] = copy.deepcopy(nested_ref)
+
+        packet, original = partial_fixture(issuer,
+            receipt_change=lambda r: r.update(data_generation_id=generation,
+                manifest_sha256=generation, row_set_sha256=rowset),
+            financial_change=financial_change,
+            snapshot_change=lambda s: s['rows'][0].update(observation_period=period))
+        blobs = {(name+':'+aid, sha): raw for (aid, sha), raw in original.items()}
+        for ref in packet['artifacts'].values():
+            ref['artifact_id'] = name+':'+ref['artifact_id']
+
+        def put(aid, value):
+            raw = json.dumps(value, sort_keys=True, separators=(',', ':'), allow_nan=False).encode()
+            sha = hashlib.sha256(raw).hexdigest()
+            blobs[(aid, sha)] = raw
+            return dict(artifact_id=aid, sha256=sha, available_at='2026-09-19T01:10:00Z',
+                collected_at='2026-09-19T01:10:00Z', expires_at='2026-09-20T00:00:00Z')
+
+        result = a3.evaluate_partial_research_reference(packet, cutoff,
+            lambda aid, sha: blobs[(aid, sha)])
+        entry = dict(issuer_id=issuer, partial_packet_ref=put(name+':PACKET', packet),
+            partial_result_ref=put(name+':RESULT', result))
+        index = registry.build_partial_reference_index([entry], cutoff=cutoff,
+            artifact_resolver=lambda aid, sha: blobs[(aid, sha)])
+        self.assertEqual(index['reference_verified_count'], 1)
+        archive = self.manifest.setdefault('partial_research', {'indices': [], 'artifacts': []})
+        directory = self.root/'archive'/name
+        directory.mkdir(parents=True)
+        for i, ((aid, sha), raw) in enumerate(sorted(blobs.items())):
+            path = directory/(str(i)+'.json')
+            path.write_bytes(raw)
+            archive['artifacts'].append(dict(artifact_id=aid, sha256=sha,
+                path=path.relative_to(self.root).as_posix()))
+        path = directory/'index.json'
+        b.write_json(path, index)
+        descriptor = dict(identity='fixture:index:'+name, path=path.relative_to(self.root).as_posix(),
+            sha256=b.file_hash(path), observed_at=cutoff, available_at=cutoff, collected_at=cutoff,
+            expires_at='2026-09-20T00:00:00Z', status='VERIFIED')
+        archive['indices'].append(descriptor)
+        return descriptor, index
+
+    def replace_partial_index(self, descriptor, index):
+        """Rehash a changed index so a test exercises replay, not only byte hash."""
+        unsigned = {k: v for k, v in index.items() if k != 'index_sha256'}
+        index['index_sha256'] = hashlib.sha256(json.dumps(unsigned, sort_keys=True,
+            separators=(',', ':'), ensure_ascii=False, allow_nan=False).encode()).hexdigest()
+        path = self.root/descriptor['path']
+        b.write_json(path, index)
+        descriptor['sha256'] = b.file_hash(path)
+
+    def assert_partial_blocked(self):
+        state = self.state()
+        archive = state['context']['partial_research']
+        self.assertEqual(archive['status'], 'BLOCKED')
+        self.assertEqual(archive['records'], [])
+        for name in ('input_count', 'issuer_count', 'generation_count', 'referenced_row_count',
+                     'referenced_period_count', 'expired_input_count'):
+            self.assertEqual(archive[name], 0)
+        self.assertTrue(archive['blockers'])
+        return state
+
+    def test_partial_archive_is_optional_and_failure_is_scoped(self):
+        original = self.state()
+        self.assertNotIn('partial_research', original['context'])
+        descriptor, _ = self.partial_archive()
+        (self.root/descriptor['path']).write_text('{}', encoding='utf-8')
+        blocked = self.assert_partial_blocked()
+        for key in ('authority', 'data', 'g0', 'books', 'regime', 'blockers'):
+            self.assertEqual(blocked[key], original[key])
+        self.assertEqual(blocked['context']['thesis'], original['context']['thesis'])
+        self.assertEqual(blocked['context']['blockers'], original['context']['blockers'])
+
+    def test_partial_archive_preserves_expiry_and_never_grants_current_authority(self):
+        self.manifest['sources'].pop('execution')
+        original = self.state()
+        descriptor, index = self.partial_archive()
+        before = {p.relative_to(self.root).as_posix(): b.file_hash(p)
+                  for p in (self.root/'archive').rglob('*.json')}
+        state = self.state()
+        archive = state['context']['partial_research']
+        self.assertEqual(archive['status'], 'ARCHIVAL_REFERENCES_VERIFIED')
+        self.assertEqual(archive['input_count'], 1)
+        self.assertEqual(archive['expired_input_count'], 1)
+        self.assertEqual(archive['source_descriptors'], [descriptor])
+        row = archive['records'][0]
+        self.assertEqual(row['expiry_state'], 'EXPIRED')
+        self.assertEqual(row['original_cutoff'], index['cutoff'])
+        self.assertEqual(row['partial_packet_ref'], index['records'][0]['partial_packet_ref'])
+        self.assertEqual(row['partial_result_ref'], index['records'][0]['partial_result_ref'])
+        self.assertEqual(row['upstream_artifact_refs'], index['records'][0]['upstream_artifact_refs'])
+        for key in ('current_research_eligible', 'formal_a3', 'er', 'a5', 'selector_eligible', 'historical_pit'):
+            self.assertIs(archive[key], False)
+        self.assertEqual(state['authority'], original['authority'])
+        self.assertFalse(state['authority']['research_allowed'])
+        self.assertEqual(state['context']['thesis'], 'UNKNOWN')
+        self.assertEqual(before, {p.relative_to(self.root).as_posix(): b.file_hash(p)
+                         for p in (self.root/'archive').rglob('*.json')})
+        second = m.materialize(copy.deepcopy(self.manifest), self.root,
+            self.now+timedelta(seconds=1), self.sha)
+        self.assertEqual(state['state_sha256'], second['state_sha256'])
+
+    def test_partial_archive_keeps_distinct_periods_of_same_issuer(self):
+        self.partial_archive('ge_p1', period='2025-12-31')
+        self.partial_archive('ge_p2', rowset='c'*64, period='2026-06-30')
+        self.partial_archive('other', issuer='CIK:0000000002', generation='d'*64, rowset='e'*64)
+        archive = self.state()['context']['partial_research']
+        self.assertEqual(archive['status'], 'ARCHIVAL_REFERENCES_VERIFIED')
+        self.assertEqual(archive['input_count'], 3)
+        self.assertEqual(archive['issuer_count'], 2)
+        self.assertEqual(archive['generation_count'], 2)
+        self.assertEqual(archive['referenced_row_count'], 30)
+        self.assertEqual(archive['referenced_period_count'], 3)
+        self.assertEqual(archive['expired_input_count'], 3)
+        ge = [row for row in archive['records'] if row['issuer_id'] == 'CIK:0000000001']
+        self.assertEqual({r['latest_period_end'] for r in ge}, {'2025-12-31', '2026-06-30'})
+        self.assertEqual({r['row_set_sha256'] for r in ge}, {'b'*64, 'c'*64})
+
+    def test_partial_archive_rejects_duplicate_evidence_across_indices(self):
+        self.partial_archive('first')
+        self.partial_archive('second')
+        self.assert_partial_blocked()
+
+    def test_partial_archive_rejects_immutable_artifact_identity_conflict(self):
+        self.partial_archive()
+        archive = self.manifest['partial_research']
+        conflict = copy.deepcopy(archive['artifacts'][0])
+        conflict['sha256'] = '0'*64
+        archive['artifacts'].append(conflict)
+        self.assert_partial_blocked()
+
+    def test_partial_archive_binds_nested_unconsumed_identity_across_indices(self):
+        self.partial_archive('first', nested_ref=dict(artifact_id='SHARED:UNCONSUMED', sha256='1'*64))
+        self.partial_archive('second', rowset='c'*64,
+            nested_ref=dict(artifact_id='SHARED:UNCONSUMED', sha256='2'*64))
+        state = self.assert_partial_blocked()
+        self.assertIn('partial_research_immutable_id_conflict',
+            state['context']['partial_research']['blockers'])
+
+    def test_partial_archive_rehashed_index_cannot_expand_authority(self):
+        descriptor, index = self.partial_archive()
+        index['economic_consumption_allowed'] = True
+        self.replace_partial_index(descriptor, index)
+        self.assert_partial_blocked()
+
+    def test_partial_archive_replays_nested_results_after_rehash(self):
+        descriptor, index = self.partial_archive()
+        row = index['records'][0]
+        result_ref = row['partial_result_ref']
+        locator = next(x for x in self.manifest['partial_research']['artifacts']
+                       if x['artifact_id'] == result_ref['artifact_id'])
+        path = self.root/locator['path']
+        result = b.read_json(path)
+        result['a5'] = True
+        b.write_json(path, result)
+        locator['sha256'] = result_ref['sha256'] = b.file_hash(path)
+        for ref in row['resolved_blob_refs']:
+            if ref['artifact_id'] == result_ref['artifact_id']:
+                ref.update(sha256=result_ref['sha256'], bytes=path.stat().st_size)
+        self.replace_partial_index(descriptor, index)
+        self.assert_partial_blocked()
+
+    def test_partial_archive_rejects_future_and_unsafe_index_descriptors(self):
+        descriptor, _ = self.partial_archive()
+        original = copy.deepcopy(descriptor)
+        for updates in (dict(path='../outside.json'),
+                        dict(observed_at=self.at(1), available_at=self.at(1),
+                             collected_at=self.at(1), expires_at=self.at(30))):
+            with self.subTest(updates=updates):
+                descriptor.clear(); descriptor.update(original); descriptor.update(updates)
+                self.assert_partial_blocked()
+
+    def test_public_board_revalidates_partial_archived_bytes(self):
+        self.partial_archive()
+        state = self.state()
+        tasks = b.build_tasks(state, self.root, b.contracts(), self.now, self.sha, self.config,
+            canonical_inputs=self.manifest, evidence_root=self.root)
+        self.assertEqual(tasks, [])
+        locator = self.manifest['partial_research']['artifacts'][0]
+        (self.root/locator['path']).write_text('{}', encoding='utf-8')
+        with self.assertRaisesRegex(b.ContractError, 'state_sources_changed'):
+            b.build_tasks(state, self.root, b.contracts(), self.now, self.sha, self.config,
+                canonical_inputs=self.manifest, evidence_root=self.root)
 
     def test_current_identity_and_semantic_determinism(self):
         first=self.state()

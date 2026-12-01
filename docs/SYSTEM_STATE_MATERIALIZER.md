@@ -95,3 +95,47 @@ new data execution cannot retain SKIP_UNCHANGED.
 The registered `tests/agent_board_smoke.py` executes both planning and materializer
 regressions. No frozen Tier-1 registry, review policy or protected evidence pin is
 changed. No workflow hook is necessary: generation is an explicit bounded command.
+
+## Optional archived partial research
+
+The existing intake accepts an optional `partial_research` transport inventory:
+
+```json
+{
+  "partial_research": {
+    "indices": ["original source_descriptor for each saved partial index"],
+    "artifacts": [{"artifact_id": "original immutable ID", "path": "relative/path.json", "sha256": "original byte hash"}]
+  }
+}
+```
+
+`indices` contains up to 32 complete existing source descriptors, not the
+illustrative strings above. `artifacts` only locates existing private bytes.
+It is not a new Registry, source receipt, rights grant or current-data intake.
+The caller refreshes code/control observations and preserves every archived
+index's original cutoff, byte hash, availability, collection and expiry.
+
+Each saved index is replayed with
+`candidate_registry_v1.build_partial_reference_index` at its original cutoff.
+The full saved result must match, including the closed authority fields. The
+same A3 validator verifies its nested packet/result/financial/snapshot/receipt
+bytes. Aggregate byte limits, safe relative paths, immutable-ID consistency
+across all indices and exact duplicate-evidence rejection apply. GE-like
+separate periods for one issuer remain separate records. Counts are sums of
+referenced input rows/periods, not a claim of newly restored unique source rows.
+
+The optional `context.partial_research` exposes issuer, generation, period/row
+coverage, original references, missing consumption requirements and current
+expiry state. Expired archives remain visible as `EXPIRED`; their clocks are
+never extended. The original financial projection may contain only period
+membership and hashes, so this channel does not certify financial amounts or
+an investment thesis. It never changes G0, `research_allowed`, book, thesis,
+regime, formal A3, ER or A5 permission. A malformed or conflicting supplied set
+blocks this entire optional channel without suppressing unrelated valid data.
+If omitted, it adds no new missing-source blocker.
+
+The intake, content, runtime dependencies and original descriptors enter the
+state/dependency hashes. Public `run_agent_board.build_tasks` replays them
+again during state verification. A local materialization/readback proves this
+consumer path only; hosted execution, accepted Source/A6 review and recurring
+operation require their own observed receipts.

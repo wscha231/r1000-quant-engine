@@ -60,6 +60,7 @@
         "blockers"
       ],
       "properties": {
+        "partial_research": {"$ref": "#/$defs/partial_research_context"},
         "current_status_as_of": {
           "type": [
             "string",
@@ -827,6 +828,48 @@
         }
       }
     },
+    "partial_research_input": {
+      "type": "object", "additionalProperties": false,
+      "required": ["indices", "artifacts"],
+      "properties": {
+        "indices": {"type": "array", "minItems": 1, "maxItems": 32,
+          "items": {"$ref": "#/$defs/source_descriptor"}},
+        "artifacts": {"type": "array", "maxItems": 50000,
+          "items": {"type": "object", "additionalProperties": false,
+            "required": ["artifact_id", "path", "sha256"],
+            "properties": {
+              "artifact_id": {"type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/+@-]{0,199}$"},
+              "path": {"type": "string", "minLength": 1},
+              "sha256": {"type": "string", "pattern": "^[0-9a-f]{64}$"}
+            }}}
+      }
+    },
+    "partial_research_context": {
+      "type": "object", "additionalProperties": false,
+      "required": ["status", "authority", "scope", "source_descriptors", "index_count",
+        "input_count", "issuer_count", "generation_count", "referenced_row_count",
+        "referenced_period_count", "expired_input_count", "indices", "records", "blockers",
+        "current_research_eligible", "formal_a3", "er", "a5", "selector_eligible", "historical_pit"],
+      "properties": {
+        "status": {"enum": ["ARCHIVAL_REFERENCES_VERIFIED", "BLOCKED"]},
+        "authority": {"const": "PROPOSAL_NOT_CANONICAL"},
+        "scope": {"const": "ARCHIVAL_PARTIAL_REFERENCE_METADATA_ONLY"},
+        "source_descriptors": {"type": "array", "items": {"$ref": "#/$defs/source_descriptor"}},
+        "index_count": {"type": "integer", "minimum": 0},
+        "input_count": {"type": "integer", "minimum": 0},
+        "issuer_count": {"type": "integer", "minimum": 0},
+        "generation_count": {"type": "integer", "minimum": 0},
+        "referenced_row_count": {"type": "integer", "minimum": 0},
+        "referenced_period_count": {"type": "integer", "minimum": 0},
+        "expired_input_count": {"type": "integer", "minimum": 0},
+        "indices": {"type": "array", "items": {"type": "object"}},
+        "records": {"type": "array", "items": {"type": "object"}},
+        "blockers": {"type": "array", "items": {"type": "string"}, "uniqueItems": true},
+        "current_research_eligible": {"const": false}, "formal_a3": {"const": false},
+        "er": {"const": false}, "a5": {"const": false},
+        "selector_eligible": {"const": false}, "historical_pit": {"const": false}
+      }
+    },
     "source_descriptor": {
       "type": "object",
       "additionalProperties": false,
@@ -883,6 +926,7 @@
         "sources"
       ],
       "properties": {
+        "partial_research": {"$ref": "#/$defs/partial_research_input"},
         "observed_at": {
           "type": "string",
           "format": "date-time"
