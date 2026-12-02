@@ -687,6 +687,71 @@ class ForwardContextTests(unittest.TestCase):
                 view = monitor.forward_a1_context(self.collect("a1_forward", feed), self.session)
                 self.assertEqual(view["managed_generation"]["status"], "MANAGED_EVIDENCE_UNVERIFIED")
 
+    def test_price_only_a4_handoff_is_independent_of_native_and_execution(self):
+        def price_feed(overrides=None, *, native="skipped", change=None):
+            feed = self.Feed("a4_forward", self.crisis_payload())
+            check = "c" * 64
+            price = dict(status="PRIVATE_REPORT_READBACK_VERIFIED", run_id="2", attempt="1",
+                code_sha="a" * 40, source_run_id=2, source_code_sha="a" * 40,
+                source_checkpoint_sha256=check, source_control_sha256=check,
+                current_control_sha256=check, report_sha256=check, bundle_sha256=check,
+                current_price_consumer_ack=True, source_admission=False, native_risk_admitted=False,
+                historical_pit_certified=False, formal_er_approved=False, a5_approved=False,
+                breadth_session=self.session, breadth_status="CURRENT",
+                relative_strength_horizons=[1, 5, 20],
+                benchmark=dict(expected_session=self.session, common_session=self.session,
+                    status="CURRENT_COMMON_SESSION", relative_strength_window_status="COMPLETE",
+                    lagging_symbols=[], lag_sessions={"SPY": 0, "QQQ": 0}))
+            price.update(overrides or {})
+            spec = feed.spec["price_receipt"]
+            data = io.BytesIO()
+            with zipfile.ZipFile(data, "w", compression=zipfile.ZIP_DEFLATED) as archive:
+                archive.writestr(spec["member"], json.dumps(price))
+            feed.raw = data.getvalue()
+            feed.actual_digest = "sha256:" + hashlib.sha256(feed.raw).hexdigest()
+            feed.artifact.update(name=spec["artifact_name"].format(run_id=2, run_attempt=1),
+                                 size_in_bytes=len(feed.raw), digest=feed.actual_digest)
+            if change == "digest":
+                feed.artifact["digest"] = "sha256:" + "b" * 64
+            feed.jobs = [dict(id=index, name=feed.spec["job_names"][label], run_id=2, run_attempt=1,
+                              head_sha="a" * 40, status="completed", conclusion=conclusion)
+                         for index, (label, conclusion) in enumerate(
+                             (("price", "success"), ("native", native)), start=10)]
+            return self.collect("a4_forward", feed)
+
+        payload = self.managed_payload()
+        payload["meter"]["managed_control_sha256"] = "c" * 64
+        a1_feed = self.Feed("a1_forward", payload)
+        a1_feed.set_jobs()
+        a1 = self.collect("a1_forward", a1_feed)
+        source = price_feed()
+        report = monitor.evaluate({"a4_forward": source, "a1_forward": a1}, self.session, NOW, CONTRACT)
+        a4 = report["observations"]["forward_source_context"]["a4"]
+        self.assertEqual(a4["status"], "PRICE_CONSUMED")
+        self.assertEqual(a4["price"]["source_checkpoint_sha256"], "c" * 64)
+        self.assertEqual(a4["native_status"], "NATIVE_NOT_RUN")
+        self.assertEqual(a4["regime_status"], "REGIME_NOT_CONSUMED")
+        self.assertIsNone(a4["risk_score"])
+        self.assertFalse(report["current_portfolio_ready"])
+        ref = next(r for r in report["reassessment"]["source_refs"] if r["source"] == "a4_forward")
+        self.assertEqual(ref["classification"], "PRICE_OBSERVATION_ONLY_NOT_ECONOMIC_REGIME")
+        self.assertEqual(ref["price_evidence"], a4["price"])
+        for overrides, change, expected in (
+            (dict(source_checkpoint_sha256="e" * 64), None, "PRICE_A1_CHECKPOINT_UNVERIFIED"),
+            (dict(breadth_session="2026-09-03"), None, "PRICE_SESSION_MISMATCH"),
+            (dict(benchmark=[]), None, "PRICE_RECEIPT_UNVERIFIED"),
+            (dict(a5_approved=True), None, "PRICE_RECEIPT_UNVERIFIED"),
+            ({}, "digest", "PRICE_RECEIPT_UNVERIFIED"),
+        ):
+            with self.subTest(overrides=overrides, change=change):
+                refused = monitor.forward_a4_context(price_feed(overrides, change=change),
+                                                     self.session, NOW, a1=a1)
+                self.assertEqual(refused["price"]["status"], expected)
+                self.assertEqual(refused["regime_status"], "REGIME_NOT_CONSUMED")
+        failed = monitor.forward_a4_context(price_feed(native="failure"), self.session, NOW, a1=a1)
+        self.assertEqual(failed["price"]["status"], "PRICE_CONSUMED")
+        self.assertEqual(failed["native_status"], "NATIVE_BLOCKED")
+
     def test_a4_failure_needs_exact_artifact_identity_member_session_and_clock(self):
         for variation, expected in (
             ("digest", "BLOCKED_SOURCE"), ("head", "BLOCKED_SOURCE"), ("repository", "BLOCKED_SOURCE"),

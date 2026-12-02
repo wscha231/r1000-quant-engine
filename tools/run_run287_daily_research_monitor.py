@@ -218,6 +218,52 @@ def forward_a1_jobs(client: GitHub, run: dict, names: dict) -> dict:
     return result
 
 
+def verified_artifact(client, run, artifact, archive_limit, observed, forward, path):
+    """Check the same run, repository, clocks, and digest for an Actions archive."""
+    identity = artifact.get("workflow_run") or {}
+    if identity.get("id") != run["id"] or identity.get("head_sha") != run["head_sha"]:
+        raise ValueError("artifact_run_identity_mismatch")
+    if forward:
+        repo_id = (run.get("head_repository") or {}).get("id")
+        if (type(identity.get("id")) is not int or identity.get("head_branch") != "master"
+                or artifact.get("expired") is not False
+                or type(repo_id) is not int or repo_id <= 0
+                or identity.get("repository_id") != repo_id or identity.get("head_repository_id") != repo_id
+                or type(artifact.get("id")) is not int or artifact["id"] <= 0
+                or type(artifact.get("size_in_bytes")) is not int
+                or not 0 < artifact["size_in_bytes"] <= archive_limit):
+            raise ValueError("forward_artifact_identity_or_size_invalid")
+        if not (timestamp(run["created_at"]) <= timestamp(artifact["created_at"])
+                <= timestamp(run["updated_at"]) <= observed):
+            raise ValueError("forward_artifact_clock_invalid")
+    if artifact.get("expired") or artifact.get("size_in_bytes", 0) > archive_limit:
+        raise ValueError("artifact_expired_or_oversize")
+    if not re.fullmatch(r"sha256:[a-f0-9]{64}", artifact.get("digest") or ""):
+        raise ValueError("artifact_digest_missing")
+    if client.archive(artifact["id"], path, archive_limit) != artifact["digest"]:
+        raise ValueError("artifact_digest_mismatch")
+
+
+def collect_a4_price_receipt(client, run, artifacts, spec, observed):
+    """The producer owns private readback; the monitor consumes its public receipt."""
+    name = spec["artifact_name"].format(run_id=run["id"], run_attempt=run["run_attempt"])
+    matches = [artifact for artifact in artifacts if artifact.get("name") == name]
+    if not matches:
+        return {"status": "PRICE_RECEIPT_MISSING"}
+    try:
+        if len(matches) != 1:
+            raise ValueError("ambiguous_a4_price_artifact")
+        artifact = matches[0]
+        with tempfile.TemporaryDirectory(prefix="run287-a4-price-receipt-") as folder:
+            path = Path(folder) / "price.zip"
+            verified_artifact(client, run, artifact, spec["max_artifact_bytes"], observed, True, path)
+            data, files = read_members(path, {"price": spec["member"]}, spec["max_member_bytes"])
+        return {"status": "PRICE_RECEIPT_VERIFIED", "receipt": data["price"],
+                "artifact_sha256": artifact["digest"], "receipt_sha256": files["price"]["sha256"]}
+    except (KeyError, TypeError, ValueError, OSError, RuntimeError, zipfile.BadZipFile):
+        return {"status": "PRICE_RECEIPT_UNVERIFIED"}
+
+
 def collect_source(client: GitHub, key: str, spec: dict, contract: dict, *, now=None, session=None) -> dict:
     result: dict[str, Any] = {"source": key, "status": "MISSING_RUN", "data": {}}
     forward = key in contract.get("forward_context_sources", {})
@@ -265,44 +311,28 @@ def collect_source(client: GitHub, key: str, spec: dict, contract: dict, *, now=
             if (not isinstance(artifacts, list) or type(count) is not int
                     or count != len(artifacts) or count > 100):
                 raise ValueError("forward_artifact_list_incomplete")
+        if key == "a4_forward" and spec.get("price_receipt"):
+            result["data"]["price_receipt"] = collect_a4_price_receipt(
+                client, run, artifacts, spec["price_receipt"], observed)
         artifact_name = spec.get("artifact_name", spec["artifact_prefix"] + "{run_id}").format(
             run_id=run["id"], run_attempt=run.get("run_attempt", 1))
         matches = [a for a in artifacts if a.get("name") == artifact_name]
         if len(matches) != 1:
+            if (not matches and result["data"].get("price_receipt", {}).get("status") == "PRICE_RECEIPT_VERIFIED"
+                    and result.get("jobs", {}).get("native", {}).get("conclusion") == "skipped"):
+                result["status"] = "PRICE_RECEIPT_VERIFIED"
             return result
         artifact = matches[0]
         result["artifact"] = {k: artifact.get(k) for k in ("id", "name", "digest", "expired", "size_in_bytes", "created_at")}
-        identity = artifact.get("workflow_run") or {}
-        if identity.get("id") != run["id"] or identity.get("head_sha") != run["head_sha"]:
-            raise ValueError("artifact_run_identity_mismatch")
-        if forward:
-            repo_id = (run.get("head_repository") or {}).get("id")
-            if (type(identity.get("id")) is not int or identity.get("head_branch") != "master"
-                    or artifact.get("expired") is not False
-                    or type(repo_id) is not int or repo_id <= 0
-                    or identity.get("repository_id") != repo_id or identity.get("head_repository_id") != repo_id
-                    or type(artifact.get("id")) is not int or artifact["id"] <= 0
-                    or type(artifact.get("size_in_bytes")) is not int
-                    or not 0 < artifact["size_in_bytes"] <= archive_limit):
-                raise ValueError("forward_artifact_identity_or_size_invalid")
-            if not (timestamp(run["created_at"]) <= timestamp(artifact["created_at"])
-                    <= timestamp(run["updated_at"]) <= observed):
-                raise ValueError("forward_artifact_clock_invalid")
-            result["artifact"]["created_at"] = artifact["created_at"]
-        if artifact.get("expired") or artifact.get("size_in_bytes", 0) > archive_limit:
-            raise ValueError("artifact_expired_or_oversize")
-        if not re.fullmatch(r"sha256:[a-f0-9]{64}", artifact.get("digest") or ""):
-            raise ValueError("artifact_digest_missing")
         with tempfile.TemporaryDirectory(prefix="run287-monitor-") as folder:
             path = Path(folder) / "evidence.zip"
-            actual = client.archive(artifact["id"], path, archive_limit)
-            if actual != artifact["digest"]:
-                raise ValueError("artifact_digest_mismatch")
+            verified_artifact(client, run, artifact, archive_limit, observed if forward else None, forward, path)
             members = {k: v.format(run_id=run["id"], run_attempt=run.get("run_attempt", 1))
                        for k, v in spec["members"].items()}
             rotation_member = members.get("etf_rotation") if key == "tactical" else None
             ordinary_members = {k: v for k, v in members.items() if not rotation_member or k != "etf_rotation"}
-            result["data"], result["files"] = read_members(path, ordinary_members, member_limit)
+            data, result["files"] = read_members(path, ordinary_members, member_limit)
+            result["data"].update(data)
             if rotation_member:
                 # A bad optional receipt must not discard existing tactical diagnostics.
                 try:
@@ -369,6 +399,7 @@ def collect_source(client: GitHub, key: str, spec: dict, contract: dict, *, now=
         if run.get("conclusion") == "success":
             result["status"] = "MISSING_CONTRACT_MEMBERS" if result["missing_members"] else "VERIFIED_ARTIFACT"
     except Exception as exc:
+        price = result["data"].get("price_receipt")
         result["status"] = "BLOCKED_SOURCE"
         # Never echo exception text: urllib errors may contain signed URLs.
         result["error_type"] = type(exc).__name__
@@ -376,7 +407,7 @@ def collect_source(client: GitHub, key: str, spec: dict, contract: dict, *, now=
             result["reason"] = str(exc)
         if isinstance(exc, urllib.error.HTTPError):
             result["http_status"] = exc.code
-        result["data"] = {}
+        result["data"] = {"price_receipt": price} if price is not None else {}
     return result
 
 
@@ -432,11 +463,65 @@ def forward_a1_context(source: dict, session: str) -> dict:
     return {"proxy_validation": proxy_view, "managed_generation": managed}
 
 
-def forward_a4_context(source: dict, session: str, now: datetime) -> dict:
+def forward_a4_price_context(source, a1, session):
+    evidence = source.get("data", {}).get("price_receipt", {})
+    result = {"status": evidence.get("status", "PRICE_RECEIPT_MISSING")}
+    if result["status"] != "PRICE_RECEIPT_VERIFIED":
+        return result
+    result["status"] = "PRICE_RECEIPT_UNVERIFIED"
+    run = source.get("run", {})
+    job = source.get("jobs", {}).get("price") or {}
+    receipt = evidence["receipt"]
+    pair = receipt.get("benchmark")
+    if (job.get("conclusion") != "success" or receipt.get("status") != "PRIVATE_REPORT_READBACK_VERIFIED"
+            or receipt.get("run_id") != str(run.get("id"))
+            or receipt.get("attempt") != str(run.get("run_attempt"))
+            or receipt.get("code_sha") != run.get("head_sha")
+            or receipt.get("current_price_consumer_ack") is not True
+            or receipt.get("breadth_status") != "CURRENT"
+            or receipt.get("relative_strength_horizons") != [1, 5, 20]
+            or not isinstance(pair, dict) or pair.get("status") != "CURRENT_COMMON_SESSION"
+            or pair.get("relative_strength_window_status") != "COMPLETE"
+            or pair.get("lagging_symbols") != []
+            or pair.get("lag_sessions") != {"SPY": 0, "QQQ": 0}
+            or any(receipt.get(k) is not False for k in ("source_admission", "native_risk_admitted",
+                "historical_pit_certified", "formal_er_approved", "a5_approved"))):
+        return result
+    if (receipt.get("breadth_session") != session or pair.get("common_session") != session
+            or pair.get("expected_session") != session):
+        return {"status": "PRICE_SESSION_MISMATCH"}
+    hashes = ("source_checkpoint_sha256", "bundle_sha256", "report_sha256",
+              "source_control_sha256", "current_control_sha256")
+    if not all(isinstance(receipt.get(key), str) and re.fullmatch(r"[a-f0-9]{64}", receipt[key])
+               for key in hashes):
+        return result
+    source_run = a1.get("run", {})
+    managed = forward_a1_context(a1, session)["managed_generation"]
+    if (managed["status"] != "MANAGED_CHECKPOINT_REPORTED_FOR_SESSION"
+            or managed["checkpoint_sha256"] != receipt["source_checkpoint_sha256"]
+            or type(receipt.get("source_run_id")) is not int
+            or receipt["source_run_id"] != source_run.get("id")
+            or receipt.get("source_code_sha") != source_run.get("head_sha")
+            or receipt["source_control_sha256"] != a1.get("data", {}).get("meter", {}).get("managed_control_sha256")):
+        return {"status": "PRICE_A1_CHECKPOINT_UNVERIFIED"}
+    return {"status": "PRICE_CONSUMED", "session": session,
+            "source_run_id": receipt["source_run_id"], "receipt_sha256": evidence["receipt_sha256"],
+            "artifact_sha256": evidence["artifact_sha256"],
+            **{key: receipt[key] for key in ("source_checkpoint_sha256", "bundle_sha256", "report_sha256")}}
+
+
+def forward_a4_context(source: dict, session: str, now: datetime, *, a1: dict | None = None) -> dict:
+    price = forward_a4_price_context(source, a1 or {}, session)
+    native_job = source.get("jobs", {}).get("native") or {}
+    native_status = {"skipped": "NATIVE_NOT_RUN", "failure": "NATIVE_BLOCKED"}.get(
+        native_job.get("conclusion"), "NATIVE_UNVERIFIED")
     result = {"status": source.get("status", "MISSING_SOURCE"), "report_session": None,
               "source_session": None, "source_receipts": None, "risk_score": None,
-              "reason_codes": []}
+              "reason_codes": [], "price": price, "native_status": native_status,
+              "regime_status": "REGIME_NOT_CONSUMED"}
     if source.get("artifact_hash_verified") is not True:
+        if price["status"] == "PRICE_CONSUMED" and native_status == "NATIVE_NOT_RUN":
+            result["status"] = price["status"]
         return result
     result["status"] = "A4_REPORT_UNVERIFIED"
     run, artifact = source.get("run", {}), source.get("artifact", {})
@@ -464,20 +549,21 @@ def forward_a4_context(source: dict, session: str, now: datetime) -> dict:
         return result
     if market.get("status") == "DATA_BLOCKED":
         reasons = market.get("blockers", [])
-        result.update(status="DATA_BLOCKED", report_session=session,
+        result.update(status="DATA_BLOCKED", native_status="NATIVE_BLOCKED", report_session=session,
                       reason_codes=[r for r in reasons[:20] if isinstance(r, str)
                                     and re.fullmatch(r"[A-Z0-9_]{1,100}", r)]
                       if isinstance(reasons, list) else [])
     elif (run.get("conclusion") == "success" and market.get("status") == "READY_RESEARCH_ONLY"
           and market.get("session") == session and market.get("cutoff") is not None):
-        result.update(status="RESEARCH_REPORT_AVAILABLE", report_session=session)
+        result.update(status="RESEARCH_REPORT_AVAILABLE", native_status="NATIVE_READY", report_session=session)
     return result
 
 
 def forward_source_context(sources: dict, session: str, now: datetime) -> dict:
     form4 = sources.get("sec_form4", {})
     return {"a1": forward_a1_context(sources.get("a1_forward", {}), session),
-            "a4": forward_a4_context(sources.get("a4_forward", {}), session, now),
+            "a4": forward_a4_context(sources.get("a4_forward", {}), session, now,
+                                     a1=sources.get("a1_forward", {})),
             "sec_form4": {"status": form4.get("status", "MISSING_SOURCE"),
                           "run_conclusion": form4.get("run", {}).get("conclusion")
                           if form4.get("status") == "RUN_METADATA_ONLY" else None,
@@ -554,7 +640,8 @@ def cadence_observation(source: dict, session: str) -> dict:
             "stale_role_counts": stale, "source_admission": False}
 
 
-def _review_source_row(key: str, source: dict, session: str, now: datetime) -> tuple[dict | None, dict]:
+def _review_source_row(key: str, source: dict, session: str, now: datetime, *,
+                       a1: dict | None = None) -> tuple[dict | None, dict]:
     run = source.get("run", {})
     if (type(run.get("id")) is not int or run["id"] <= 0
             or type(run.get("run_attempt")) is not int or run["run_attempt"] <= 0
@@ -588,7 +675,9 @@ def _review_source_row(key: str, source: dict, session: str, now: datetime) -> t
         elif managed["status"] in {"MANAGED_REFRESH_BLOCKED", "MANAGED_EVIDENCE_UNVERIFIED", "FUTURE"}:
             status = "FAILED"
     if key == "a4_forward":
-        view = forward_a4_context(source, session, now)
+        view = forward_a4_context(source, session, now, a1=a1)
+        if view["price"]["status"] == "PRICE_CONSUMED":
+            reference["price_evidence"] = view["price"]
         values = {"source_status": view["status"], "reason_codes": view["reason_codes"]}
         period = view["report_session"] or period
         model = source.get("data", {}).get("summary", {}).get("market_analysis", {}).get("market_assessment", {})
@@ -602,6 +691,10 @@ def _review_source_row(key: str, source: dict, session: str, now: datetime) -> t
                 ("state", "observed_state", "risk_score", "axes", "ready_axis_count", "required_axes_ready",
                  "fear_recovery_stage", "contract_sha256")}
             status = "OBSERVED"
+        elif view["status"] == "PRICE_CONSUMED":
+            reference.update(reason=view["native_status"],
+                             classification="PRICE_OBSERVATION_ONLY_NOT_ECONOMIC_REGIME")
+            return None, reference
         else:
             status = "FAILED"
     row = dict(family="REGIME", provider="GITHUB_ACTIONS_METADATA", entity_kind="MARKET",
@@ -677,7 +770,7 @@ def reassessment_handoff(sources: dict, session: str, now: datetime, contract: d
     blocked, rows, refs, original_expiries = [], [], [], []
     for key, source in sorted(sources.items()):
         try:
-            row, ref = _review_source_row(key, source, session, now)
+            row, ref = _review_source_row(key, source, session, now, a1=sources.get("a1_forward"))
             if row is None:
                 refs.append(ref)
                 continue
@@ -1102,6 +1195,9 @@ def evaluate(sources: dict, session: str, now: datetime, contract: dict, *, prev
     # This path is independent of legacy accepted-account/frontier health.
     report["reassessment"] = reassessment_handoff(sources, session, now, contract,
         previous=previous, private_etf_payload=private_etf_payload)
+    if "forward_source_context" in observations and any(row["entity_id"] == "monitor:a4_forward" and row["status"] == "OBSERVED"
+           for row in report["reassessment"].get("current_snapshot", {}).get("rows", [])):
+        report["observations"]["forward_source_context"]["a4"]["regime_status"] = "REGIME_CONSUMED"
     return report
 
 
@@ -1110,6 +1206,9 @@ def render(report: dict) -> str:
             f"Expected US close: {report['expected_us_session']} · {report['status']}", "",
             "Current investment ranking: **withheld**. This is source monitoring and research input, not an accepted portfolio publication.",
             "", "| Source | Collection | Run |", "|---|---|---|"]
+    a4 = report.get("observations", {}).get("forward_source_context", {}).get("a4", {})
+    if a4.get("price"):
+        rows[4:4] = [f"A4 price {a4['price']['status']} · {a4['native_status']} · {a4['regime_status']}", ""]
     paper = report.get("observations", {}).get("operating_paper_frontier", {})
     rows[6:6] = [
         f"Paper chronology: **{paper.get('status', 'UNKNOWN')}** · "

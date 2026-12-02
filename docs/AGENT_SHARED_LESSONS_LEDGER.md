@@ -12370,3 +12370,10 @@ The early-cycle gate gave identical positive credit to missing and observed-flat
   denominator growth rates, split-inconsistent EPS or historical decisions
   eligible for model learning. Verify the downstream financial parents and
   preserve their remaining blockers independently of the parser repair.
+
+### 2026-12-02 — Read the price ACK and Native risk report independently
+
+- Current A4 price-only run 46786936596 has an authenticated price artifact and
+  a skipped Native job. Keep the exact A1 checkpoint, session and private-readback
+  hashes with the CIO receipt. Do not treat price consumption as a regime
+  observation, Source admission, or authority to schedule an economic action.
