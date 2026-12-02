@@ -695,6 +695,13 @@ def target_period_ends(
     return out
 
 
+def cash_valuation_dates(start_dt: pd.Timestamp, end_dt: pd.Timestamp) -> list[pd.Timestamp]:
+    if start_dt > end_dt:
+        return []
+    schedule = NYSE_CALENDAR.schedule(start_date=start_dt.date(), end_date=end_dt.date())
+    return list(pd.DatetimeIndex(schedule.index).tz_localize(None).normalize())
+
+
 def mark_dates_for_period(
     tickers: set[str],
     prices: dict[str, pd.DataFrame],
@@ -707,10 +714,7 @@ def mark_dates_for_period(
     if cash_only:
         # A cash balance is observable without a security close. Do not use
         # this calendar to fill a missing held-security price or earn interest.
-        if start_dt > end_dt:
-            return []
-        schedule = NYSE_CALENDAR.schedule(start_date=start_dt.date(), end_date=end_dt.date())
-        return list(pd.DatetimeIndex(schedule.index).tz_localize(None).normalize())
+        return cash_valuation_dates(start_dt, end_dt)
     dates: set[pd.Timestamp] = set()
     for ticker in tickers:
         if ticker in CASH_TICKERS:
@@ -2873,6 +2877,13 @@ def replay(
                 continue
         else:
             fill_dt = min(fill_dt_by_ticker.values())
+        # A legacy fill may lag the signal. The preceding no-carry cash balance
+        # is still observable until that fill; the fill date gets its own NAV.
+        if not carry_enabled and equity_rows and equity_rows[-1]["position_count_total"] == 0:
+            prior_cash_mark = equity_rows[-1]
+            first_unmarked = pd.Timestamp(prior_cash_mark["date"]) + pd.Timedelta(days=1)
+            for day in cash_valuation_dates(first_unmarked, fill_dt - pd.Timedelta(days=1)):
+                equity_rows.append({**prior_cash_mark, "date": day.date().isoformat()})
         if carry_enabled:
             accrue_cash_interest(
                 state=state,

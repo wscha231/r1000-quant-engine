@@ -12389,3 +12389,6 @@ The early-cycle gate gave identical positive credit to missing and observed-flat
   window. Leave held-security marks and cash carry under their own price and
   accrual contracts. Preserve actual fill/fee/cash journals, including the first
   fill fee. The pinned #214 cash interval had 20 sessions and 19 omitted NAV rows.
+- A later signal can still leave the book entirely in cash until its actual
+  legacy fill. Preserve the intervening NYSE marks without adding cash journal
+  entries or allowing a delayed price through exact-next-close validation.

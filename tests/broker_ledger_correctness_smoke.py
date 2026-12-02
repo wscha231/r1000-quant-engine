@@ -736,6 +736,37 @@ class OpeningClockAdmissionTests(unittest.TestCase):
 
 
 class CashOnlyValuationTests(unittest.TestCase):
+    def test_cash_marks_continue_until_a_delayed_legacy_fill(self):
+        with tempfile.TemporaryDirectory() as path:
+            root = Path(path)
+            cache = root / "prices"
+            cache.mkdir()
+            frame = pd.DataFrame({"Close": [100., 101.], "Adj Close": [100., 101.]},
+                                 index=pd.to_datetime(["2022-04-21", "2022-04-22"]))
+            frame.to_parquet(cache / px_cache_name("AAA"))
+            target = root / "targets.csv"
+            target.write_text("rebalance_date,ticker,weight\n2022-04-11,CASH,1\n2022-04-14,AAA,0.95\n",
+                              encoding="utf-8")
+            out = root / "result"
+            args = dict(target_book=target, price_cache=cache, output_dir=out, portfolio_kind="main",
+                        starting_capital=10000., fill_mode="next_close", cost_bps=25., integer_shares=True,
+                        cash_carry_config=CashCarryConfig(mode="none"))
+            self.assertEqual(replay(**args)["status"], "completed")
+            curve = pd.read_csv(out / "equity_curve.csv")
+            expected_cash_days = ["2022-04-12", "2022-04-13", "2022-04-14",
+                                  "2022-04-18", "2022-04-19", "2022-04-20"]
+            self.assertEqual(curve["date"].tolist(), expected_cash_days + ["2022-04-21", "2022-04-22"])
+            self.assertEqual(curve.iloc[:6]["equity_usd"].tolist(), [10000.] * 6)
+            self.assertEqual(curve.iloc[:6]["position_count_total"].tolist(), [0] * 6)
+            trades = pd.read_csv(out / "trades.csv")
+            self.assertEqual(trades["date"].tolist(), ["2022-04-21"])
+            self.assertEqual(trades["quantity"].tolist(), [95])
+            self.assertAlmostEqual(trades.iloc[0]["fee_usd"], 23.75)
+            self.assertEqual(pd.read_csv(out / "cash_ledger.csv")["date"].tolist(), ["2022-04-21"])
+            self.assertAlmostEqual(curve.iloc[6]["equity_usd"], 9976.25)
+            strict = replay(**args, evidence_end_date="2022-04-22")
+            self.assertEqual(strict["reason"], "target_fill_coverage_incomplete")
+
     def test_no_carry_liquidation_keeps_every_april_exchange_session(self):
         with tempfile.TemporaryDirectory() as path:
             root = Path(path)
