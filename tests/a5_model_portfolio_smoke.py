@@ -443,6 +443,26 @@ class ModelTests(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, "stock_comparison_end"):
                     runtime.stock_comparison_plan(policy, latest_completed_session="2026-11-18")
 
+    def test_extended_comparison_uses_registered_first_fill(self):
+        from research.multi_asset_v1.decisions import stock_decision_clock
+        _, _, policy, _ = self.stock63_inputs()
+        profile = policy["stock_cash_research"]
+        original = runtime.stock_comparison_plan(policy)
+        profile.update(comparison_start_session="2016-11-08", schedule_basis="NYSE_PERIOD_END", cadence="MONTHLY")
+        plan = runtime.stock_comparison_plan(policy)
+        self.assertEqual(plan["shared"]["start"], "2016-11-08")
+        self.assertEqual(plan["arms"], original["arms"])
+        self.assertFalse(plan["shared"]["fullrun_authorized"])
+        before = "2016-11-07T21:01:00Z"
+        decision = stock_decision_clock(before, profile, {}, [])
+        self.assertTrue(decision["scheduled_due"])
+        self.assertEqual(stamp(decision["earliest_fill_at"]).date().isoformat(), plan["shared"]["start"])
+        self.assertFalse(stock_decision_clock(before, profile, {"previous_decision_at": before}, [])["scheduled_due"])
+        for invalid in ("2018-04-29", "2021-10-04", None):
+            with self.subTest(invalid=invalid), self.assertRaises(ValueError):
+                profile["comparison_start_session"] = invalid
+                runtime.stock_comparison_plan(policy)
+
     def test_stock63_actual_runtime_allocates_without_month_alias_and_cost_twice(self):
         from research.multi_asset_v1.decisions import _stock_cost
         p,r,policy,memory=self.stock63_inputs()

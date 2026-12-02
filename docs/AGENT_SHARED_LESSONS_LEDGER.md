@@ -1,5 +1,12 @@
 # Agent Shared Lessons Ledger
 
+### 2026-12-02 — Preserve the registered start across A5 research consumers
+
+- Replaying the retained 53,061-row research projection exposed 42 decision
+  dates before the legacy comparison start. Bind the reviewed start to the
+  plan, first eligible next-close fill and matched SPY assessment. Count input
+  coverage separately from point-in-time admission and realized performance.
+
 ### 2026-12-01 — Admit retained prices only for their reviewed research purpose
 
 - Current SEC and provider security references can resolve a research Registry

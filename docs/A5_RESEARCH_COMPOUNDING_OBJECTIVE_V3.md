@@ -72,6 +72,14 @@ summary fields alone. Keep that weaker evidence basis explicit.
 
 ## Integrity and validation
 
+The reviewed stock research policy may extend the evaluation window with
+`comparison_start_session`. Supply that same pre-registered NYSE session to
+the evaluator with `--start-session`; the default remains 2021-10-01. The
+first scheduled opening fill, original manifest, portfolio NAV and reinvested
+SPY series must refer to the same window. Earlier training and indicator
+warmup observations stay outside the evaluation NAV. A retained feature date
+alone does not qualify a trading session or certify historical returns.
+
 The external manifest pin, source/PIT/corporate-action originals, next-close
 execution, whole-share policy, cash carry, SPY total return, common grid, and
 no-second-fee checks are unchanged. Blocked inputs expose no research objective.

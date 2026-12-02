@@ -609,13 +609,14 @@ def stock_comparison_plan(policy, *, latest_completed_session=None):
     certify a current 12-calendar-month ER from that runner's 63-session label.
     """
     p=stock_research_profile(policy)
+    start = p.get("comparison_start_session", STOCK_COMPARISON_START)
     end = p.get("comparison_end_session", "2026-11-06")
     if "comparison_end_session" in p:
         require(latest_completed_session is not None and
-                day("2021-10-01") <= day(end) <= day(latest_completed_session),
+                day(STOCK_COMPARISON_START) <= day(end) <= day(latest_completed_session),
                 "stock_comparison_end_outside_completed_window")
         require(end in grid(end + "T23:59:59Z", count=1), "stock_comparison_end_not_session")
-    shared=dict(start=STOCK_COMPARISON_START,end=end,starting_capital_usd=100000,
+    shared=dict(start=start,end=end,starting_capital_usd=100000,
         integer_shares=True,fill="NEXT_NYSE_CLOSE",cash="DGS3MO_CARRY",horizon=p["horizon"],
         policy_sha256=digest(policy),fullrun_authorized=False)
     if "schedule_basis" in p:

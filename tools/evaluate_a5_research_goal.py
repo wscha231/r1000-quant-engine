@@ -13,6 +13,7 @@ ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 from mission_contract import mission_identity
+from research.multi_asset_v1.decisions import STOCK_COMPARISON_START
 from r1000_config import PORTFOLIO_MISSION_TARGETS
 from tools import nav_metrics_v2 as nav
 from tools.execution_cost_model import EXECUTION_COST_MODE_FIXED
@@ -270,7 +271,8 @@ def _qqq_comparison(packet, book):
         return dict(status="DATA_BLOCKED", reason=str(error))
 
 
-def assess(packet, *, portfolio_kind, expected_manifest_sha256, end_session):
+def assess(packet, *, portfolio_kind, expected_manifest_sha256, end_session,
+           start_session=STOCK_COMPARISON_START):
     """The external pin must come from the review of the named historical inputs."""
     base = dict(portfolio_kind=portfolio_kind, goal_policy=GOAL_POLICY,
                 status_basis="MATCHED_SPY_COMPARISON_ONLY_NOT_ADMISSION",
@@ -284,7 +286,9 @@ def assess(packet, *, portfolio_kind, expected_manifest_sha256, end_session):
                     manifest["schema"] == "a5-matched-spy-goal-v1", "GOAL_PORTFOLIO")
         nav.require(manifest["benchmark"] == "SPY" and manifest["benchmark_policy"] ==
                     "BUY_AND_HOLD_DIVIDENDS_REINVESTED", "GOAL_SPY_TOTAL_RETURN")
-        nav.require(manifest["start_session"] == "2021-10-01", "GOAL_REGISTERED_START")
+        nav.require(manifest["start_session"] == start_session and
+                    date.fromisoformat(start_session) <= date.fromisoformat(STOCK_COMPARISON_START),
+                    "GOAL_REGISTERED_START")
         nav.require(manifest["end_session"] == end_session and
                     date.fromisoformat(end_session) >= date(2026, 11, 6), "GOAL_REGISTERED_END")
         portfolio_context = manifest["portfolio_context_sha256"]
@@ -394,12 +398,14 @@ def main():
     parser.add_argument("packet", type=Path)
     parser.add_argument("--portfolio-kind", choices=("main", "concentrated"), required=True)
     parser.add_argument("--reviewed-manifest-sha256", required=True)
+    parser.add_argument("--start-session", default=STOCK_COMPARISON_START,
+                        help="NYSE start session fixed at preflight for an extended window")
     parser.add_argument("--end-session", required=True, help="NYSE end session fixed at preflight")
     args = parser.parse_args()
     try:
         packet = nav.load_context(args.packet)
         result = assess(packet, portfolio_kind=args.portfolio_kind, end_session=args.end_session,
-                        expected_manifest_sha256=args.reviewed_manifest_sha256)
+                        start_session=args.start_session, expected_manifest_sha256=args.reviewed_manifest_sha256)
     except (ValueError, OSError) as error:
         result = dict(portfolio_kind=args.portfolio_kind, status="DATA_BLOCKED", reason=str(error),
                       project_mission=None)
