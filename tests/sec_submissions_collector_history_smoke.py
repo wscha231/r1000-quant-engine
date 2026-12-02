@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import sys
+import json
 import tempfile
 from pathlib import Path
 
@@ -30,17 +31,14 @@ def test_sec_submissions_collector_includes_older_archive_files() -> None:
             ],
         }
     }
+    # Official historical archive responses have top-level column arrays.
     archive_payload = {
-        "filings": {
-            "recent": {
-                "form": ["13F-HR", "4"],
-                "accessionNumber": ["0001777813-19-000001", "0001777813-17-000001"],
-                "primaryDocument": ["primary_doc.xml", "xslForm4.xml"],
-                "acceptanceDateTime": ["2019-02-14T20:00:00.000Z", "2017-02-14T20:00:00.000Z"],
-                "filingDate": ["2019-02-14", "2017-02-14"],
-                "reportDate": ["2018-12-31", "2017-02-13"],
-            }
-        }
+        "form": ["13F-HR", "4"],
+        "accessionNumber": ["0001777813-19-000001", "0001777813-17-000001"],
+        "primaryDocument": ["primary_doc.xml", "xslForm4.xml"],
+        "acceptanceDateTime": ["2019-02-14T20:00:00.000Z", "2017-02-14T20:00:00.000Z"],
+        "filingDate": ["2019-02-14", "2017-02-14"],
+        "reportDate": ["2018-12-31", "2017-02-13"],
     }
 
     def fake_load_company_tickers(raw_dir: Path, **_: object) -> pd.DataFrame:
@@ -167,8 +165,67 @@ def test_recent_refresh_failure_does_not_emit_error_only_manager_history() -> No
         collector.fetch_submissions = original_fetch  # type: ignore[assignment]
 
 
+def test_cached_flat_archive_reused_without_provider_calls() -> None:
+    archive_name = "CIK0001777813-submissions-001.json"
+    archive = {
+        "form": ["10-K"],
+        "accessionNumber": ["0001777813-16-000001"],
+        "primaryDocument": ["annual.htm"],
+        "acceptanceDateTime": ["2016-05-05T21:35:00.000Z"],
+        "filingDate": ["2016-05-06"],
+        "reportDate": ["2016-03-31"],
+    }
+    original_get = collector.sec_get_json
+
+    def forbidden_network(*args: object, **kwargs: object) -> dict:
+        raise AssertionError("existing archive must be reused without a provider call")
+
+    collector.sec_get_json = forbidden_network  # type: ignore[assignment]
+    try:
+        with tempfile.TemporaryDirectory() as tmp:
+            raw_dir = Path(tmp)
+            stored = raw_dir / "submissions"
+            stored.mkdir()
+            (stored / "CIK0001777813.json").write_text(json.dumps({"filings": {
+                "recent": {}, "files": [{"name": archive_name, "filingCount": 1}]
+            }}), encoding="utf-8")
+            original = json.dumps(archive, indent=2).encode()
+            (stored / archive_name).write_bytes(original)
+            rows = collector.collect_filings_index(
+                tickers=[], cik_rows=collector.cik_rows_from_inputs("FIXTURE:0001777813"),
+                raw_dir=raw_dir, forms=["10-K"], include_older_submissions=True,
+                history_start="2010-01-01", history_end="2017-01-01",
+            )
+            if len(rows) != 1 or (stored / archive_name).read_bytes() != original:
+                raise AssertionError("cached archive was lost or changed")
+            row = rows.iloc[0]
+            if row["accepted_at"] != "2016-05-05T21:35:00+00:00" or row["available_from"] != row["accepted_at"]:
+                raise AssertionError("exact acceptance was replaced by a filing or report date")
+            if row["source"] != "sec_submissions_archive:" + archive_name:
+                raise AssertionError("archive source identity was lost")
+    finally:
+        collector.sec_get_json = original_get  # type: ignore[assignment]
+
+
+def test_flat_archive_rejects_misaligned_identity_clock_columns() -> None:
+    archive = {
+        "form": ["10-K"], "accessionNumber": ["0001777813-16-000001"],
+        "primaryDocument": ["annual.htm"], "acceptanceDateTime": [],
+        "filingDate": ["2016-05-06"], "reportDate": ["2016-03-31"],
+    }
+    try:
+        collector.filings_from_submissions("FIXTURE", "0001777813", archive)
+    except ValueError as exc:
+        if "misaligned" not in str(exc):
+            raise
+    else:
+        raise AssertionError("missing acceptance column must not silently pad filing rows")
+
+
 if __name__ == "__main__":
     test_sec_submissions_collector_includes_older_archive_files()
     test_recent_refresh_does_not_redownload_historical_archives()
     test_recent_refresh_failure_does_not_emit_error_only_manager_history()
+    test_cached_flat_archive_reused_without_provider_calls()
+    test_flat_archive_rejects_misaligned_identity_clock_columns()
     print("sec_submissions_collector_history_smoke: PASS")
