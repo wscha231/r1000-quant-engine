@@ -687,6 +687,71 @@ class ForwardContextTests(unittest.TestCase):
                 view = monitor.forward_a1_context(self.collect("a1_forward", feed), self.session)
                 self.assertEqual(view["managed_generation"]["status"], "MANAGED_EVIDENCE_UNVERIFIED")
 
+    def test_price_only_a4_handoff_is_independent_of_native_and_execution(self):
+        def price_feed(overrides=None, *, native="skipped", change=None):
+            feed = self.Feed("a4_forward", self.crisis_payload())
+            check = "c" * 64
+            price = dict(status="PRIVATE_REPORT_READBACK_VERIFIED", run_id="2", attempt="1",
+                code_sha="a" * 40, source_run_id=2, source_code_sha="a" * 40,
+                source_checkpoint_sha256=check, source_control_sha256=check,
+                current_control_sha256=check, report_sha256=check, bundle_sha256=check,
+                current_price_consumer_ack=True, source_admission=False, native_risk_admitted=False,
+                historical_pit_certified=False, formal_er_approved=False, a5_approved=False,
+                breadth_session=self.session, breadth_status="CURRENT",
+                relative_strength_horizons=[1, 5, 20],
+                benchmark=dict(expected_session=self.session, common_session=self.session,
+                    status="CURRENT_COMMON_SESSION", relative_strength_window_status="COMPLETE",
+                    lagging_symbols=[], lag_sessions={"SPY": 0, "QQQ": 0}))
+            price.update(overrides or {})
+            spec = feed.spec["price_receipt"]
+            data = io.BytesIO()
+            with zipfile.ZipFile(data, "w", compression=zipfile.ZIP_DEFLATED) as archive:
+                archive.writestr(spec["member"], json.dumps(price))
+            feed.raw = data.getvalue()
+            feed.actual_digest = "sha256:" + hashlib.sha256(feed.raw).hexdigest()
+            feed.artifact.update(name=spec["artifact_name"].format(run_id=2, run_attempt=1),
+                                 size_in_bytes=len(feed.raw), digest=feed.actual_digest)
+            if change == "digest":
+                feed.artifact["digest"] = "sha256:" + "b" * 64
+            feed.jobs = [dict(id=index, name=feed.spec["job_names"][label], run_id=2, run_attempt=1,
+                              head_sha="a" * 40, status="completed", conclusion=conclusion)
+                         for index, (label, conclusion) in enumerate(
+                             (("price", "success"), ("native", native)), start=10)]
+            return self.collect("a4_forward", feed)
+
+        payload = self.managed_payload()
+        payload["meter"]["managed_control_sha256"] = "c" * 64
+        a1_feed = self.Feed("a1_forward", payload)
+        a1_feed.set_jobs()
+        a1 = self.collect("a1_forward", a1_feed)
+        source = price_feed()
+        report = monitor.evaluate({"a4_forward": source, "a1_forward": a1}, self.session, NOW, CONTRACT)
+        a4 = report["observations"]["forward_source_context"]["a4"]
+        self.assertEqual(a4["status"], "PRICE_CONSUMED")
+        self.assertEqual(a4["price"]["source_checkpoint_sha256"], "c" * 64)
+        self.assertEqual(a4["native_status"], "NATIVE_NOT_RUN")
+        self.assertEqual(a4["regime_status"], "REGIME_NOT_CONSUMED")
+        self.assertIsNone(a4["risk_score"])
+        self.assertFalse(report["current_portfolio_ready"])
+        ref = next(r for r in report["reassessment"]["source_refs"] if r["source"] == "a4_forward")
+        self.assertEqual(ref["classification"], "PRICE_OBSERVATION_ONLY_NOT_ECONOMIC_REGIME")
+        self.assertEqual(ref["price_evidence"], a4["price"])
+        for overrides, change, expected in (
+            (dict(source_checkpoint_sha256="e" * 64), None, "PRICE_A1_CHECKPOINT_UNVERIFIED"),
+            (dict(breadth_session="2026-09-03"), None, "PRICE_SESSION_MISMATCH"),
+            (dict(benchmark=[]), None, "PRICE_RECEIPT_UNVERIFIED"),
+            (dict(a5_approved=True), None, "PRICE_RECEIPT_UNVERIFIED"),
+            ({}, "digest", "PRICE_RECEIPT_UNVERIFIED"),
+        ):
+            with self.subTest(overrides=overrides, change=change):
+                refused = monitor.forward_a4_context(price_feed(overrides, change=change),
+                                                     self.session, NOW, a1=a1)
+                self.assertEqual(refused["price"]["status"], expected)
+                self.assertEqual(refused["regime_status"], "REGIME_NOT_CONSUMED")
+        failed = monitor.forward_a4_context(price_feed(native="failure"), self.session, NOW, a1=a1)
+        self.assertEqual(failed["price"]["status"], "PRICE_CONSUMED")
+        self.assertEqual(failed["native_status"], "NATIVE_BLOCKED")
+
     def test_a4_failure_needs_exact_artifact_identity_member_session_and_clock(self):
         for variation, expected in (
             ("digest", "BLOCKED_SOURCE"), ("head", "BLOCKED_SOURCE"), ("repository", "BLOCKED_SOURCE"),
@@ -1009,6 +1074,7 @@ class ReviewHandoffTests(unittest.TestCase):
 
     def source(self, *, failed=False):
         return {"status": "UPSTREAM_FAILED" if failed else "VERIFIED_ARTIFACT",
+            "jobs": {"native": {"id": 123, "status": "completed", "conclusion": "failure" if failed else "success"}},
             "artifact_hash_verified": True, "metadata_collected_at": NOW.isoformat(),
             "run": dict(id=21, run_attempt=1, head_sha="a" * 40, status="completed",
                 conclusion="failure" if failed else "success", created_at="2026-09-05T06:00:00Z",
@@ -1022,8 +1088,11 @@ class ReviewHandoffTests(unittest.TestCase):
                     "session": self.session, "cutoff": "2026-09-05T06:20:00Z",
                     "status": "DATA_BLOCKED" if failed else "READY_RESEARCH_ONLY", "blockers": ["REAL_INPUT_WAIT"],
                     "market_assessment": {"status": "DATA_BLOCKED" if failed else "READY_RESEARCH_ONLY",
-                        "state": None if failed else "GREEN", "observed_state": None if failed else "GREEN",
-                        "risk_score": None if failed else .2, "axes": [{"axis": "CREDIT", "risk_percentile": .2}],
+                        "state": None if failed else "NORMAL", "observed_state": None if failed else "NORMAL",
+                        "risk_score": None if failed else .2, "axes": [
+                            {"axis": name, "axis_ready": True, "axis_score": .2} for name in
+                            ("market_breadth", "trend_drawdown", "volatility", "volatility_structure", "credit",
+                             "rates_liquidity", "options_sentiment", "cross_asset", "correlation_dispersion", "economic_stress")],
                         "ready_axis_count": 10, "required_axes_ready": True}}}}}
 
     def handoff(self, sources=None, **kwargs):
@@ -1062,7 +1131,9 @@ class ReviewHandoffTests(unittest.TestCase):
 
     def test_same_ready_status_changed_actual_regime_or_axis_requests_new_review(self):
         first = self.handoff()
-        for change in ({"state": "RED"}, {"axes": [{"axis": "CREDIT", "risk_percentile": .9}]}):
+        axes = self.source()["data"]["summary"]["market_analysis"]["market_assessment"]["axes"]
+        axes[0]["axis_score"] = .9
+        for change in ({"state": "RISK_ALERT"}, {"axes": axes}):
             source = self.source()
             source["metadata_collected_at"] = (NOW + monitor.timedelta(minutes=5)).isoformat()
             source["run"]["updated_at"] = "2026-09-05T07:01:00Z"
@@ -1077,6 +1148,22 @@ class ReviewHandoffTests(unittest.TestCase):
         del source["data"]["summary"]["market_analysis"]["market_assessment"]
         result = self.handoff({"a4_forward": source})
         self.assertNotIn("A5", result["parameter_proposals"])
+
+    def test_report_availability_does_not_admit_missing_native_proof(self):
+        for job, change in (("skipped", {}), ("failure", {}), (None, {}),
+                            ("success", {"required_axes_ready": False}), ("success", {"axes": []}),
+                            ("success", {"ready_axis_count": 0}), ("success", {"risk_score": 999})):
+            with self.subTest(job=job, change=change):
+                source = self.source()
+                if job is None:
+                    source["jobs"].clear()
+                else:
+                    source["jobs"]["native"]["conclusion"] = job
+                source["data"]["summary"]["market_analysis"]["market_assessment"].update(change)
+                view = monitor.forward_a4_context(source, self.session, NOW)
+                self.assertEqual(view["status"], "RESEARCH_REPORT_AVAILABLE")
+                self.assertNotEqual(view["native_status"], "NATIVE_READY")
+                self.assertNotIn("A5", self.handoff({"a4_forward": source})["parameter_proposals"])
 
     def test_expired_a4_original_is_repair_not_renewed_observed_evidence(self):
         source = self.source()

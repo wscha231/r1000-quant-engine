@@ -220,6 +220,16 @@
         "workflow_dispatch"
       ],
       "artifact_prefix": "daily-crisis-monitor-",
+      "job_names": {
+        "price": "Verify A1 breadth and benchmark prices",
+        "native": "monitor"
+      },
+      "price_receipt": {
+        "artifact_name": "a4-a1-price-{run_id}-{run_attempt}",
+        "member": "a4-a1-price-receipt.json",
+        "max_artifact_bytes": 65536,
+        "max_member_bytes": 16384
+      },
       "max_artifact_bytes": 33554432,
       "max_member_bytes": 16777216,
       "members": {
