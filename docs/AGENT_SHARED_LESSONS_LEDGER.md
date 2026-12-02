@@ -12370,3 +12370,11 @@ The early-cycle gate gave identical positive credit to missing and observed-flat
   denominator growth rates, split-inconsistent EPS or historical decisions
   eligible for model learning. Verify the downstream financial parents and
   preserve their remaining blockers independently of the parser repair.
+
+### 2026-12-02 — No-carry cash needs official exchange valuation dates
+
+- A flat cash balance can be marked without market price data. After liquidation,
+  use the NYSE session grid for no-carry cash within the existing evidence
+  window. Leave held-security marks and cash carry under their own price and
+  accrual contracts. Preserve actual fill/fee/cash journals, including the first
+  fill fee. The pinned #214 cash interval had 20 sessions and 19 omitted NAV rows.

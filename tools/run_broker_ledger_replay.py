@@ -674,7 +674,8 @@ def target_period_ends(
             period_end = pd.Timestamp(dates[i + 1]).normalize()
             out[dt] = min(period_end, clamp) if clamp is not None else period_end
             continue
-        if exact_next_close and clamp is not None:
+        cash_target = targets.loc[targets["rebalance_date"].eq(dt), "ticker"].isin(CASH_TICKERS).all()
+        if clamp is not None and (exact_next_close or cash_target):
             out[dt] = clamp
             continue
         latest: list[pd.Timestamp] = []
@@ -700,7 +701,16 @@ def mark_dates_for_period(
     start_dt: pd.Timestamp,
     end_dt: pd.Timestamp,
     calendar_prices: dict[str, pd.DataFrame] | None = None,
+    *,
+    cash_only: bool = False,
 ) -> list[pd.Timestamp]:
+    if cash_only:
+        # A cash balance is observable without a security close. Do not use
+        # this calendar to fill a missing held-security price or earn interest.
+        if start_dt > end_dt:
+            return []
+        schedule = NYSE_CALENDAR.schedule(start_date=start_dt.date(), end_date=end_dt.date())
+        return list(pd.DatetimeIndex(schedule.index).tz_localize(None).normalize())
     dates: set[pd.Timestamp] = set()
     for ticker in tickers:
         if ticker in CASH_TICKERS:
@@ -2844,13 +2854,19 @@ def replay(
             ):
                 fill_dt_by_ticker[ticker] = normalized_fill
                 fill_px_by_ticker[ticker] = float(px)
+        period_end = periods.get(signal_dt, signal_dt)
         if not fill_dt_by_ticker:
-            if not carry_enabled:
+            if carry_enabled:
+                fill_dt = calendar_fill_date(
+                    calendar_prices, signal_dt, fill_mode, max_fill_lag_days,
+                    exact_next_close_end=exact_next_close_end,
+                )
+            elif not state.shares and not any(weight > 0 for weight in target_weights.values()):
+                fill_dt = earliest_nyse_fill_date(signal_dt.date().isoformat(), fill_mode)
+                if fill_dt > period_end:
+                    continue
+            else:
                 continue
-            fill_dt = calendar_fill_date(
-                calendar_prices, signal_dt, fill_mode, max_fill_lag_days,
-                exact_next_close_end=exact_next_close_end,
-            )
             if fill_dt is None or (
                 evidence_end is not None and pd.Timestamp(fill_dt).normalize() > evidence_end
             ):
@@ -2908,11 +2924,13 @@ def replay(
             )
         if carry_enabled:
             cash_row["cash_interest_accrued_to_date"] = float(state.cash_interest_accrued)
-        cash_rows.append(cash_row)
+        if fill_dt_by_ticker or carry_enabled:
+            cash_rows.append(cash_row)
 
-        period_end = periods.get(signal_dt, fill_dt)
         active_tickers = set(state.shares.keys()) | set(target_weights.keys())
-        period_marks = mark_dates_for_period(active_tickers, prices, fill_dt, period_end, calendar_prices if carry_enabled else None)
+        cash_only = not carry_enabled and not any(abs(qty) > 1e-12 for qty in state.shares.values())
+        period_marks = mark_dates_for_period(active_tickers, prices, fill_dt, period_end,
+                                            calendar_prices if carry_enabled else None, cash_only=cash_only)
         if not period_marks:
             period_marks = [fill_dt]
         for date in period_marks:
