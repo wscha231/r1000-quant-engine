@@ -443,6 +443,39 @@ class ModelTests(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, "stock_comparison_end"):
                     runtime.stock_comparison_plan(policy, latest_completed_session="2026-11-18")
 
+    def test_extended_comparison_uses_registered_first_fill(self):
+        from research.multi_asset_v1.decisions import stock_decision_clock
+        _, _, policy, _ = self.stock63_inputs()
+        profile = policy["stock_cash_research"]
+        original = runtime.stock_comparison_plan(policy)
+        profile.update(comparison_start_session="2016-11-08", schedule_basis="NYSE_PERIOD_END", cadence="MONTHLY")
+        plan = runtime.stock_comparison_plan(policy, latest_completed_session="2026-11-06")
+        self.assertEqual(plan["shared"]["start"], "2016-11-08")
+        self.assertEqual(plan["arms"], original["arms"])
+        self.assertFalse(plan["shared"]["fullrun_authorized"])
+        before = "2016-11-07T21:01:00Z"
+        warmup = "2016-10-31T20:01:00Z"
+        self.assertFalse(stock_decision_clock(warmup, profile, {}, [])["scheduled_due"])
+        decision = stock_decision_clock(before, profile, {"previous_decision_at": warmup}, [])
+        self.assertTrue(decision["scheduled_due"])
+        self.assertEqual(stamp(decision["earliest_fill_at"]).date().isoformat(), plan["shared"]["start"])
+        self.assertFalse(stock_decision_clock(before, profile, {"previous_decision_at": before}, [])["scheduled_due"])
+        for invalid in ("2018-04-29", "2021-10-04", None):
+            with self.subTest(invalid=invalid), self.assertRaises(ValueError):
+                profile["comparison_start_session"] = invalid
+                runtime.stock_comparison_plan(policy, latest_completed_session="2026-11-06")
+
+    def test_extended_window_only_defers_report_during_historical_decisions(self):
+        payload, registry, policy, memory = self.stock63_inputs()
+        profile = policy["stock_cash_research"]
+        profile.update(comparison_start_session="2016-11-08", comparison_end_session="2026-11-18")
+        result = runtime.run(payload, registry, policy, artifact_resolver=memory)
+        self.assertEqual(result["proposal"]["status"], "RESEARCH_PROPOSAL")
+        self.assertEqual(result["stock_research"]["comparison_plan"],
+                         dict(status="BLOCKED", reason="stock_comparison_end_not_yet_completed"))
+        with self.assertRaisesRegex(ValueError, "stock_comparison_end"):
+            runtime.stock_comparison_plan(policy, latest_completed_session="2026-11-17")
+
     def test_stock63_actual_runtime_allocates_without_month_alias_and_cost_twice(self):
         from research.multi_asset_v1.decisions import _stock_cost
         p,r,policy,memory=self.stock63_inputs()

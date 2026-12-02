@@ -585,7 +585,8 @@ def run(payload, registry, policy, *, artifact_resolver=None, review_root=None, 
             scoped_base_membership_verified=scoped_base_membership,
             full_roster_asset_ids=[r["asset_id"] for r in rows],
             unmapped_requested_ids=sorted(set(payload.get("requested_security_ids",[]))-set(assets)),
-            comparison_plan=stock_comparison_plan(policy, latest_completed_session=as_of) if "reason" not in stock_scope else
+            comparison_plan=stock_comparison_plan(policy, latest_completed_session=as_of,
+                defer_incomplete_window=True) if "reason" not in stock_scope else
                 dict(status="BLOCKED",reason=stock_scope["reason"]),
             exception_preparation=[dict(symbol=s,status="METADATA_ONLY_NOT_TRADE_ADMISSION"
                 if any(a["symbol"]==s for a in assets.values()) else "UNREGISTERED",
@@ -601,7 +602,7 @@ def run(payload, registry, policy, *, artifact_resolver=None, review_root=None, 
     return result
 
 
-def stock_comparison_plan(policy, *, latest_completed_session=None):
+def stock_comparison_plan(policy, *, latest_completed_session=None, defer_incomplete_window=False):
     """Prepare registered comparisons without invoking any fit/fullrunner.
 
     Actual retraining remains run_run287_expected_return_challenger.run behind
@@ -609,13 +610,19 @@ def stock_comparison_plan(policy, *, latest_completed_session=None):
     certify a current 12-calendar-month ER from that runner's 63-session label.
     """
     p=stock_research_profile(policy)
+    start = p.get("comparison_start_session", STOCK_COMPARISON_START)
     end = p.get("comparison_end_session", "2026-11-06")
-    if "comparison_end_session" in p:
-        require(latest_completed_session is not None and
-                day("2021-10-01") <= day(end) <= day(latest_completed_session),
+    if "comparison_end_session" in p or "comparison_start_session" in p:
+        require(latest_completed_session is not None and day(STOCK_COMPARISON_START) <= day(end),
                 "stock_comparison_end_outside_completed_window")
         require(end in grid(end + "T23:59:59Z", count=1), "stock_comparison_end_not_session")
-    shared=dict(start=STOCK_COMPARISON_START,end=end,starting_capital_usd=100000,
+        if day(end) > day(latest_completed_session):
+            # During an extended replay the decision precedes the final NAV.
+            # Defer only the report; never advance the decision's as-of clock.
+            require(defer_incomplete_window and "comparison_start_session" in p,
+                    "stock_comparison_end_outside_completed_window")
+            return dict(status="BLOCKED", reason="stock_comparison_end_not_yet_completed")
+    shared=dict(start=start,end=end,starting_capital_usd=100000,
         integer_shares=True,fill="NEXT_NYSE_CLOSE",cash="DGS3MO_CARRY",horizon=p["horizon"],
         policy_sha256=digest(policy),fullrun_authorized=False)
     if "schedule_basis" in p:

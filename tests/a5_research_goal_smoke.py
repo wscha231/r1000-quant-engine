@@ -12,9 +12,10 @@ from tools import nav_metrics_v2 as nav
 
 
 class GoalTests(unittest.TestCase):
-    def packet(self, values, spy_values, *, anchor_time="2021-09-30T20:00:00Z"):
+    def packet(self, values, spy_values, *, anchor_time="2021-09-30T20:00:00Z",
+               start_session="2021-10-01"):
         import pandas_market_calendars as mcal
-        schedule = mcal.get_calendar("NYSE").schedule(start_date="2021-10-01", end_date="2026-11-06")
+        schedule = mcal.get_calendar("NYSE").schedule(start_date=start_session, end_date="2026-11-06")
         dates = [value.date().isoformat() for value in schedule.index]
         packet = {"manifest": dict(schema="a5-matched-spy-goal-v1", portfolio_kind="main", benchmark="SPY",
                       benchmark_policy="BUY_AND_HOLD_DIVIDENDS_REINVESTED", start_session=dates[0],
@@ -72,6 +73,20 @@ class GoalTests(unittest.TestCase):
             self.assertEqual(result["status"], expected, result)
             self.assertAlmostEqual(result["total_return"], values[-1]/100000-1)
         self.assertEqual(self.assess(self.packet(spy, spy), "concentrated")["status"], "DATA_BLOCKED")
+
+    def test_ten_year_window_requires_matching_external_start_and_intact_daily_series(self):
+        start = "2016-11-04"
+        packet = self.packet([100000, 90000, 110000], [100000, 85000, 105000],
+                             anchor_time="2016-11-03T20:00:00Z", start_session=start)
+        args = dict(portfolio_kind="main", expected_manifest_sha256=nav.digest(packet["manifest"]),
+                    end_session="2026-11-06")
+        for wrong in ("2021-10-01", "2016-11-03"):
+            self.assertEqual(goal.assess(packet, start_session=wrong, **args)["reason"], "GOAL_REGISTERED_START")
+        result = goal.assess(packet, start_session=start, **args)
+        self.assertEqual((result["status"], result["start_session"]), ("PASS", start), result)
+        self.assertFalse(result["promotion_allowed"])
+        packet["spy"]["rows"].pop(100)
+        self.assertEqual(goal.assess(packet, start_session=start, **args)["status"], "DATA_BLOCKED")
 
     def test_relative_diagnostic_without_fixed_concentrated_cagr_target(self):
         spy = dict(cagr=.12, max_dd=-.20, ending_capital_usd=112000)
