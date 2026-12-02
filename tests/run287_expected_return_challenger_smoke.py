@@ -2805,7 +2805,7 @@ def test_pre_fit_eligibility_diagnostics_preserve_overlap_and_never_fit():
     feature_names = {name for names in contract["features"].values() for name in names}
     dates = ["2024-01-31", "2024-01-31", "2024-02-29"]
     frame = pd.DataFrame([dict.fromkeys(feature_names, 0.1) for _ in dates])
-    frame["feature_date"], frame["ticker"] = dates, ["AAA", "BBB", "AAA"]
+    frame["feature_date"], frame["ticker"] = dates, ["BRK.B", "BBB", "BRK.B"]
     frame.loc[1, "fcf_growth_yoy"] = None
     frame["r_3m"] = [.1, .2, None]
     frame["bench_r_3m"] = [.01, None, None]
@@ -2822,6 +2822,13 @@ def test_pre_fit_eligibility_diagnostics_preserve_overlap_and_never_fit():
     _pre_fit_check(h["rows_with_multiple_reasons"] == 3 and h["rows_with_all_evidence"] == 0
                    and sum(row["rows"] for row in h["reason_combinations"]) == 3,
                    "overlap incorrectly summed or denominator lost")
+    bound = dict(universe_completeness_certified=False,
+                 labels=[dict(feature_date=dates[0], ticker="BRK-B", horizon=63, training_eligible=True)])
+    bound_h = MOD.pre_fit_eligibility_diagnostics(frame, contract, decision=decision, binding=bound,
+                                                  reader_replay=True)["by_horizon"]["63"]
+    _pre_fit_check(bound_h["pre_fit_metadata_maturity"]["rows"] == 1
+                   and bound_h["rows_by_reason"]["security_identity_unverified"] == 2,
+                   "dotted share-class key lost its existing binding")
     with tempfile.TemporaryDirectory() as temp:
         store = Path(temp) / "features.parquet"
         frame.to_parquet(store, index=False)

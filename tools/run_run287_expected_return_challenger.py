@@ -3231,7 +3231,7 @@ def pre_fit_eligibility_diagnostics(frame, contract, *, decision, binding=None, 
     index = pd.RangeIndex(len(frame))
     frame = frame.reset_index(drop=True)
     dates = pd.to_datetime(frame["feature_date"], errors="coerce").dt.normalize()
-    tickers = frame["ticker"].astype("string").str.strip().str.upper()
+    tickers = frame["ticker"].astype("string").str.strip().str.upper().str.replace(".", "-", regex=False)
     has_key = (tickers.notna() & tickers.ne("") & dates.notna()).fillna(False)
     as_of = _v2_h1_last_completed_nyse_session(decision)
     within_cutoff = dates.le(as_of)
