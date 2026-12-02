@@ -510,6 +510,38 @@ def forward_a4_price_context(source, a1, session):
             **{key: receipt[key] for key in ("source_checkpoint_sha256", "bundle_sha256", "report_sha256")}}
 
 
+def native_assessment_ready(model):
+    """Verify the producer's reported ten-axis coverage before relaying its regime."""
+    if not isinstance(model, dict) or model.get("status") != "READY_RESEARCH_ONLY":
+        return False
+    names = {"market_breadth", "trend_drawdown", "volatility", "volatility_structure",
+             "credit", "rates_liquidity", "options_sentiment", "cross_asset",
+             "correlation_dispersion", "economic_stress"}
+    states = ("NORMAL", "RISK_ALERT", "RISK_DEFENSE", "EXTREME_FEAR")
+    axes = model.get("axes")
+    if not isinstance(axes, list) or len(axes) != len(names):
+        return False
+    ready = set()
+    seen = set()
+    for axis in axes:
+        if not isinstance(axis, dict):
+            return False
+        name = axis.get("axis")
+        if not isinstance(name, str) or name not in names or name in seen or type(axis.get("axis_ready")) is not bool:
+            return False
+        seen.add(name)
+        if axis["axis_ready"]:
+            score = axis.get("axis_score")
+            if type(score) not in (int, float) or not 0 <= score <= 100:
+                return False
+            ready.add(name)
+    score = model.get("risk_score")
+    return (model.get("required_axes_ready") is True and {"market_breadth", "volatility", "credit"} <= ready
+            and type(model.get("ready_axis_count")) is int and model["ready_axis_count"] == len(ready) >= 8
+            and model.get("state") in states and model.get("observed_state") in states
+            and type(score) in (int, float) and 0 <= score <= 100)
+
+
 def forward_a4_context(source: dict, session: str, now: datetime, *, a1: dict | None = None) -> dict:
     price = forward_a4_price_context(source, a1 or {}, session)
     native_job = source.get("jobs", {}).get("native") or {}
@@ -555,7 +587,10 @@ def forward_a4_context(source: dict, session: str, now: datetime, *, a1: dict | 
                       if isinstance(reasons, list) else [])
     elif (run.get("conclusion") == "success" and market.get("status") == "READY_RESEARCH_ONLY"
           and market.get("session") == session and market.get("cutoff") is not None):
-        result.update(status="RESEARCH_REPORT_AVAILABLE", native_status="NATIVE_READY", report_session=session)
+        result.update(status="RESEARCH_REPORT_AVAILABLE", report_session=session)
+        if (native_job.get("status") == "completed" and native_job.get("conclusion") == "success"
+                and native_assessment_ready(market.get("market_assessment"))):
+            result["native_status"] = "NATIVE_READY"
     return result
 
 
@@ -681,10 +716,7 @@ def _review_source_row(key: str, source: dict, session: str, now: datetime, *,
         values = {"source_status": view["status"], "reason_codes": view["reason_codes"]}
         period = view["report_session"] or period
         model = source.get("data", {}).get("summary", {}).get("market_analysis", {}).get("market_assessment", {})
-        if (view["status"] == "RESEARCH_REPORT_AVAILABLE" and isinstance(model, dict)
-                and model.get("status") == "READY_RESEARCH_ONLY"
-                and isinstance(model.get("state"), str) and model["state"]
-                and number(model.get("risk_score")) is not None and isinstance(model.get("axes"), list)):
+        if view["native_status"] == "NATIVE_READY":
             # Digest actual incumbent state/risk/axes, not a READY label. Never
             # publish price-derived numbers from those private originals.
             values["market_assessment"] = {k: model.get(k) for k in

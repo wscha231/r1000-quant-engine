@@ -1074,6 +1074,7 @@ class ReviewHandoffTests(unittest.TestCase):
 
     def source(self, *, failed=False):
         return {"status": "UPSTREAM_FAILED" if failed else "VERIFIED_ARTIFACT",
+            "jobs": {"native": {"id": 123, "status": "completed", "conclusion": "failure" if failed else "success"}},
             "artifact_hash_verified": True, "metadata_collected_at": NOW.isoformat(),
             "run": dict(id=21, run_attempt=1, head_sha="a" * 40, status="completed",
                 conclusion="failure" if failed else "success", created_at="2026-09-05T06:00:00Z",
@@ -1087,8 +1088,11 @@ class ReviewHandoffTests(unittest.TestCase):
                     "session": self.session, "cutoff": "2026-09-05T06:20:00Z",
                     "status": "DATA_BLOCKED" if failed else "READY_RESEARCH_ONLY", "blockers": ["REAL_INPUT_WAIT"],
                     "market_assessment": {"status": "DATA_BLOCKED" if failed else "READY_RESEARCH_ONLY",
-                        "state": None if failed else "GREEN", "observed_state": None if failed else "GREEN",
-                        "risk_score": None if failed else .2, "axes": [{"axis": "CREDIT", "risk_percentile": .2}],
+                        "state": None if failed else "NORMAL", "observed_state": None if failed else "NORMAL",
+                        "risk_score": None if failed else .2, "axes": [
+                            {"axis": name, "axis_ready": True, "axis_score": .2} for name in
+                            ("market_breadth", "trend_drawdown", "volatility", "volatility_structure", "credit",
+                             "rates_liquidity", "options_sentiment", "cross_asset", "correlation_dispersion", "economic_stress")],
                         "ready_axis_count": 10, "required_axes_ready": True}}}}}
 
     def handoff(self, sources=None, **kwargs):
@@ -1127,7 +1131,9 @@ class ReviewHandoffTests(unittest.TestCase):
 
     def test_same_ready_status_changed_actual_regime_or_axis_requests_new_review(self):
         first = self.handoff()
-        for change in ({"state": "RED"}, {"axes": [{"axis": "CREDIT", "risk_percentile": .9}]}):
+        axes = self.source()["data"]["summary"]["market_analysis"]["market_assessment"]["axes"]
+        axes[0]["axis_score"] = .9
+        for change in ({"state": "RISK_ALERT"}, {"axes": axes}):
             source = self.source()
             source["metadata_collected_at"] = (NOW + monitor.timedelta(minutes=5)).isoformat()
             source["run"]["updated_at"] = "2026-09-05T07:01:00Z"
@@ -1142,6 +1148,22 @@ class ReviewHandoffTests(unittest.TestCase):
         del source["data"]["summary"]["market_analysis"]["market_assessment"]
         result = self.handoff({"a4_forward": source})
         self.assertNotIn("A5", result["parameter_proposals"])
+
+    def test_report_availability_does_not_admit_missing_native_proof(self):
+        for job, change in (("skipped", {}), ("failure", {}), (None, {}),
+                            ("success", {"required_axes_ready": False}), ("success", {"axes": []}),
+                            ("success", {"ready_axis_count": 0}), ("success", {"risk_score": 999})):
+            with self.subTest(job=job, change=change):
+                source = self.source()
+                if job is None:
+                    source["jobs"].clear()
+                else:
+                    source["jobs"]["native"]["conclusion"] = job
+                source["data"]["summary"]["market_analysis"]["market_assessment"].update(change)
+                view = monitor.forward_a4_context(source, self.session, NOW)
+                self.assertEqual(view["status"], "RESEARCH_REPORT_AVAILABLE")
+                self.assertNotEqual(view["native_status"], "NATIVE_READY")
+                self.assertNotIn("A5", self.handoff({"a4_forward": source})["parameter_proposals"])
 
     def test_expired_a4_original_is_repair_not_renewed_observed_evidence(self):
         source = self.source()

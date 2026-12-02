@@ -1,5 +1,9 @@
 # Agent Shared Lessons Ledger
 
+- A4 report availability can coexist with a skipped Native job or an
+  incomplete risk assessment. Verify the completed Native job and incumbent
+  axis evidence before reporting a consumed regime. Price ACK has its own scope.
+
 ### 2026-12-02 — Preserve the registered start across A5 research consumers
 
 - Replaying the retained 53,061-row research projection exposed 42 decision
