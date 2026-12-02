@@ -2891,7 +2891,7 @@ def main() -> int:
         for case in (
             ForwardNextCloseClockTests, OpeningClockAdmissionTests, GeneratedOutputLifecycleTests,
             CallerInputCollisionTests, ResearchNavCallerTests,
-            CausalLedgerSeamTests,
+            CausalLedgerSeamTests, CashOnlyValuationTests,
         )
     )
     if not unittest.TextTestRunner(verbosity=2).run(suite).wasSuccessful():
