@@ -305,7 +305,18 @@ def filings_from_submissions(
 ) -> pd.DataFrame:
     safety_delay_hours = validated_safety_delay(safety_delay_hours)
     wanted = {str(f).upper().strip() for f in forms or [] if str(f).strip()}
-    recent = (payload.get("filings") or {}).get("recent") or {}
+    if "filings" in payload:
+        recent = (payload.get("filings") or {}).get("recent") or {}
+    else:
+        # SEC's files listed in filings.files are flat column arrays, unlike
+        # the current CIK response. Read the stored archive without rewriting
+        # its bytes or fetching it again to obtain the nested current shape.
+        recent = payload
+        required = ("form", "accessionNumber", "primaryDocument",
+                    "acceptanceDateTime", "filingDate", "reportDate")
+        if recent and (any(not isinstance(recent.get(key), list) for key in required)
+                       or len({len(recent[key]) for key in required}) != 1):
+            raise ValueError("SEC submissions archive columns are missing or misaligned")
     form_values = recent.get("form") or []
     rows: list[dict[str, Any]] = []
     norm_cik = cik10(cik)

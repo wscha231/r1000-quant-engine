@@ -12345,3 +12345,19 @@ The early-cycle gate gave identical positive credit to missing and observed-flat
 - This reviewed metadata repair grants no Source, PIT, economic, dispatch or
   portfolio authority. The revised head needs its own full PR checks and
   independent review; successful checks from the earlier head do not carry over.
+
+### 2026-12-02 — Read the actual SEC historical submissions shape
+
+- The current CIK response nests filing arrays under `filings.recent`, but
+  historical files named by `filings.files` have top-level arrays. A fixture
+  that wraps both shapes identically can pass while real historical files
+  produce zero indexed filings. Three retained supplemental MMM/MCK archive
+  bodies reproduced this loss; their raw bytes must remain unchanged.
+- Use the existing collector to read both shapes. Check the flat archive's
+  identity, acceptance and report-period array lengths together. Reuse cached
+  originals without provider calls, preserve exact acceptance separately from
+  filing/report dates and retain the archive source name through filtering.
+- An exact filing clock does not make current-vintage companyfacts, negative
+  denominator growth rates, split-inconsistent EPS or historical decisions
+  eligible for model learning. Verify the downstream financial parents and
+  preserve their remaining blockers independently of the parser repair.

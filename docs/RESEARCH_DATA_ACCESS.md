@@ -80,6 +80,17 @@ calendar·availability·expiry 검사를 함께 확인한다. 내부 결측은 �
 as-of 결합하며 미래값 역채움이나 발표 전 분기말 값 사용을 허용하지 않는다.
 새 source가 꼭 필요한 경우에만 기존 수집 workflow owner에 증분 단계를 추가한다.
 
+SEC 공시 접수 목록은 현재 `CIK*.json`의 `filings.recent`와 과거
+`filings.files`에 열거된 `CIK*-submissions-*.json`을 함께 사용한다. 과거 파일은
+최상위에 공시번호·접수시각·보고기간의 병렬 배열을 둔다. 기존
+`run_sec_submissions_collector.py`는 두 형식을 읽으며, 보관 과거 파일의 바이트를
+변경하거나 같은 파일을 다시 내려받아 형식을 맞추지 않는다. 배열 길이 충돌은
+해당 과거 파일을 차단한다. 과거 파일을 읽었는데 공시 인덱스가 0행이라면 기간·
+form 필터와 원문 구조를 확인한다. 빈 인덱스를 원본 부재로 해석하지 않는다.
+`accepted_at`, `filing_date`, `period_of_report`와 수집시각은 별개다. 정확한 접수
+목록의 복구만으로 정정 재무·당시 universe·가격 기업행동·모델 학습 적격성이
+완료되지는 않는다.
+
 ## 자동 갱신과 소비 완료
 
 현재 실행 계약은 `.github/workflows/`와 정확한 run/attempt의 receipt에서 읽는다.
