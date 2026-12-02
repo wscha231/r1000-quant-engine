@@ -756,13 +756,13 @@
       "dependency_hashes": {
         "tools/run_pit_membership_audit.py": "c3ef59b9eb862b0dba49a5320174a5e5c7cceb216f0edb6bcced8c64f7576229",
         "tools/audit_data_readiness.py": "563bca4a191ef3c70ba1c9945b82acd41f75a922e55b5054fcfc07868239bdea",
-        "docs/run287_daily_research_monitor_contract.json": "12f90d7005284ce22acac01f9c52456fed4e335205b9c26c91ab1772d42b290f",
+        "docs/run287_daily_research_monitor_contract.json": "50a989b5834264b59a522376f151cdab088ab19849b278dc2a4d78c158d7decd",
         "tools/candidate_reassessment_bridge.py": "0356996ea199cb42333304a227824495ee0cdc29dd83949ee621f38d9fb8032a",
         "tools/run287_code_identity.py": "f2d8943c047f414af8159402d65bb9ab5b51aba486e59f521568cba0a6dbcc0b",
         "tools/run287_etf_rotation.py": "60c4ae9abcf7096211ef23766da5330e7746b85f6659e36092552e17fd613e3c",
         "tools/run287_research_report_html.py": "666c2fb4d277105df82832e26b12e6310ed8b8a33830107965a25da7e2259898",
         "tools/run287_research_score_handoff.py": "2ddc967783fec494282907687304f62a76f47711b0215ee71a096d3e98ba2af6",
-        "tools/run_run287_daily_research_monitor.py": "6abf75102da65dd829e63f2dc72409aed442adc78b930b9da2b54764f75af5b3",
+        "tools/run_run287_daily_research_monitor.py": "adc1f7a6cfa15bf33a9411bfb015fb3ec1cc40c6535b32b421df49725fe24889",
         "tools/theme_etf_source_bridge.py": "9b480f400d273b22c57f0f274e78a7a6c590ded6442b61169eec30355c830bfa",
         "tools/theme_etf_upstream_admission.py": "264907943a325d670a24dffe0762fcbd3de1f0335b52cd8f8a12117c2d926645"
       }
