@@ -2794,8 +2794,62 @@ def main() -> int:
     test_pre_fit_optional_timing_and_peer_actual_maturity()
     test_pre_fit_optional_21_labels_absent_remain_unknown()
     test_pre_fit_batch_masks_and_clocks_preserve_rows_with_linear_key_work()
+    test_pre_fit_eligibility_diagnostics_preserve_overlap_and_never_fit()
     print("run287_expected_return_challenger_smoke: PASS")
     return 0
+
+
+def test_pre_fit_eligibility_diagnostics_preserve_overlap_and_never_fit():
+    contract = MOD.read_json(MOD.REPO_ROOT / "docs/run287_expected_return_challenger_contract.json")
+    decision = pd.Timestamp("2026-12-01T22:30:00Z")
+    feature_names = {name for names in contract["features"].values() for name in names}
+    dates = ["2024-01-31", "2024-01-31", "2024-02-29"]
+    frame = pd.DataFrame([dict.fromkeys(feature_names, 0.1) for _ in dates])
+    frame["feature_date"], frame["ticker"] = dates, ["AAA", "BBB", "AAA"]
+    frame.loc[1, "fcf_growth_yoy"] = None
+    frame["r_3m"] = [.1, .2, None]
+    frame["bench_r_3m"] = [.01, None, None]
+    report = MOD.pre_fit_eligibility_diagnostics(frame, contract, decision=decision)
+    h = report["by_horizon"]["63"]
+    _pre_fit_check((report["denominator_rows"], report["distinct_tickers"], report["distinct_decision_dates"])
+                   == (3, 2, 2), "historical denominator changed")
+    _pre_fit_check(h["rows_by_reason"]["required_feature_value_missing"] == 1, str(h["rows_by_reason"]))
+    _pre_fit_check(h["rows_by_reason"]["stock_total_return_unverified"] == 3
+                   and h["rows_by_reason"]["spy_total_return_unverified"] == 3
+                   and h["value_coverage"]["numeric_stock_return_rows"] == 2
+                   and h["value_coverage"]["numeric_spy_return_rows"] == 1,
+                   "research prices promoted")
+    _pre_fit_check(h["rows_with_multiple_reasons"] == 3 and h["rows_with_all_evidence"] == 0
+                   and sum(row["rows"] for row in h["reason_combinations"]) == 3,
+                   "overlap incorrectly summed or denominator lost")
+    with tempfile.TemporaryDirectory() as temp:
+        store = Path(temp) / "features.parquet"
+        frame.to_parquet(store, index=False)
+        args = Namespace(pre_fit_diagnostics_only=True,
+            contract=MOD.REPO_ROOT / "docs/run287_expected_return_challenger_contract.json",
+            decision_at=decision.isoformat(), feature_store=store,
+            expected_feature_store_sha256=MOD.sha256_file(store), output_dir=Path(temp) / "audit",
+            input_binding=None, reader_root=None)
+        with patch.object(MOD, "walk_forward_predictions", side_effect=AssertionError("fit ran")), \
+                patch.object(MOD, "load_canonical_u0_artifact", side_effect=AssertionError("U0 touched")):
+            value = MOD.run(args)
+        out = args.output_dir / "pre_fit_eligibility_diagnostics.json"
+        _pre_fit_check(value == MOD.read_json(out) and not value["training_admission_granted"], "audit output")
+        other_binding = Path(temp) / "binding.json"
+        other_binding.write_text(json.dumps({"feature_store_sha256": "a" * 64}), encoding="utf-8")
+        args.input_binding = other_binding
+        args.expected_input_binding_sha256 = MOD.sha256_file(other_binding)
+        args.output_dir = Path(temp) / "binding-mismatch"
+        refused = MOD.run(args)
+        _pre_fit_check(refused["binding_or_reader_result"].endswith("diagnostic_binding_feature_store_mismatch")
+                       and refused["denominator_rows"] == 3, str(refused["binding_or_reader_result"]))
+        args.expected_feature_store_sha256 = "a" * 64
+        try:
+            MOD.run(args)
+        except ValueError as exc:
+            _pre_fit_check("feature_store_hash" in str(exc), str(exc))
+        else:
+            raise AssertionError("diagnosis accepted altered store")
 
 
 if __name__ == "__main__":

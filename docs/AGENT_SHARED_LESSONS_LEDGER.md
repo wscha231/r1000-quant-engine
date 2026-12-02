@@ -12370,3 +12370,11 @@ The early-cycle gate gave identical positive credit to missing and observed-flat
   denominator growth rates, split-inconsistent EPS or historical decisions
   eligible for model learning. Verify the downstream financial parents and
   preserve their remaining blockers independently of the parser repair.
+
+### 2026-12-02 — Preserve the pre-fit evidence denominator
+
+- The 53,061-row projection has 837 complete feature rows, numeric stock
+  research values, and zero SPY labels. Reuse the bounded V1 reader and count
+  overlapping proof gaps separately from observed values. Verify that every
+  optional binding targets the same feature hash and cutoff. Diagnostics
+  never authenticate universe completeness, fit a model, or admit a release.
