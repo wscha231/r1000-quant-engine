@@ -4,7 +4,9 @@
 
 - Replaying the retained 53,061-row research projection exposed 42 decision
   dates before the legacy comparison start. Bind the reviewed start to the
-  plan, first eligible next-close fill and matched SPY assessment. Count input
+  plan, first eligible next-close fill and matched SPY assessment. Keep the
+  final report cutoff separate from each earlier decision and prevent a
+  warmup month-end from consuming the opening rebalance. Count input
   coverage separately from point-in-time admission and realized performance.
 
 ### 2026-12-01 — Admit retained prices only for their reviewed research purpose

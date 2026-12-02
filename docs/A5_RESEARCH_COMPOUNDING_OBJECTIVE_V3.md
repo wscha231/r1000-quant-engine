@@ -77,7 +77,9 @@ The reviewed stock research policy may extend the evaluation window with
 the evaluator with `--start-session`; the default remains 2021-10-01. The
 first scheduled opening fill, original manifest, portfolio NAV and reinvested
 SPY series must refer to the same window. Earlier training and indicator
-warmup observations stay outside the evaluation NAV. A retained feature date
+warmup observations stay outside the evaluation NAV. The historical decision
+can run before the registered end. Its comparison report is deferred until
+that session completes. A retained feature date
 alone does not qualify a trading session or certify historical returns.
 
 The external manifest pin, source/PIT/corporate-action originals, next-close

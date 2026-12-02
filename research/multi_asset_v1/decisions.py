@@ -409,6 +409,11 @@ def stock_decision_clock(cutoff,profile,review,events):
         week_due=previous_day is None or previous_day.isocalendar()[:2]!=today.isocalendar()[:2]
     due={"MONTHLY":month_due,"WEEKLY":week_due,
          "MONTHLY_CONFIRMED_EVENT":month_due or bool(changed)}[profile["cadence"]]
+    if "comparison_start_session" in profile:
+        first_fill = day(profile["comparison_start_session"])
+        next_fill = schedule.index[0].date()
+        if next_fill <= first_fill:
+            due = next_fill == first_fill and previous_day != today
     clock=dict(decision_session=session,previous_decision_session=previous_session,
         same_session=previous_session==session,decision_at=cutoff,scheduled_due=due,
         cadence=profile["cadence"],confirmed_new_event_ids=sorted(changed),
@@ -643,6 +648,9 @@ def stock_cash_proposal(rows,assets,risk,holdings,cutoff,policy,input_hash,curre
     events=event_memory(decision_events or [],assets,cutoff,policy)
     require(review.get("events_sha256")==digest(decision_events or []),"stock_decision_event_binding")
     clock=stock_decision_clock(cutoff,p,review,events)
+    if "comparison_start_session" in p:
+        require(stamp(clock["earliest_fill_at"]).date() >= day(p["comparison_start_session"]),
+                "stock_comparison_before_first_fill")
     current=dict(current_weights or {})
     require(sum(number(w,0,1) for w in current.values())<=1+1e-9,"current_position_weight_sum")
     by_id={r["asset_id"]:r for r in rows}
