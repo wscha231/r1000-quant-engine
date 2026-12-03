@@ -118,3 +118,23 @@ scope. A late public observation can inform a later dated research report.
 It must retain its actual acquisition or release evidence and cannot populate
 an earlier market decision. The scheduled selection has no scraper, provider
 call, additional scheduler or new portfolio authority.
+
+## EODHD VIX source check
+
+The Daily Crisis Monitor accepts an exclusive manual `vix_probe_session`
+with the reviewed default-branch SHA in `expected_vix_probe_head`. An
+optional `vix_probe_reference_close` compares against an independently
+checked session close. Leave price and OHLC dispatch inputs empty. A rerun
+of the same dispatch is refused before accessing the key.
+The probe checks the registered EODHD key's available quota once and uses
+at most one additional request, for the exact session and `VIX.INDX`.
+The short-lived artifact contains metadata only. Provider bytes and values
+remain in memory. Nothing is written to Drive or to the risk inputs.
+
+The observation receipt records the NYSE close plus 15-minute decision
+cutoff, including on early-close sessions, and the actual response receipt
+time. A match after the cutoff checks eventual delivery. A request initiated
+before that boundary cannot confirm a final close even if it returns the
+session date. For operational use, repeatable availability and the reviewed
+Source archive are separate from this check. A later qualified observation
+requires a later decision with its own timestamp.
