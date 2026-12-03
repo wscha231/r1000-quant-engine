@@ -12424,6 +12424,8 @@ The early-cycle gate gave identical positive credit to missing and observed-flat
 - A signed stale manifest must still pass producer identity and safety
   validation before it triggers alternate selection. A missing registered
   HY or IG file is availability failure; a changed file is integrity failure.
+  Validate an expired credit request's source clocks and shape before classifying
+  the expiry as recoverable.
 - Fast CI 47019729091 shard 3 printed a passing unrelated post-disclosure
   smoke result and then aborted during process shutdown. Preserve the failed
   attempt and require a successful validation on the corrected head.

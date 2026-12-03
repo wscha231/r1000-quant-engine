@@ -154,9 +154,15 @@ class NativeHandoffTests(unittest.TestCase):
         raw = (root / 'request.json').read_bytes()
         request = json.loads(raw)
         request.update(available_at='2026-11-11T23:00:00Z', expires_at='2026-11-12T09:00:00Z')
+        for spec in request['inputs']:
+            spec['collected_at'] = '2026-11-11T22:00:00Z'
         stale = encoded(request)
         with self.assertRaisesRegex(ValueError, 'CREDIT_EXPIRED'):
             handoff.verify_credit_request(stale, digest(stale), NOW, DAY)
+        request['inputs'][1]['collected_at'] = '2026-11-12T11:00:00Z'
+        expired_with_future_source = encoded(request)
+        with self.assertRaisesRegex(ValueError, 'SOURCE_AFTER_REQUEST'):
+            handoff.verify_credit_request(expired_with_future_source, digest(expired_with_future_source), NOW, DAY)
         request.update(available_at='2026-11-12T11:00:00Z', expires_at='2026-11-12T12:00:00Z')
         future = encoded(request)
         with self.assertRaisesRegex(ValueError, 'REQUEST_CLOCK_OR_EXPIRY'):
