@@ -1,5 +1,13 @@
 # Agent Shared Lessons Ledger
 
+### 2026-12-03 — Compare voluntary switches with feasible retention
+
+- The saved R5 case forced a 15% holding with a 30% forecast into a 4%
+  challenger. Both constrained allocators agreed while the research objective
+  worsened by 3.975 percentage points. Replay retention under the same original
+  risk and costs, preserve mandatory exits, and test the isolated transfer
+  before attributing an improvement to the switch.
+
 - A4 report availability can coexist with a skipped Native job or an
   incomplete risk assessment. Verify the completed Native job and incumbent
   axis evidence before reporting a consumed regime. Price ACK has its own scope.

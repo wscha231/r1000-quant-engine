@@ -613,7 +613,102 @@ def _stock_replacement_concentration(current, after, by_id, reason, *, portfolio
     return dict(before=before_audit,after=after_audit,note=note)
 
 
+def _stock_objective(weights, old, mu, side, cash_return, covariance, risk_aversion):
+    net_return = mu @ weights + cash_return * (1 - sum(weights)) - side @ np.abs(weights - old)
+    return float(-net_return + risk_aversion * (weights @ covariance @ weights) / 2)
+
+
 def stock_cash_proposal(rows,assets,risk,holdings,cutoff,policy,input_hash,current_weights=None, *, decision_events=None,
+                        artifact_resolver=None,model_review=None):
+    args = (rows, assets, risk, holdings, cutoff, policy, input_hash, current_weights)
+    options = dict(decision_events=decision_events, artifact_resolver=artifact_resolver, model_review=model_review)
+    try:
+        swap = _stock_cash_alternative(*args, **options, keep_incumbents=False)
+    except ContractError as error:
+        # An infeasible discretionary swap must not suppress an independently
+        # feasible mandatory exit in the same pinned review. Other input, solver
+        # and authorization errors keep their original fail-closed behavior.
+        if str(error) not in {
+            "stock_replacement_concentration_worse", "stock_combined_replacement_concentration_worse",
+            "stock_final_replacement_concentration_worse:CONTROL",
+            "stock_final_replacement_concentration_worse:COST_AWARE_LONG_ONLY",
+            "stock_winner_hard_limits_require_review", "stock_carried_correlation_review_required",
+        }:
+            raise
+        actions = risk["stock_cash_allocation"]["exit_reviews"]
+        kinds = {a["taxonomy"] for a in actions}
+        if "REPLACEMENT_EXIT" not in kinds or not kinds.intersection({"THESIS_EXIT", "RISK_EXIT", "LIFECYCLE_EXIT"}):
+            raise
+        keep = _stock_cash_alternative(*args, **options, keep_incumbents=True)
+        keep["replacement_decision"] = dict(decision="RETAIN", reason=str(error),
+            review_sha256=[digest(a) for a in actions if a["taxonomy"] == "REPLACEMENT_EXIT"],
+            horizon=keep["comparison_inputs"]["expected_return_horizon"],
+            retain_inputs_sha256=keep["comparison_inputs_sha256"], replace_inputs_sha256=None)
+        return keep
+    swaps = [r for r in swap["exit_reviews"] if r["taxonomy"] == "REPLACEMENT_EXIT"]
+    if not swaps:
+        return swap
+
+    # Both alternatives authenticate the original, unchanged risk packet. Ignore
+    # only voluntary exit bounds in the comparison; mandatory exits still apply.
+    keep = _stock_cash_alternative(*args, **options, keep_incumbents=True)
+    frozen = keep["comparison_inputs"]
+    ids = frozen["asset_ids"]
+    old = np.asarray(frozen["current_weights"])
+    def value(weights):
+        return _stock_objective(weights, old, np.asarray(frozen["gross_er"]), np.asarray(frozen["side_cost"]),
+                                frozen["cash_return"], np.asarray(frozen["covariance"]), frozen["risk_aversion"])
+
+    mandatory = old.copy()
+    for action in keep["exit_reviews"]:
+        mandatory[ids.index(action["asset_id"])] = action["max_weight"]
+    transfer = mandatory.copy()
+    hurdles = []
+    reviewed = {r["asset_id"]: r for r in risk["stock_cash_allocation"]["exit_reviews"]}
+    for action in swaps:
+        released = action["prior_weight"] - action["max_weight"]
+        require(released > 0, "stock_replacement_no_release")
+        transfer[ids.index(action["asset_id"])] -= released
+        transfer[ids.index(action["replacement_asset_id"])] += released
+        hurdle = reviewed[action["asset_id"]].get("replacement_hurdle")
+        if hurdle is not None:
+            require(type(hurdle) is dict and hurdle.get("horizon") == frozen["expected_return_horizon"],
+                    "stock_replacement_hurdle_horizon")
+            # Per dollar transferred. Execution costs, including tax, are already
+            # in the objective; the hurdle covers only additional decision risk.
+            if all(hurdle.get(k) is not None for k in ("reentry_risk_fraction", "uncertainty_fraction")):
+                hurdles.append(released * (number(hurdle["reentry_risk_fraction"], 0) +
+                                           number(hurdle["uncertainty_fraction"], 0)))
+
+    required_gain = sum(hurdles) if len(hurdles) == len(swaps) else None
+    transfer_gain = value(mandatory) - value(transfer)
+    gains = {}
+    for arm, proposed in swap["comparisons"].items():
+        retained = keep["comparisons"][arm]["objective"]
+        if keep["intent"] == "HOLD_UNTIL_SCHEDULED_REVIEW":
+            # The no-review path can keep its actual holdings off schedule.
+            retained = min(retained, value(old))
+        gains[arm] = retained - proposed["objective"]
+    # The same compulsory transfer floor is exported to both comparison arms.
+    # Also isolate the transfer so that unrelated buys cannot justify it.
+    tolerance = 1e-8
+    if required_gain is None:
+        reason = "MISSING_REVIEWED_REENTRY_OR_UNCERTAINTY"
+    elif min(transfer_gain, *gains.values()) <= required_gain + tolerance:
+        reason = "INSUFFICIENT_INCREMENTAL_BENEFIT"
+    else:
+        reason = "REVIEWED_INCREMENTAL_BENEFIT"
+    selected = swap if reason == "REVIEWED_INCREMENTAL_BENEFIT" else keep
+    selected["replacement_decision"] = dict(
+        decision="REPLACE" if selected is swap else "RETAIN", reason=reason,
+        review_sha256=[a["review_sha256"] for a in swaps], horizon=frozen["expected_return_horizon"],
+        required_gain=required_gain, transfer_only_gain=transfer_gain, gain_by_allocator=gains,
+        tolerance=tolerance, retain_inputs_sha256=keep["comparison_inputs_sha256"],
+        replace_inputs_sha256=swap["comparison_inputs_sha256"])
+    return selected
+
+
+def _stock_cash_alternative(rows,assets,risk,holdings,cutoff,policy,input_hash,current_weights=None, *, keep_incumbents, decision_events=None,
                         artifact_resolver=None,model_review=None):
     """One frozen moment/cost input shared by Control and long-only SLSQP.
 
@@ -694,7 +789,7 @@ def stock_cash_proposal(rows,assets,risk,holdings,cutoff,policy,input_hash,curre
                     "stock_exception_review_basis")
             require(stamp(proof["available_at"])<=stamp(cutoff)<stamp(proof["expires_at"]),"stock_exception_expired")
             hi=min(hi,number(proof.get("max_weight"),0,.20))
-        if aid in exits:
+        if aid in exits and not (keep_incumbents and exits[aid]["taxonomy"] == "REPLACEMENT_EXIT"):
             hi,audit=_stock_exit(exits[aid],row,old,by_id,cutoff,current,artifact_resolver,risk,
                 assets=assets,holdings=holdings,policy=policy,portfolio_kind=portfolio_kind);lo=hi;exit_audit.append(audit)
         hi=min(hi,cap)  # A direct ETF vehicle remains capped after look-through.
@@ -800,8 +895,7 @@ def stock_cash_proposal(rows,assets,risk,holdings,cutoff,policy,input_hash,curre
     matrix=np.asarray(matrix);limits=np.asarray(limits)
     require(np.all(matrix@lo<=limits+1e-9) and np.all(lo<=hi+1e-9),"stock_winner_hard_limits_require_review")
     def objective(w):
-        return float(-(mu@w+cash_return*(1-sum(w))-side@np.abs(w-old))+
-                     p["risk_aversion"]*(w@covariance@w)/2)
+        return _stock_objective(w, old, mu, side, cash_return, covariance, p["risk_aversion"])
     constraint={"type":"ineq","fun":lambda w:limits-matrix@w}
     def checked_solution(result,minimum,maximum,reason,reference):
         require(result.success,reason)

@@ -199,6 +199,8 @@ def _explain_result(result, risk, report, *, previous=None, policy=None):
             cash_carry_mode="risk_free_rate",cash_rate_source="DGS3MO",cash_rate_lag_days=1,
             cash_carry_haircut_bps=0,cash_carry_day_count=365)
         explained["optimizer_certificate"]=proposal.get("optimizer_certificate")
+        if "replacement_decision" in proposal:
+            explained["replacement_decision"] = copy.deepcopy(proposal["replacement_decision"])
         if policy["stock_cash_research"]["horizon"]=="63_NYSE_SESSIONS":
             explained["allocation_horizon"]="63_NYSE_SESSIONS"
     if baseline:

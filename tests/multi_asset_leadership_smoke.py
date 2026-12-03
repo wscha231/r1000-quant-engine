@@ -2181,13 +2181,19 @@ class StockCashResearch(unittest.TestCase):
         with self.assertRaisesRegex(ContractError,'winner_hard_limit_conflict:'+aid):
             stock_cash_proposal(rows,assets,rr,{aid:holding},CUTOFF,policy,feature_identity(p,r),{aid:.3},artifact_resolver=self.memory)
 
-    def test_same_replacement_receives_all_released_weights_and_cap_conflict_blocks(self):
-        from research.multi_asset_v1.decisions import stock_cash_proposal,_stock_exit
-        p,r,policy=self.inputs();challenger=p['evaluations'][-1]
-        delta=.02-challenger['expected_return_12m']
-        challenger['expected_return_12m']=.02;challenger['benchmark_expected_return_12m']=-.03
-        for scenario in challenger['scenarios']['12m'].values():scenario['return']+=delta
-        challenger['portfolio_cost_basis']['gross_expected_return']=.025
+    def replacement_case(self, incumbent_er, challenger_er, mandatory=False):
+        from research.multi_asset_v1.decisions import stock_cash_proposal
+        p,r,policy=self.inputs()
+        for e in p['evaluations']:
+            er = challenger_er if e is p['evaluations'][-1] else incumbent_er
+            delta = er - e['expected_return_12m']
+            e['expected_return_12m'] = er
+            e['benchmark_expected_return_12m'] = er - .05
+            for scenario in e['scenarios']['12m'].values():
+                scenario['return'] += delta
+            e['portfolio_cost_basis']['gross_expected_return'] = er + .005
+        if mandatory:
+            p['evaluations'][1]['thesis_status'] = 'INVALID'
         rr=p['risk'];rr['max_security_weight']=.2
         policy['reviewed_pins']['evaluation']=[digest(e) for e in p['evaluations']]
         rr['stock_cash_allocation']['evaluation_sha256_by_asset']={e['asset_id']:digest(e) for e in p['evaluations']}
@@ -2207,21 +2213,62 @@ class StockCashResearch(unittest.TestCase):
             review=dict(asset_id=own['asset_id'],taxonomy='REPLACEMENT_EXIT',reason='NATIVE_ORIGINAL_REVIEW',
                 evaluation_sha256=own['evaluation_sha256'],thesis_id=own['thesis_id'],max_weight=0,
                 available_at=CUTOFF,expires_at='2026-09-20T10:00:00Z',replacement_asset_id=target,
-                replacement_evaluation_sha256=by_id[target]['evaluation_sha256'],scored_cohort_sha256=scored)
-            self.assertEqual(_stock_exit(review,own,.08,by_id,CUTOFF,current,None,{})[0],0)
+                replacement_evaluation_sha256=by_id[target]['evaluation_sha256'],scored_cohort_sha256=scored,
+                replacement_hurdle=dict(horizon='12_CALENDAR_MONTHS', reentry_risk_fraction=.001,
+                                        uncertainty_fraction=.002))
+            if own['thesis_status'] == 'INVALID':
+                review['taxonomy'] = 'THESIS_EXIT'
             exits.append(review)
-        rr['stock_cash_allocation']['exit_reviews']=exits;policy['reviewed_pins']['risk'].append(digest(rr))
-        result=stock_cash_proposal(rows,assets,rr,{},CUTOFF,policy,feature_identity(p,r),current,artifact_resolver=self.memory)
+        rr['stock_cash_allocation']['exit_reviews']=exits
+        def proposal():
+            policy['reviewed_pins']['risk'].append(digest(rr))
+            return stock_cash_proposal(rows,assets,rr,{},CUTOFF,policy,feature_identity(p,r),current,
+                                       artifact_resolver=self.memory)
+        return proposal, rr, current, target
+
+    def test_same_replacement_receives_all_released_weights_and_cap_conflict_blocks(self):
+        proposal, rr, _, target = self.replacement_case(0, .02)
+        result = proposal()
         # C's expected return including reference-trade addback is below cash:
         # voluntary optimizer purchases cannot hide a missing replacement floor.
-        self.assertLess(by_id[target]['expected_return_12m']+.005,.03)
+        self.assertEqual(result['replacement_decision']['decision'], 'REPLACE')
         for arm in ('CONTROL','COST_AWARE_LONG_ONLY'):
             self.assertAlmostEqual(result['comparisons'][arm]['weights'][target],.16,places=8)
-        rr['max_security_weight']=.12;policy['reviewed_pins']['risk'].append(digest(rr))
-        for arm in ('CONTROL','COST_AWARE_LONG_ONLY'):
-            policy['stock_cash_research']['allocator']=arm
-            with self.assertRaisesRegex(ContractError,'winner_hard_limits_require_review'):
-                stock_cash_proposal(rows,assets,rr,{},CUTOFF,policy,feature_identity(p,r),current,artifact_resolver=self.memory)
+        rr['max_security_weight']=.12
+        with self.assertRaisesRegex(ContractError,'winner_hard_limits_require_review'):
+            proposal()
+
+    def test_inferior_replacement_preserves_mandatory_exit(self):
+        proposal, rr, current, _ = self.replacement_case(.30, .04, mandatory=True)
+        rr['max_gross'] = .16
+        out = proposal()
+        audit = out['replacement_decision']
+        self.assertEqual((audit['decision'], audit['reason']), ('RETAIN', 'INSUFFICIENT_INCREMENTAL_BENEFIT'))
+        self.assertLess(audit['transfer_only_gain'], 0)
+        self.assertEqual([r['taxonomy'] for r in out['exit_reviews']], ['THESIS_EXIT'])
+        held, mandatory = list(current)
+        self.assertGreaterEqual(out['proposed_weights'][held], current[held])
+        self.assertNotIn(mandatory, out['proposed_weights'])
+        rr['max_gross'] = .4
+        blocked_swap = proposal()
+        self.assertIn('concentration_worse', blocked_swap['replacement_decision']['reason'])
+        self.assertNotIn(mandatory, blocked_swap['proposed_weights'])
+
+    def test_replacement_hurdle_tie_missing_or_wrong_horizon(self):
+        proposal, rr, current, _ = self.replacement_case(0, .02)
+        exits = rr['stock_cash_allocation']['exit_reviews']
+        audit = proposal()['replacement_decision']
+        tie = min(audit['transfer_only_gain'], *audit['gain_by_allocator'].values()) / sum(current.values())
+        for action in exits:
+            action['replacement_hurdle'].update(reentry_risk_fraction=0., uncertainty_fraction=tie)
+        self.assertEqual(proposal()['replacement_decision']['reason'], 'INSUFFICIENT_INCREMENTAL_BENEFIT')
+        del exits[0]['replacement_hurdle']['uncertainty_fraction']
+        out = proposal()
+        self.assertIsNone(out['replacement_decision']['required_gain'])
+        self.assertEqual(out['exit_reviews'], [])
+        exits[0]['replacement_hurdle']['horizon'] = '63_NYSE_SESSIONS'
+        with self.assertRaisesRegex(ContractError, 'stock_replacement_hurdle_horizon'):
+            proposal()
 
     def test_zero_capacity_rows_do_not_suppress_active_correlated_entries(self):
         import numpy as np
