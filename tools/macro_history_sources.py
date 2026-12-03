@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import argparse
 import csv
+from html.parser import HTMLParser
 from datetime import date, datetime, time, timedelta, timezone
 import hashlib
 import io
@@ -250,6 +251,66 @@ def request_bytes(url, *, secret=None):
     require(0 < len(raw) <= MAX_BYTES, "response_size")
     require(not secret or secret.encode() not in raw, "credential_echo_rejected")
     return raw
+
+
+class _AlfredRevisionList(HTMLParser):
+    """Read only the provider's designated revision-date control."""
+    def __init__(self):
+        super().__init__(convert_charrefs=True)
+        self.matches = 0
+        self.active = False
+        self.dates = []
+        self.heading = []
+        self.in_heading = False
+
+    def handle_starttag(self, tag, attrs):
+        attrs = dict(attrs)
+        if tag == "h1":
+            self.in_heading = True
+        if tag == "select":
+            self.active = (attrs.get("id") == "form_selected_vintage_dates"
+                           and attrs.get("name") == "form[selected_vintage_dates][]"
+                           and "multiple" in attrs)
+            self.matches += self.active
+        if self.active and tag == "option":
+            self.dates.append(attrs.get("value"))
+
+    def handle_data(self, text):
+        if self.in_heading:
+            self.heading.append(text.strip())
+
+    def handle_endtag(self, tag):
+        if tag == "h1":
+            self.in_heading = False
+        if tag == "select":
+            self.active = False
+
+
+def alfred_revision_dates(raw, series):
+    require(type(raw) is bytes and 0 < len(raw) <= 512 * 1024, "alfred_revision_size")
+    parser = _AlfredRevisionList()
+    parser.feed(raw.decode("utf-8"))
+    parser.close()
+    dates = parser.dates
+    require(" ".join(parser.heading).strip().endswith(f"({series})"), "alfred_revision_identity")
+    require(parser.matches == 1 and not parser.active and 1 <= len(dates) <= 5000
+            and all(isinstance(day, str) and len(day) == 10
+                    and date.fromisoformat(day).isoformat() == day for day in dates)
+            and dates == sorted(set(dates)), "alfred_revision_control")
+    return dates
+
+
+def fetch_alfred_revision_list(series):
+    require(series in ("UNRATE", "PAYEMS", "CPIAUCSL"), "alfred_revision_series")
+    url = "https://alfred.stlouisfed.org/series/downloaddata?" + urlencode({"seid": series})
+    request = Request(url, headers={"User-Agent": "macro-evidence-research/1.0",
+                                    "Accept": "text/html"})
+    with build_opener(NoRedirect()).open(request, timeout=20) as response:
+        require(response.status == 200 and response.geturl() == url
+                and response.headers.get_content_type() == "text/html", "alfred_revision_response")
+        raw = response.read(512 * 1024 + 1)
+    alfred_revision_dates(raw, series)
+    return raw, utc_now()
 
 
 def fetch(series, start, through, mode):

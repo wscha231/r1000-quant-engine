@@ -37,7 +37,8 @@ from zoneinfo import ZoneInfo
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 from tools.macro_history_sources import (NoRedirect, digest, encoded, exclusive,
-    fetch as fetch_fred, parse_alfred, parse_current, registry, require, utc_now)
+    alfred_revision_dates, fetch_alfred_revision_list, fetch as fetch_fred, parse_alfred,
+    parse_current, registry, require, utc_now)
 from tools.macro_research_checkpoint import (LocalTransport, RcloneTransport, relative,
     checked_bytes, is_safe_transport_failure, PACK_BATCH_FILES, PACK_BATCH_BYTES)
 from tools.twelve_private_capture import Refused
@@ -52,6 +53,10 @@ ARCHIVES = ('UNRATE','PAYEMS','CPIAUCSL','PCEPILFE','RSAFS','DSPIC96','PSAVERT',
 SCOPED_ALFRED_IDS = frozenset(('VIXCLS','DGS10','BAMLH0A0HYM2','DTWEXBGS',
     'RRPTSYD','WDTGAL','CPILFESL','PPIFDG','SAHMREALTIME'))
 SCOPED_PAGE_RESERVATION_BYTES = FRED_MAX_BYTES + 1  # Existing oversized-body probe.
+STUDY_ALFRED = ('UNRATE', 'PAYEMS', 'CPIAUCSL')
+ALFRED_RECHECK_SCHEMA = 'long-history-alfred-recheck-v1'
+ALFRED_RECHECK_OWNER_TAG = 'LONG_HISTORY_ALFRED_RECHECK_OWNER_V1 '
+ALFRED_RECHECK_RESERVED_BYTES = 512 * 1024 + 1
 COUNTRIES = ('USA','CHN','JPN','KOR','EMU')
 WB_INDICATORS = ('NY.GDP.MKTP.KD.ZG','FP.CPI.TOTL.ZG','SP.POP.TOTL','SP.POP.65UP.TO.ZS')
 FORMS = {'10-K','10-K/A','10-Q','10-Q/A','20-F','20-F/A','40-F','40-F/A','6-K','6-K/A'}
@@ -766,6 +771,16 @@ class HybridTransport(RcloneTransport):
         return super().write(path,raw)
 
 
+class AlfredRecheckTransport(HybridTransport):
+    """Keep bounded pack batches while charging their full ceiling before every invocation."""
+    read_pack_batch=RcloneTransport.read_pack_batch
+
+    def call(self, *args):
+        if args and args[0]=='copy':
+            self.hybrid_budget.reserve(transport_reserved_bytes=PACK_BATCH_BYTES-HYBRID_READ_RESERVATION)
+        return super().call(*args)
+
+
 def hybrid_continuation_identity(r):
     if '_auto' in r:
         return digest(encoded(dict(standing_profile_sha256=r['_auto']['profile_sha256'])))
@@ -1218,7 +1233,7 @@ def retain_price_prefix(old_rows,new_rows,retrieved,window_start=None):
 
 class Lake:
     """Catalog chain and small immutable pack objects, independent of paper state."""
-    def __init__(self, transport, workspace):
+    def __init__(self, transport, workspace, *, catalog_check=None):
         self.transport=transport
         self.workspace=Path(workspace)
         self.workspace.mkdir(parents=True,exist_ok=True)
@@ -1226,7 +1241,8 @@ class Lake:
         self._pack_cache=(None,None)
         self._sec_original_lock=threading.Lock()
         self.pack_batch_observations=[]
-        self.parent,self.catalog=self.restore_catalog()
+        self.parent,self.catalog=(self.restore_catalog() if catalog_check is None
+                                  else self.restore_catalog(catalog_check=catalog_check))
         self.before=copy.deepcopy(self.catalog)
 
     def read_hash(self, folder, sha):
@@ -1237,7 +1253,7 @@ class Lake:
             phase_counts['application_bytes']=len(raw)
         return raw
 
-    def restore_catalog(self):
+    def restore_catalog(self, *, catalog_check=None):
         with _history_phase('COMMIT_INVENTORY') as phase_counts:
             names=self.transport.names(f'{PREFIX}/commits')
             phase_counts['commits']=len(names)
@@ -1264,6 +1280,8 @@ class Lake:
                 require(isinstance(pack_id,str) and re.fullmatch(r'[a-f0-9]{64}',pack_id),'hash_identity')
                 pack_dependencies.setdefault(pack_id,set()).add(obj)
             del entries[parent]
+        if catalog_check is not None:
+            catalog_check(parent,catalog if last is not None else None)
         if last is None:
             return None,dict(schema=SCHEMA,generation=0,datasets={},locations={},eligible_for_selector=False)
         self.verify_pack_dependencies(pack_dependencies)
@@ -1334,8 +1352,14 @@ class Lake:
 
     def blocked(self,key,exc):
         old=self.catalog['datasets'].get(key,{})
+        checked_at=utc_now()
         self.catalog['datasets'][key]=dict(old,status='STALE_RETAINED' if old.get('objects') else 'BLOCKED',
-            last_failure=safe_error(exc),checked_at=utc_now())
+            last_failure=safe_error(exc),checked_at=checked_at)
+        if key in {'alfred/'+sid for sid in STUDY_ALFRED}:
+            first_failure=checked_at
+            if old.get('status') in ('BLOCKED','STALE_RETAINED'):
+                first_failure=old.get('failure_started_at') or old.get('checked_at') or checked_at
+            self.catalog['datasets'][key]['failure_started_at']=first_failure
 
     def coverage_gap(self,key,pages,metadata):
         """Archive official identity bytes without inventing financial observations."""
@@ -1623,6 +1647,9 @@ def scoped_alfred_request(raw, expected_sha256):
         request=json.loads(raw,object_pairs_hook=unique)
     except (UnicodeError,json.JSONDecodeError):
         raise ValueError('scoped_request_json') from None
+    if type(request) is dict and request.get('schema')==ALFRED_RECHECK_SCHEMA:
+        require(raw==encoded(request), 'alfred_recheck_canonical_request')
+        return alfred_recheck_request(request)
     fields={'schema','request_id','mode','series','observation_start','through',
             'expected_parent','expected_catalog','registry_sha256','budget'}
     require(type(request) is dict and set(request)==fields,'scoped_request_fields')
@@ -1660,6 +1687,159 @@ def scoped_alfred_request(raw, expected_sha256):
             <=180*SCOPED_PAGE_RESERVATION_BYTES,
             'scoped_fetch_reservation_budget')
     return request
+
+
+def alfred_recheck_request(request):
+    """Fixed study-only no-revision recovery. This is not a grant."""
+    fields={'schema','expected_parent','expected_catalog','base_execution','through','code_sha',
+            'not_before','expires_at','rights_sha256','provider_gets','provider_bytes','drive_budget'}
+    require(set(request)==fields and request['schema']==ALFRED_RECHECK_SCHEMA,'alfred_recheck_fields')
+    for field in ('expected_parent','expected_catalog','base_execution','rights_sha256'):
+        require(isinstance(request[field],str) and re.fullmatch('[a-f0-9]{64}',request[field]),
+                'alfred_recheck_pin')
+    require(isinstance(request['code_sha'],str) and re.fullmatch('[a-f0-9]{40}',request['code_sha'])
+            and type(request['provider_gets']) is int and request['provider_gets']==len(STUDY_ALFRED)
+            and type(request['provider_bytes']) is int
+            and request['provider_bytes']==len(STUDY_ALFRED)*ALFRED_RECHECK_RESERVED_BYTES,
+            'alfred_recheck_budget')
+    ceilings=dict(transport_calls=1500,transport_reserved_bytes=32*1024**3,
+                  write_bytes=16*1024**2,active_seconds=7200,max_chain_commits=48)
+    drive=request['drive_budget']
+    require(type(drive) is dict and set(drive)==set(ceilings)
+            and all(type(drive[key]) is int and 0<drive[key]<=limit for key,limit in ceilings.items()),
+            'alfred_recheck_drive_budget')
+    start,expiry=(hybrid_clock(request[key]) for key in ('not_before','expires_at'))
+    require(start<expiry<=start+timedelta(hours=48)
+            and date.fromisoformat(request['through']).isoformat()==request['through'],
+            'alfred_recheck_window')
+    return request
+
+
+def authorize_alfred_recheck(request, request_sha, reference, *, gh=None, context=None, now=None):
+    """Authorize one protected owner-reviewed request before Drive or provider access."""
+    if gh is None:
+        from tools.alpaca_sip_campaign import gh_json
+        gh=gh_json
+    context=context or os.environ
+    now=now or hybrid_clock(utc_now())
+    start,expiry=(hybrid_clock(request[key]) for key in ('not_before','expires_at'))
+    require(start<=now<expiry and context.get('GITHUB_EVENT_NAME')=='workflow_dispatch'
+            and context.get('GITHUB_REPOSITORY')=='wscha231/r1000-quant-engine'
+            and context.get('GITHUB_REF')=='refs/heads/master' and context.get('GITHUB_RUN_ATTEMPT')=='1'
+            and context.get('GITHUB_SHA')==request['code_sha']
+            and context.get('GITHUB_RUN_ID','').isdigit(),'alfred_recheck_context')
+    match=re.fullmatch(r'https://github.com/wscha231/r1000-quant-engine/issues/448#issuecomment-([0-9]+)',
+                       reference or '')
+    require(match is not None,'alfred_recheck_owner_reference')
+    path='repos/wscha231/r1000-quant-engine'
+    c=gh(path+'/issues/comments/'+match[1])
+    require(c.get('id')==int(match[1]) and c.get('author_association')=='OWNER'
+            and c.get('user',{}).get('type')=='User' and c.get('created_at')==c.get('updated_at')
+            and c.get('issue_url')=='https://api.github.com/'+path+'/issues/448'
+            and start<=hybrid_clock(c.get('created_at'))<=now,'alfred_recheck_owner')
+    grants=[line.removeprefix(ALFRED_RECHECK_OWNER_TAG) for line in c.get('body','').splitlines()
+            if line.startswith(ALFRED_RECHECK_OWNER_TAG)]
+    require(len(grants)==1 and json.loads(grants[0])==dict(schema='long-history-alfred-recheck-owner-v1',
+        request_sha256=request_sha,producer_code_sha=request['code_sha'],rights_sha256=request['rights_sha256'],
+        expires_at=request['expires_at']),'alfred_recheck_owner_scope')
+    query=urlencode(dict(created='>='+request['not_before'],per_page=100))
+    payload=gh(path+'/actions/workflows/long_history_research.yml/runs?'+query)
+    runs=payload.get('workflow_runs')
+    require(type(runs) is list and payload.get('total_count')==len(runs)<100,'alfred_recheck_history')
+    matches=[run for run in runs if run.get('display_title')=='history-LEGACY-'+request_sha]
+    require(len(matches)==1 and matches[0].get('id')==int(context['GITHUB_RUN_ID'])
+            and matches[0].get('run_attempt')==1 and matches[0].get('head_sha')==request['code_sha'],
+            'alfred_recheck_replay')
+    return dict(reference=reference,comment_sha256=digest(encoded(c)))
+
+
+def alfred_recheck_rows(lake, sid, entry, start, base_through, through, html, checked):
+    """Prove a closed vintage interval from the official revision list and original bytes."""
+    require(base_through<through<hybrid_clock(checked).astimezone(ZoneInfo('America/Chicago')).date().isoformat(),
+            'alfred_recheck_through_not_closed')
+    require(entry.get('evidence')=='alfred_date_archive' and entry.get('requested_start')==start
+            and entry.get('requested_through')==base_through,'alfred_recheck_original_scope')
+    dates=alfred_revision_dates(html,sid)
+    require(not any(base_through<day<=through for day in dates),'alfred_recheck_revision_found')
+    pages=[unpacked(lake.get_bytes(obj)) for obj in entry['raw_objects']]
+    rows=parse_alfred(pages,sid,start,base_through,entry['retrieved_at'])
+    selected={day for day in dates if day<=base_through}
+    latest=max(row['vintage_date'] for row in rows)
+    lookback=(date.fromisoformat(base_through)-timedelta(days=120)).isoformat()
+    known_recent={row['vintage_date'] for row in rows if row['vintage_date']>=lookback}
+    require(dates[0]<=start and selected and max(selected)==latest and known_recent<=selected,
+            'alfred_recheck_latest_vintage')
+    normalized=b''.join(encoded({key:value for key,value in row.items() if key!='retrieved_at'})
+                        for row in rows)
+    require(normalized==unpacked(lake.get_bytes(entry['normalized'])),'alfred_recheck_original_replay')
+    return pages,rows
+
+
+def guard_alfred_recheck_catalog(parent, catalog, request):
+    require(parent==request['expected_parent'] and digest(encoded(catalog))==request['expected_catalog']
+            and catalog['config'].get('hybrid_refresh') is None
+            and catalog['config']['through']==request['through'],'alfred_recheck_parent')
+
+
+def recheck_retained_alfred(lake, request, *, budget=None):
+    """Prepare a successor from complete no-change evidence, keeping every original clock."""
+    guard_alfred_recheck_catalog(lake.parent,lake.catalog,request)
+    require(lake.catalog==lake.before and not lake.pending,'alfred_recheck_parent')
+    commit=json.loads(lake.read_hash('commits',lake.parent))
+    require(lake.verified_execution(allow_missing=True) is None,'alfred_recheck_existing_execution')
+    source=copy.copy(lake)
+    source.parent=commit['parent']
+    base_commit=json.loads(source.read_hash('commits',source.parent))
+    source.catalog=json.loads(source.read_hash('catalogs',base_commit['catalog']))
+    base=source.verified_execution()
+    require(base['execution_receipt_sha256']==request['base_execution']
+            and base['study_recomputed_from_drive'] is True
+            and {'macro-evaluation.json','engine-context.json'}<=set(base['reports']),
+            'alfred_recheck_base_execution')
+    config=lake.catalog['config']
+    require(config['macro_start']==source.catalog['config']['macro_start'],'alfred_recheck_catalog_scope')
+    through=config['through']
+    originals={}
+    for sid in STUDY_ALFRED:
+        key='alfred/'+sid
+        entry=lake.catalog['datasets'][key]
+        prior=source.catalog['datasets'][key]
+        require(entry['status']=='STALE_RETAINED' and prior['status'] in ('COLLECTED','UNCHANGED')
+                and all(entry[field]==prior[field] for field in ('raw_objects','normalized','retrieved_at',
+                                                               'requested_start','requested_through')),
+                'alfred_recheck_stale_binding')
+        originals[sid]=entry
+    captures={}
+    meter=dict(reserved_provider_gets=0,reserved_provider_bytes=0,returned_body_bytes=0)
+    for sid,entry in originals.items():
+        require(hybrid_clock(utc_now())<hybrid_clock(request['expires_at']),'alfred_recheck_expired')
+        if budget is not None:
+            budget.provider(1,ALFRED_RECHECK_RESERVED_BYTES)
+        meter['reserved_provider_gets']+=1
+        meter['reserved_provider_bytes']+=ALFRED_RECHECK_RESERVED_BYTES
+        try:
+            html,checked=fetch_alfred_revision_list(sid)
+            meter['returned_body_bytes']+=len(html)
+            if budget is not None:
+                budget.returned_bytes+=len(html)
+                budget.check()
+            alfred_recheck_rows(lake,sid,entry,config['macro_start'],entry['requested_through'],
+                                through,html,checked)
+            captures[sid]=(html,checked)
+        finally:
+            print('ALFRED_RECHECK_METER '+json.dumps(meter,sort_keys=True),flush=True)
+    for sid,(html,checked) in captures.items():
+        key='alfred/'+sid
+        entry=dict(originals[sid])
+        earlier=entry.get('alfred_recheck',{}).get('object_sha256')
+        previous_failure=entry.pop('last_failure',None)
+        entry.pop('failure_started_at',None)
+        proof=lake.object(packed(html))
+        objects=[obj for obj in entry['objects'] if obj!=earlier]
+        lake.catalog['datasets'][key]=dict(entry,status='UNCHANGED',checked_at=checked,changed=False,
+            objects=objects+[proof],alfred_recheck=dict(method='OFFICIAL_REVISION_LIST',
+                verified_through=through,object_sha256=proof,previous_failure=previous_failure))
+    return meter
 
 
 def collect_scoped_alfred(lake, request):
@@ -2169,13 +2349,21 @@ def analyze_restored(lake, root, start, through):
     registry_raw=REGISTRY.read_bytes()
     exclusive(store/'registries'/(digest(registry_raw)+'.json'),registry_raw)
     receipts=[]
-    for mode,ids in [('current',CURRENT),('alfred',['UNRATE','PAYEMS','CPIAUCSL'])]:
+    for mode,ids in [('current',CURRENT),('alfred',STUDY_ALFRED)]:
         sources=[]
         for sid in ids:
             entry=lake.catalog['datasets'][mode+'/'+sid]
             require(entry['status'] in ('COLLECTED','UNCHANGED'),'study_required_source_blocked')
-            raw_pages=[unpacked(lake.get_bytes(sha)) for sha in entry['raw_objects']]
             retrieved=entry['retrieved_at']
+            proof=entry.get('alfred_recheck') if mode=='alfred' else None
+            if proof is not None:
+                require(proof.get('method')=='OFFICIAL_REVISION_LIST'
+                        and proof.get('verified_through')==through
+                        and proof.get('object_sha256') in entry['objects'],'alfred_recheck_study_binding')
+                raw_pages,rows=alfred_recheck_rows(lake,sid,entry,start,entry['requested_through'],through,
+                    unpacked(lake.get_bytes(proof['object_sha256'])),entry['checked_at'])
+            else:
+                raw_pages=[unpacked(lake.get_bytes(sha)) for sha in entry['raw_objects']]
             if mode=='current':
                 rows,_=parse_current(raw_pages,sid,start,through,retrieved)
                 if entry.get('retained_expired_provider_rows'):
@@ -2184,7 +2372,7 @@ def analyze_restored(lake, root, start, through):
                     rows=lake.get_records(mode+'/'+sid)
                     rows=[dict(r,retrieved_at=r.get('source_retrieved_at',retrieved),
                                available_at=r.get('source_retrieved_at',retrieved)) for r in rows]
-            else: rows=parse_alfred(raw_pages,sid,start,through,retrieved)
+            elif proof is None: rows=parse_alfred(raw_pages,sid,start,through,retrieved)
             raw_hashes=[]
             for raw in raw_pages:
                 sha=digest(raw); exclusive(store/'objects'/sha,raw); raw_hashes.append(sha)
@@ -2323,6 +2511,40 @@ def finalization_mode(commit_sha256, catalog_sha256, source_head_sha):
             and all(re.fullmatch('[a-f0-9]{64}',v) is not None for v in pins[:2])
             and re.fullmatch('[a-f0-9]{40}',pins[2]) is not None,'finalization_pins_required')
     return True
+
+
+def required_alfred_hold(catalog, now):
+    """Describe a diagnostic hold. It cannot qualify an input or reset on retry."""
+    datasets=catalog['datasets']
+    blocked={key:datasets[key] for key in ('alfred/'+sid for sid in STUDY_ALFRED)
+             if key in datasets and datasets[key]['status'] in ('STALE_RETAINED','BLOCKED')}
+    if not blocked:
+        return None
+    first=min(hybrid_clock(entry.get('failure_started_at') or entry['checked_at'])
+              for entry in blocked.values())
+    expires=first+timedelta(hours=48)
+    require(first<=now,'alfred_hold_future_clock')
+    return dict(schema='long-history-alfred-hold-v1',
+        status='VERIFICATION_PENDING' if now<expires else 'VERIFICATION_EXPIRED',
+        first_failure_at=first.isoformat(),expires_at=expires.isoformat(),
+        affected={key:dict(status=entry['status'],reason=entry.get('last_failure'),
+                           original_retrieved_at=entry.get('retrieved_at')) for key,entry in blocked.items()},
+        study_ready=False,eligible_for_selector=False)
+
+
+def guard_finalization_catalog(parent, catalog, args, reports):
+    """Surface proof and stop a known blocked legacy study before reading its packs."""
+    require(parent==args.finalize_commit_sha256,'finalization_head_mismatch')
+    require(digest(encoded(catalog))==args.finalize_catalog_sha256,'finalization_catalog_mismatch')
+    require(catalog.get('code_sha')==args.source_head_sha,'finalization_source_code_mismatch')
+    if catalog['config'].get('hybrid_refresh') is not None:
+        return
+    hold=required_alfred_hold(catalog,hybrid_clock(utc_now()))
+    if hold is not None:
+        require(not any(reports.iterdir()),'finalization_report_directory_not_empty')
+        hold.update(commit_sha256=parent,catalog_sha256=args.finalize_catalog_sha256)
+        exclusive(reports/'alfred-study-hold.json',encoded(hold))
+        raise ValueError('finalization_study_not_complete')
 
 
 def finalize_existing(lake, args, reports):
@@ -2487,20 +2709,48 @@ def main():
     if scoped:
         with Path(args.scoped_alfred_request).open('rb') as stream:
             request=scoped_alfred_request(stream.read(16385),args.scoped_alfred_request_sha256)
+    recheck=scoped and request['schema']==ALFRED_RECHECK_SCHEMA
+    approval=None
+    if recheck:
+        approval=authorize_alfred_recheck(request,args.scoped_alfred_request_sha256,
+                                          os.environ.get('SCOPED_ALFRED_OWNER'))
     reports=Path(args.report_dir); reports.mkdir(parents=True,exist_ok=True)
+    if recheck:
+        caps=dict(request['drive_budget'],provider_gets=request['provider_gets'],
+                  provider_bytes=request['provider_bytes'])
+        budget=HybridBudget(dict(budget=caps,expires_at=request['expires_at']))
+        from tools.alpaca_sip_campaign import RuntimeMeter
+        try:
+            with RuntimeMeter.process_deadline(budget):
+                return run_legacy_history(args,reports,finalizing,scoped,request,approval,budget=budget)
+        finally:
+            print('ALFRED_RECHECK_FINAL_METER '+json.dumps(budget.summary(),sort_keys=True),flush=True)
+    return run_legacy_history(args,reports,finalizing,scoped,request,approval)
+
+
+def run_legacy_history(args,reports,finalizing,scoped,request,approval,*,budget=None):
     # A separate local temp root avoids concurrent collection touching a previous
     # verified source bundle. Network destination is the configured research lane.
-    transport=RcloneTransport(args.remote)
-    transport.call('mkdir',transport.path(f'{PREFIX}/commits'))
+    transport=AlfredRecheckTransport(args.remote,budget) if budget is not None else RcloneTransport(args.remote)
+    if not finalizing and budget is None:
+        transport.call('mkdir',transport.path(f'{PREFIX}/commits'))
     with _history_phase('INITIAL_RESTORE'):
-        lake=Lake(transport,args.workspace)
+        if finalizing:
+            lake=Lake(transport,args.workspace,catalog_check=
+                      lambda parent,catalog: guard_finalization_catalog(parent,catalog,args,reports))
+        elif budget is not None:
+            lake=Lake(transport,args.workspace,catalog_check=
+                      lambda parent,catalog: guard_alfred_recheck_catalog(parent,catalog,request))
+        else:
+            lake=Lake(transport,args.workspace)
     if finalizing:
         return finalize_existing(lake,args,reports)
     if scoped:
         # The existing workflow's single-writer concurrency and full history
         # verification also apply here. Publish independently rechecks staleness.
         with _history_phase('MACRO_COLLECTION'):
-            meter=collect_scoped_alfred(lake,request)
+            meter=(recheck_retained_alfred(lake,request,budget=budget) if budget is not None
+                   else collect_scoped_alfred(lake,request))
         config=copy.deepcopy(lake.before['config'])
         # A separately scoped ALFRED run is not a continuation authorization for
         # the previous financial hybrid family. Its old record stays in history.
@@ -2515,8 +2765,11 @@ def main():
             result=lake.publish(args.run_id,config)
         with _history_phase('CLEAN_CONSUMER_RESTORE',commit_sha256=result['commit_sha256'],catalog_sha256=result['catalog_sha256']):
             consumer=Lake(transport,Path(args.workspace)/'clean-consumer')
+        recovery=(dict(schema='long-history-alfred-recheck-recovery-v1',repaired_parent=request['expected_parent'],
+                       request_sha256=args.scoped_alfred_request_sha256,approval=approval)
+                  if budget is not None else None)
         return complete_consumer(consumer,result,reports,args.workspace,run_id=args.run_id,
-            macro_start=config['macro_start'],through=config['through'],report=report)
+            macro_start=config['macro_start'],through=config['through'],report=report,recovery=recovery)
     through=date.today().isoformat()
     config=dict(macro_start=args.macro_start,financial_start=args.financial_start,through=through,
         cohort_sha256=COHORT_SHA,archives=list(ARCHIVES),countries=list(COUNTRIES),

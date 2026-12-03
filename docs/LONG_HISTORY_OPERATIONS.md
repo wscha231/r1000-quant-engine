@@ -365,6 +365,32 @@ hash/restore, successful publication and non-cancellation partial-study I/O
 remain unchanged. The already-declared sparse checkout contains the existing
 Refused module and its dependencies; no new collector or dependency is added.
 
+## Required ALFRED outage and no-revision recovery
+
+A held legacy study stops after checking its pinned commit and catalog, before
+it reads archived packs. The temporary diagnostic ends 48 hours after the first
+failure. A failed retry preserves that clock. The hold publishes neither a
+durable execution nor a macro or selector input. Independently qualified
+consumers keep using their own contracts.
+
+When the three study archives `UNRATE`, `PAYEMS`, and `CPIAUCSL` have retained
+bytes, the existing scoped workflow can run one `long-history-alfred-recheck-v1`
+request. The request binds the live code, current commit and catalog, the
+immediate preceding successful study receipt, provider and Drive ceilings,
+rights digest and expiry. An unedited #448 OWNER receipt binds that exact
+request. Failed and successful requests consume the same execution identity.
+
+Each of the three official ALFRED download forms provides its revision dates.
+The producer hashes and retains those pages privately, checks the archive's
+known recent dates, and requires the requested through date to have already
+closed in America/Chicago. Any revision inside the gap stops this path before
+publication. A successor with verified no-change evidence keeps the original
+observation data, normalized hashes, first availability and collection clock.
+It records the effective recheck cutoff separately. A clean consumer
+independently replays the originals and the official control before issuing
+the study receipt. Whole-catalog PARTIAL quality remains visible and the
+research selector receives no new authority.
+
 ## Scoped missing-only ALFRED preparation — 2026-11-09
 
 The existing Lake CLI and existing history workflow accept an optional exact

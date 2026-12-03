@@ -12409,3 +12409,8 @@ The early-cycle gate gave identical positive credit to missing and observed-flat
   from numeric coverage before interpreting feature or return counts.
   Exercise duration inputs through the Parquet reader as well as in memory.
   Count them as missing economic data only in diagnostics after budget checks.
+
+
+## 2026-12-03 KST — Confirm ALFRED vintage freshness before restoring packs
+
+- G45 read 109,329 SQL rows before the study rejected three retained ALFRED archives. The official revision controls listed no changes from November 29 through December 2, and all three prior original bodies were verified against the normalized bytes. Keep the original clocks and require a new, separately authorized successor for checked reuse. The diagnostic hold expires after 48 hours and issues no study or selector admission.
