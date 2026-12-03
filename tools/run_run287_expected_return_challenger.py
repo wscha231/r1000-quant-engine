@@ -465,35 +465,14 @@ def _binding_local_file(root: Path, relative: str, limit: int) -> Path:
     return path
 
 
-def load_pre_fit_binding(args: argparse.Namespace, contract: Mapping[str, Any]):
-    """Only explicit local inputs; validate limits/hashes before decoding."""
-    path = repo_path(args.input_binding)
-    expected = getattr(args, "expected_input_binding_sha256", None)
-    _binding_need(type(expected) is str and SHA256_RE.fullmatch(expected) is not None, "expected_binding_hash_required")
-    _binding_need(path.is_file() and not any(p.is_symlink() for p in (path, *path.parents)) and
-                  0 < path.stat().st_size <= PRE_FIT_MAX_FILE, "binding_file_bounds")
-    raw = path.read_bytes()
-    _binding_need(hashlib.sha256(raw).hexdigest() == expected, "binding_hash")
-    binding = _binding_json(raw)
-    root = repo_path(getattr(args, "input_binding_root", None) or path.parent)
-    _binding_need(root.is_dir() and not root.is_symlink(), "binding_root")
-    feature = repo_path(args.feature_store)
+def validate_pre_fit_feature_path(feature):
     _binding_need(feature.is_file() and not any(p.is_symlink() for p in (feature, *feature.parents)) and
                   0 < feature.stat().st_size <= PRE_FIT_MAX_FEATURE_STORE, "feature_store_bounds")
-    # Check every declared path/budget before reading any referenced body.
-    _binding_need(type(binding.get("refs")) is dict and set(binding["refs"]) == PRE_FIT_ROLES, "reference_roles")
-    _binding_need(all(type(ref) is dict and type(ref.get("bytes")) is int and
-                      0 < ref["bytes"] <= PRE_FIT_MAX_FILE for ref in binding["refs"].values()) and
-                  sum(ref["bytes"] for ref in binding["refs"].values()) <= PRE_FIT_MAX_TOTAL, "reference_total_budget")
-    paths = {role: _binding_local_file(root, ref["path"], PRE_FIT_MAX_FILE)
-             for role, ref in binding["refs"].items()}
-    cache = {}
-    for role, local in paths.items():
-        with local.open("rb") as stream:
-            raw = stream.read(PRE_FIT_MAX_FILE + 1)
-        _binding_need(len(raw) == binding["refs"][role]["bytes"], "reference_bytes:" + role)
-        cache[role] = raw
-    resolver = lambda ref: cache[next(role for role, value in binding["refs"].items() if value == ref)]
+
+
+def read_pre_fit_feature_store(feature, contract, expected_sha256):
+    """Verify and project the same bounded Parquet bytes used in pre-fit."""
+    validate_pre_fit_feature_path(feature)
     # Compressed length does not bound decoded allocation. Inspect the existing
     # Parquet footer and project only the immutable V1 inputs before reading.
     import pyarrow as pa
@@ -502,7 +481,7 @@ def load_pre_fit_binding(args: argparse.Namespace, contract: Mapping[str, Any]):
     with feature.open("rb") as stream:
         feature_raw = stream.read(PRE_FIT_MAX_FEATURE_STORE + 1)
     _binding_need(0 < len(feature_raw) <= PRE_FIT_MAX_FEATURE_STORE and
-                  hashlib.sha256(feature_raw).hexdigest() == binding["feature_store_sha256"],
+                  hashlib.sha256(feature_raw).hexdigest() == expected_sha256,
                   "feature_store_hash")
     # Decode exactly the bounded buffer whose hash was checked, not a second
     # mutable pathname read after the footer/row verification.
@@ -557,8 +536,44 @@ def load_pre_fit_binding(args: argparse.Namespace, contract: Mapping[str, Any]):
         frame = table.to_pandas()
     finally:
         parquet.close()
+    return frame, hashlib.sha256(feature_raw).hexdigest()
+
+
+def load_pre_fit_binding(args: argparse.Namespace, contract: Mapping[str, Any]):
+    """Only explicit local inputs; validate limits/hashes before decoding."""
+    path = repo_path(args.input_binding)
+    expected = getattr(args, "expected_input_binding_sha256", None)
+    _binding_need(type(expected) is str and SHA256_RE.fullmatch(expected) is not None, "expected_binding_hash_required")
+    _binding_need(path.is_file() and not any(p.is_symlink() for p in (path, *path.parents)) and
+                  0 < path.stat().st_size <= PRE_FIT_MAX_FILE, "binding_file_bounds")
+    raw = path.read_bytes()
+    _binding_need(hashlib.sha256(raw).hexdigest() == expected, "binding_hash")
+    binding = _binding_json(raw)
+    diagnostic_hash = getattr(args, "expected_feature_store_sha256", None)
+    if diagnostic_hash is not None:
+        _binding_need(binding.get("feature_store_sha256") == diagnostic_hash, "diagnostic_binding_feature_store_mismatch")
+    root = repo_path(getattr(args, "input_binding_root", None) or path.parent)
+    _binding_need(root.is_dir() and not root.is_symlink(), "binding_root")
+    feature = repo_path(args.feature_store)
+    validate_pre_fit_feature_path(feature)
+    # Check every declared path/budget before reading any referenced body.
+    _binding_need(type(binding.get("refs")) is dict and set(binding["refs"]) == PRE_FIT_ROLES, "reference_roles")
+    _binding_need(all(type(ref) is dict and type(ref.get("bytes")) is int and
+                      0 < ref["bytes"] <= PRE_FIT_MAX_FILE for ref in binding["refs"].values()) and
+                  sum(ref["bytes"] for ref in binding["refs"].values()) <= PRE_FIT_MAX_TOTAL, "reference_total_budget")
+    paths = {role: _binding_local_file(root, ref["path"], PRE_FIT_MAX_FILE)
+             for role, ref in binding["refs"].items()}
+    cache = {}
+    for role, local in paths.items():
+        with local.open("rb") as stream:
+            raw = stream.read(PRE_FIT_MAX_FILE + 1)
+        _binding_need(len(raw) == binding["refs"][role]["bytes"], "reference_bytes:" + role)
+        cache[role] = raw
+    resolver = lambda ref: cache[next(role for role, value in binding["refs"].items() if value == ref)]
+    frame, feature_sha256 = read_pre_fit_feature_store(feature, contract,
+                                                       binding["feature_store_sha256"])
     result = validate_pre_fit_binding(frame, binding, contract,
-        feature_store_sha256=hashlib.sha256(feature_raw).hexdigest(), artifact_resolver=resolver)
+        feature_store_sha256=feature_sha256, artifact_resolver=resolver)
     _binding_need(binding["code_sha"] == git_head() and
                   Path(__file__).read_bytes() == git_blob_bytes(binding["code_sha"],
                       "tools/run_run287_expected_return_challenger.py"), "consumer_code_identity")
@@ -3211,9 +3226,145 @@ def blocked_artifacts(
     return summary
 
 
+def pre_fit_eligibility_diagnostics(frame, contract, *, decision, binding=None, reader_replay=False):
+    """Count overlapping missing evidence on the whole feature-store denominator."""
+    index = pd.RangeIndex(len(frame))
+    frame = frame.reset_index(drop=True)
+    dates = pd.to_datetime(frame["feature_date"], errors="coerce").dt.normalize()
+    tickers = frame["ticker"].astype("string").str.strip().str.upper().str.replace(".", "-", regex=False)
+    has_key = (tickers.notna() & tickers.ne("") & dates.notna()).fillna(False)
+    as_of = _v2_h1_last_completed_nyse_session(decision)
+    within_cutoff = dates.le(as_of)
+    bound_keys = set()
+    if binding:
+        bound_keys = {(row["feature_date"], row["ticker"]) for row in binding["labels"]}
+    keys = list(zip(dates.dt.strftime("%Y-%m-%d"), tickers.fillna("")))
+    bound_rows = pd.Series((key in bound_keys for key in keys), index=index, dtype=bool)
+    verified_rows = bound_rows & reader_replay
+    # Current V1 proof checks an original decision record, but does not
+    # independently certify the complete historical selection universe.
+    universe_rows = bound_rows & bool(binding and binding["universe_completeness_certified"])
+    # These are coverage diagnostics. Feature nulls still follow the original
+    # model's transform/eligibility rules.
+    def numeric_available(column, *, return_value=False):
+        if column not in frame:
+            return pd.Series(False, index=index)
+        values = pd.to_numeric(frame[column], errors="coerce").replace([np.inf, -np.inf], np.nan)
+        not_boolean = frame[column].map(lambda value: not isinstance(value, (bool, np.bool_)))
+        return values.notna() & not_boolean & (values.ge(-1) if return_value else True)
+
+    by_horizon = {}
+    for horizon in HORIZONS:
+        key = str(horizon)
+        spec = contract["horizons"][key]
+        missing_columns = [column for column in contract["features"][key] if column not in frame]
+        feature_masks = {column: numeric_available(column) for column in contract["features"][key]}
+        feature_counts = {column: int(mask.sum()) for column, mask in feature_masks.items()}
+        features_observed = pd.DataFrame(feature_masks, index=index).all(axis=1)
+        mature = {(row["feature_date"], row["ticker"]) for row in (binding or {}).get("labels", [])
+                  if row["horizon"] == horizon and row["training_eligible"]}
+        mature_rows = pd.Series((key in mature for key in keys), index=index, dtype=bool)
+        stock = numeric_available(spec["stock_return"], return_value=True)
+        benchmark = numeric_available(spec["benchmark_return"], return_value=True)
+        # A number in a research column is never proof of the required total-return basis.
+        stock_end_col, spy_end_col = spec["stock_label_end"], spec["benchmark_label_end"]
+        stock_end = (pd.to_datetime(frame[stock_end_col], errors="coerce").notna()
+                     if stock_end_col in frame else pd.Series(False, index=index))
+        spy_end = (pd.to_datetime(frame[spy_end_col], errors="coerce").notna()
+                   if spy_end_col in frame else pd.Series(False, index=index))
+        gates = {
+            "security_identity_unverified": ~verified_rows,
+            "point_in_time_universe_unverified": ~universe_rows,
+            "filing_availability_or_pit_unverified": ~verified_rows,
+            "required_feature_value_missing": ~features_observed,
+            "stock_total_return_unverified": ~(stock & stock_end & mature_rows & verified_rows),
+            "spy_total_return_unverified": ~(benchmark & spy_end & mature_rows & verified_rows),
+            # Price endpoint replay does not certify the entire lifecycle history.
+            "corporate_actions_or_delisting_unverified": pd.Series(True, index=index),
+            "training_rights_unverified": ~verified_rows,
+            "binding_or_independent_approval_unverified": ~verified_rows,
+            "label_maturity_or_embargo_unverified": ~mature_rows,
+            "invalid_or_outside_decision_scope": ~(has_key & within_cutoff),
+        }
+        matrix = pd.DataFrame(gates, index=index)
+        counts = matrix.sum(axis=1)
+        categories = list(gates)
+        combinations = [{"reasons": [name for name, active in zip(categories, flags) if active],
+                         "rows": int(count)}
+                        for flags, count in matrix.value_counts(sort=False).items()]
+        cohort = dates.loc[mature_rows]
+        recent = cohort[cohort >= as_of - pd.DateOffset(months=contract["model"]["recent_history_months"])]
+        min_rows = contract["model"]["minimum_training_rows"]
+        min_dates = contract["model"]["minimum_training_decision_dates"]
+        by_horizon[key] = {
+            "rows_by_reason": {name: int(matrix[name].sum()) for name in categories},
+            "rows_with_multiple_reasons": int(counts.gt(1).sum()),
+            "rows_with_all_evidence": int(counts.eq(0).sum()),
+            "rows_passing_pre_fit_checks_except_unsupported_proofs": int(
+                (~matrix.drop(columns=["point_in_time_universe_unverified",
+                                      "corporate_actions_or_delisting_unverified"]).any(axis=1)).sum()),
+            "reason_combinations": combinations,
+            "value_coverage": {"feature_nonmissing_rows": feature_counts, "complete_feature_rows": int(features_observed.sum()),
+                               "missing_feature_columns": missing_columns,
+                               "numeric_stock_return_rows": int(stock.sum()), "stock_endpoint_rows": int((stock & stock_end).sum()),
+                               "numeric_spy_return_rows": int(benchmark.sum()), "spy_endpoint_rows": int((benchmark & spy_end).sum())},
+            "pre_fit_metadata_maturity": {"rows": len(cohort), "decision_dates": cohort.nunique(),
+                                          "recent_rows": len(recent), "recent_decision_dates": recent.nunique(),
+                                          "minimum_rows": min_rows, "minimum_decision_dates": min_dates,
+                                          "minimum_met": len(cohort) >= min_rows and cohort.nunique() >= min_dates,
+                                          "recent_minimum_met": len(recent) >= min_rows and recent.nunique() >= min_dates},
+        }
+    return {"schema_version": "run287-pre-fit-eligibility-diagnostics-v1",
+            "scope": "COVERAGE_AND_EXISTING_PROOF_OBSERVATION_ONLY", "decision_at": decision.isoformat(),
+            "decision_session": as_of.date().isoformat(), "denominator_rows": len(frame),
+            "distinct_tickers": int(tickers[has_key].nunique()), "distinct_decision_dates": int(dates.nunique()),
+            "rows_outside_decision_session": int((dates.notna() & ~within_cutoff).sum()),
+            "rows_without_ticker_date": int((~has_key).sum()), "by_horizon": by_horizon,
+            "proofs_not_certified_by_current_v1_pre_fit": ["complete_point_in_time_universe",
+                                                          "full_corporate_action_and_delisting_history"],
+            "input_readiness_blockers": input_readiness(frame, contract),
+            "model_fit_executed": False, "training_admission_granted": False}
+
+
+def run_pre_fit_diagnostics(args, contract):
+    decision = _v2_h1_aware_stamp(args.decision_at)
+    _binding_need(decision <= _v2_h1_observed_at(), "future_decision")
+    frame, checksum = read_pre_fit_feature_store(repo_path(args.feature_store), contract,
+                                                 args.expected_feature_store_sha256)
+    _binding_need({"feature_date", "ticker"} <= set(frame.columns), "diagnostic_denominator_keys")
+    binding, replay = None, False
+    gate = "NO_BINDING_SUPPLIED"
+    if args.input_binding:
+        try:
+            _, binding = load_pre_fit_binding(args, contract)
+            _binding_need(_binding_stamp(binding["decision_time"]) == decision, "diagnostic_binding_cutoff_mismatch")
+            gate = "METADATA_VERIFIED_READER_NOT_REPLAYED"
+        except (OSError, ValueError, KeyError, TypeError, ImportError, RecursionError, OverflowError) as exc:
+            binding = None
+            gate = "BINDING_BLOCKED:" + re.sub(r"[^A-Za-z0-9_.:,=-]+", "_", str(exc))[:180]
+        if binding and args.reader_root:
+            try:
+                receipts = replay_pre_fit_training_sources(binding, args.reader_root)
+                replay = (binding["schema"] in PRE_FIT_HISTORICAL_SCHEMAS and bool(receipts)
+                          and bool(receipts[0].get("training_review_sha256")))
+                gate = "REVIEWED_READER_REPLAY_VERIFIED" if replay else "NO_HISTORICAL_TRAINING_RELEASE"
+            except (OSError, ValueError, KeyError, TypeError, ImportError, RecursionError, OverflowError) as exc:
+                gate = "READER_BLOCKED:" + re.sub(r"[^A-Za-z0-9_.:,=-]+", "_", str(exc))[:180]
+    result = pre_fit_eligibility_diagnostics(frame, contract, decision=decision, binding=binding, reader_replay=replay)
+    result.update(feature_store_sha256=checksum, contract_sha256=EXPECTED_CONTRACT_SHA256,
+                  binding_or_reader_result=gate, status="PREFIT_DIAGNOSTICS_COMPLETE")
+    output = repo_path(args.output_dir)
+    output.mkdir(parents=True, exist_ok=True)
+    with (output / "pre_fit_eligibility_diagnostics.json").open("x", encoding="utf-8", newline="\n") as stream:
+        stream.write(json.dumps(result, sort_keys=True, indent=2, allow_nan=False) + "\n")
+    return result
+
+
 def run(args: argparse.Namespace) -> dict[str, Any]:
     if getattr(args, "calendar_exposure_audit", False):
         return run_calendar_exposure_audit(args)
+    if getattr(args, "pre_fit_diagnostics_only", False):
+        return run_pre_fit_diagnostics(args, validate_contract(read_json(repo_path(args.contract))))
     output_dir = repo_path(args.output_dir)
     output_dir.mkdir(parents=True, exist_ok=True)
     contract_path = repo_path(args.contract)
@@ -3782,7 +3933,7 @@ def run_calendar_exposure_audit(args: argparse.Namespace) -> dict[str, Any]:
     # train a model or use calendar consistency to open any existing gate.
     disallowed = ("feature_store", "u0_census", "u0_accepted_evidence", "u0_accepted_artifact_id",
                   "input_binding", "expected_input_binding_sha256", "input_binding_root", "reader_root",
-                  "stock_leader_family", "pre_fit_only")
+                  "stock_leader_family", "pre_fit_only", "pre_fit_diagnostics_only", "expected_feature_store_sha256")
     if any(getattr(args, key, None) for key in disallowed):
         raise ValueError("calendar_exposure_audit_excludes_training_inputs")
     result = audit_calendar_12m_exposure(
@@ -3814,18 +3965,31 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--reader-root", help="Existing local immutable Source transport; training replay only")
     parser.add_argument("--stock-leader-family", action="store_true", help="Require binding/hash before the existing V1 gates")
     parser.add_argument("--pre-fit-only", action="store_true", help="Offline metadata binding only: no GH/Reader/fit")
+    parser.add_argument("--pre-fit-diagnostics-only", action="store_true",
+                        help="Read-only per-horizon coverage and proof diagnostics, no fitting")
+    parser.add_argument("--expected-feature-store-sha256", help="Exact Parquet hash for diagnostics-only mode")
     parser.add_argument("--calendar-exposure-audit", action="store_true", help="Calendar-only A5/ER period comparison; no data or fit")
-    parser.add_argument("--decision-at", help="Explicit aware cutoff for --calendar-exposure-audit only")
+    parser.add_argument("--decision-at", help="Explicit aware cutoff for calendar or eligibility diagnostics")
     args = parser.parse_args()
     if args.calendar_exposure_audit:
         if not args.decision_at or args.contract != "docs/run287_expected_return_challenger_contract.json":
             parser.error("calendar audit requires --decision-at and uses its own pinned contract")
         if any(getattr(args, key) for key in ("feature_store", "u0_census", "u0_accepted_evidence",
                 "u0_accepted_artifact_id", "input_binding", "expected_input_binding_sha256",
-                "input_binding_root", "reader_root", "stock_leader_family", "pre_fit_only")):
+                "input_binding_root", "reader_root", "stock_leader_family", "pre_fit_only",
+                "pre_fit_diagnostics_only", "expected_feature_store_sha256")):
             parser.error("calendar audit excludes all feature/Source/training inputs")
         return args
-    if not args.feature_store or args.decision_at:
+    if args.pre_fit_diagnostics_only:
+        if (not args.feature_store or not args.decision_at or
+                not SHA256_RE.fullmatch(args.expected_feature_store_sha256 or "")
+                or any((args.u0_census, args.u0_accepted_evidence, args.u0_accepted_artifact_id,
+                        args.stock_leader_family, args.pre_fit_only))
+                or bool(args.input_binding) != bool(args.expected_input_binding_sha256)
+                or (args.reader_root or args.input_binding_root) and not args.input_binding):
+            parser.error("eligibility diagnostics require feature store, SHA-256 and cutoff; optional exact binding")
+        return args
+    if not args.feature_store or args.decision_at or args.expected_feature_store_sha256:
         parser.error("normal/pre-fit mode requires --feature-store; --decision-at is calendar-audit only")
     if (args.stock_leader_family or args.pre_fit_only or args.input_binding) and not (
             args.input_binding and args.expected_input_binding_sha256):

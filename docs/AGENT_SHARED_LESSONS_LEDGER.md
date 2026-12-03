@@ -12392,3 +12392,14 @@ The early-cycle gate gave identical positive credit to missing and observed-flat
 - A later signal can still leave the book entirely in cash until its actual
   legacy fill. Preserve the intervening NYSE marks without adding cash journal
   entries or allowing a delayed price through exact-next-close validation.
+
+### 2026-12-02 — Preserve the pre-fit evidence denominator
+
+- The 53,061-row projection has 837 complete feature rows, numeric stock
+  research values, and zero SPY labels. Reuse the bounded V1 reader and count
+  overlapping proof gaps separately from observed values. Verify that every
+  optional binding targets the same feature hash and cutoff. Diagnostics
+  never authenticate universe completeness, fit a model, or admit a release.
+- Independent exact-head review caught a dotted share-class symbol missing its
+  already verified binding. Match the original dot-to-hyphen normalization in
+  diagnostics and keep the maturity/identity join regression.
