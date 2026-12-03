@@ -52,6 +52,13 @@ jobs:
           cache-dependency-path: requirements_github.txt
       - name: Install existing Source dependencies
         run: pip install -r requirements_github.txt
+      - name: Prepare existing Drive transport
+        run: |
+          if ! command -v rclone >/dev/null 2>&1; then
+            curl -fsSLo "$RUNNER_TEMP/a1-close-rclone.zip" https://downloads.rclone.org/rclone-current-linux-amd64.zip
+            unzip -q "$RUNNER_TEMP/a1-close-rclone.zip" -d "$RUNNER_TEMP/a1-close-rclone"
+            sudo install -m 0755 "$RUNNER_TEMP"/a1-close-rclone/rclone-*/rclone /usr/local/bin/rclone
+          fi
       - name: Replay original prices and publish reviewed completion
         env:
           ROOT_ID: ${{ inputs.root_id }}
