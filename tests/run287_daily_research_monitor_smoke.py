@@ -573,6 +573,7 @@ class ForwardContextTests(unittest.TestCase):
                 outcomes = {"Verify EODHD VIX source access": "success",
                             "Verify A1 breadth and benchmark prices": price, "monitor": native}
                 feed.probe_jobs = [dict(id=i, name=name, conclusion=value, status="completed",
+                                        completed_at=feed.probe["updated_at"],
                                         head_sha=feed.probe["head_sha"], run_id=3, run_attempt=1)
                                    for i, (name, value) in enumerate(outcomes.items(), 20) if value is not None]
                 result = self.collect("a4_forward", feed)
@@ -580,10 +581,13 @@ class ForwardContextTests(unittest.TestCase):
                 if expected == 2:
                     self.assertEqual(result["run"]["conclusion"], "failure")
                     self.assertEqual(result["excluded_vix_probe_runs"][0]["id"], 3)
-                    feed.probe_jobs[0]["run_id"] = 99
-                    invalid = self.collect("a4_forward", feed)
-                    self.assertNotIn("excluded_vix_probe_runs", invalid)
-                    self.assertNotEqual(invalid.get("run", {}).get("id"), 2)
+                    for field, bad in (("run_id", 99), ("id", feed.probe_jobs[1]["id"]),
+                                       ("completed_at", "2026-09-06T02:01:00Z")):
+                        with self.subTest(field=field), patch.dict(feed.probe_jobs[0], {field: bad}):
+                            invalid = self.collect("a4_forward", feed)
+                            self.assertNotIn("excluded_vix_probe_runs", invalid)
+                            self.assertEqual(invalid["run"]["id"], 3)
+                            self.assertEqual(invalid["status"], "BLOCKED_SOURCE")
 
     def managed_payload(self, *, date=None, blocked=False):
         auth = dict(source_admission=False, pit_verified=False, economic_authority=False)
