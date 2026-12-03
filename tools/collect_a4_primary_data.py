@@ -6,7 +6,6 @@ training policy or touches accepted account/ledger/model state.
 from __future__ import annotations
 
 import argparse
-from datetime import datetime, timedelta, timezone
 import json
 import os
 from pathlib import Path
@@ -151,12 +150,8 @@ def collect(output_dir, *, code_sha, fetcher=None, transport=None, existing_inpu
                 # The collection succeeds independently; the native risk report
                 # truthfully remains DATA_BLOCKED and does not use an old score.
                 pass
-        expiry = datetime.fromisoformat(cutoff) + timedelta(days=1)
-        supplier_end = market.native_supplier_expiry(entries)
-        if supplier_end is not None:
-            expiry = min(expiry, supplier_end)
         request = dict(schema=market.REQUEST_SCHEMA_V2, market='US', session=session, available_at=cutoff,
-            expires_at=expiry.isoformat(), inputs=entries)
+            expires_at=market.current_request_expiry(entries, cutoff), inputs=entries)
         raw = encoded(request)
         exclusive(inputs/'request.json', raw)
         exclusive(inputs/'request.sha256', digest(raw).encode('ascii'))

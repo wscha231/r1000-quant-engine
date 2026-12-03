@@ -137,7 +137,8 @@ class Review:
         market.need(observed <= claimed_time, "NATIVE_HANDOFF_SUPPLIER_BACKDATED_CLOCK")
         return "NATIVE_HANDOFF_SUPPLIER_RELEASE_LATE" if observed > decision_time else None
 
-    def require_candidate(self, manifest_pin, credit_pin, *, lineage, metrics, credit, session, cutoff):
+    def require_candidate(self, manifest_pin, credit_pin, *,
+                          lineage, metrics, credit_request, credit, session, cutoff):
         candidate = self.candidates.get((manifest_pin, credit_pin))
         market.need(candidate is not None, "NATIVE_HANDOFF_SUPPLIER_CANDIDATE_NOT_REVIEWED")
         proofs = candidate["publication"]
@@ -159,11 +160,18 @@ class Review:
             decision = market.clock.stamp(str(row["decision_time_utc"]))
             blockers.append(self.require_publication(proofs[name], sources[0]["source_sha256"],
                 str(row["source_observation_date"]), market.clock.stamp(str(row["available_from"])), decision))
-        credit_ids = {spec["source_id"] for spec, _ in credit}
-        market.need(proofs.keys() - COMPONENTS.keys() <= credit_ids,
+        credit_proofs = proofs.keys() - COMPONENTS.keys()
+        market.need(credit_pin is not None or not credit_proofs,
                     "NATIVE_HANDOFF_SUPPLIER_PUBLICATION_BINDING")
-        if credit_pin is not None:
-            market.need(credit_ids == SIDECARS.keys(), "NATIVE_HANDOFF_SUPPLIER_CREDIT_PAIR")
+        if credit_request is not None:
+            supplied = market.free.strict_json(credit_request)["inputs"]
+            expected = {spec["source_id"]: spec["sha256"] for spec in supplied
+                        if spec["kind"] in {"macro", "macro_v2"} and spec.get("source_id") in SIDECARS}
+            market.need(all(expected.get(key) == proofs[key]["original_sha256"] for key in credit_proofs),
+                        "NATIVE_HANDOFF_SUPPLIER_PUBLICATION_BINDING")
+        credit_ids = {spec["source_id"] for spec, _ in credit}
+        if credit_pin is not None and credit_ids != SIDECARS.keys():
+            blockers.append("NATIVE_HANDOFF_SUPPLIER_PUBLICATION_REQUIRED")
         for spec, body in credit:
             latest = liquidity.summarize(liquidity.parse_original(body, spec), cutoff)
             blockers.append(self.require_publication(proofs.get(spec["source_id"]), spec["sha256"],

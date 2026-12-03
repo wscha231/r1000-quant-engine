@@ -161,9 +161,12 @@ An approved alternate must pass the same full-packet, scope, publication
 and readiness checks. Pending, denied, conditional, inactive, expired or
 late input can select an independently approved alternate. Conflicting
 decisions using the same evidence, changed evidence, wrong original hash,
-and fabricated clocks fail closed. The selected review pin is bound to the
-derived request and preparation receipt. Both preparation and primary
-recollection cap the request at the earliest grant expiry. Collection and
+and fabricated clocks fail closed. A missing audit or supplemental member
+does not skip publication checks on the present Native operands or the
+original hashes declared by a present supplemental request. The selected
+review pin is bound to the derived request and preparation receipt. Native
+preparation, primary recollection and data-center replay cap the request at
+the earliest grant expiry. Collection and
 publication reject an expired reviewed packet. Evidence contents stay in the
 private restore directory. The current normalizer recognizes Cboe VIX and
 FRED-delivered ICE HY/IG. EODHD or direct ICE approval would require a

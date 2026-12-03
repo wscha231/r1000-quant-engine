@@ -628,7 +628,7 @@ def build(captures,*,cutoff,output_dir,transport=None,source_transport=None,prob
             native_state=dict(status='BLOCKED',operands=0,credit_originals=0,
                 blocker='NATIVE_REQUEST_BINDING_CLOCK_OR_ORIGINAL_NOT_VERIFIED')
     request=dict(schema=market.REQUEST_SCHEMA_V2,market='US',session=market.current_session(cutoff),available_at=cutoff,
-        expires_at=(now+timedelta(days=1)).isoformat(),inputs=entries)
+        expires_at=market.current_request_expiry(entries,cutoff),inputs=entries)
     raw=encoded(request);exclusive(inputs/'request.json',raw);exclusive(inputs/'request.sha256',digest(raw).encode('ascii'))
     core=all(selected.get(feed,{}).get('status')=='VERIFIED_BYTES_ONLY' for feed in collector.FEED_ORDER)
     report=market.load_report(inputs/'request.json',inputs,digest(raw),cutoff=cutoff) if core else market.blocked(
@@ -737,11 +737,19 @@ def build(captures,*,cutoff,output_dir,transport=None,source_transport=None,prob
                 'DATA_CENTER_INDEX_SESSION_OR_CLOCK_CHANGED')
         return checked_at
 
+    supplier_end = market.native_supplier_expiry(request['inputs'])
+
+    def supplier_boundary():
+        if supplier_end is not None:
+            p.check(p.clock(p.now()) < supplier_end, 'DATA_CENTER_SUPPLIER_AUTHORIZATION_EXPIRED')
+
     def write_verified(name,body,limit,error):
         if index_objects:index_boundary()
+        supplier_boundary()
         transport.write(name,body)
         if index_objects:index_boundary()
         p.check(p.read_object(transport,name,digest(body),limit)==body,error)
+        supplier_boundary()
         return index_boundary() if index_objects else None
 
     publication=[]
@@ -753,7 +761,9 @@ def build(captures,*,cutoff,output_dir,transport=None,source_transport=None,prob
                 for spec in request['inputs']:
                     if not collector.retained_source_input(spec):continue
                     body=market.bounded(inputs/market.safe_path(spec['path']),market.input_limit(spec))
-                    name=p.PREFIX+'/objects/'+spec['sha256'];transport.write(name,body)
+                    name=p.PREFIX+'/objects/'+spec['sha256']
+                    supplier_boundary()
+                    transport.write(name,body)
                     p.check(p.read_object(transport,name,spec['sha256'],market.input_limit(spec))==body,'DATA_CENTER_NATIVE_READBACK')
                 publication=collector.publish_analysis(transport,raw,encoded(report),cutoff=cutoff)
             for body in flow_objects:transport.write(p.PREFIX+'/objects/'+digest(body),body)
@@ -773,7 +783,8 @@ def build(captures,*,cutoff,output_dir,transport=None,source_transport=None,prob
     if transport is not None and index_objects:
         receipt['index_direction_verification_required']=True
     body=encoded(receipt)
-    if not receipt.get('index_direction_verification_required'):exclusive(root/'execution.json',body)
+    if not receipt.get('index_direction_verification_required') and (transport is None or supplier_end is None):
+        exclusive(root/'execution.json',body)
     if transport is not None:
         try:
             execution_sha=digest(body)
@@ -785,6 +796,8 @@ def build(captures,*,cutoff,output_dir,transport=None,source_transport=None,prob
                     session=observed['expected_session'],verified_at=verified_at))
                 write_verified(p.PREFIX+'/index-verifications/'+execution_sha+'.json',proof,4096,
                     'DATA_CENTER_INDEX_VERIFICATION_READBACK')
+                exclusive(root/'execution.json',body)
+            elif supplier_end is not None:
                 exclusive(root/'execution.json',body)
         except (ValueError,OSError,KeyError,TypeError,OverflowError,RecursionError):
             exclusive(root/'publication_failed.json',encoded(dict(stage='EXECUTION_RECEIPT',status='BLOCKED',execution_sha256=digest(body))))

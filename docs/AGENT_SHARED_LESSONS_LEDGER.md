@@ -12465,6 +12465,11 @@ The early-cycle gate gave identical positive credit to missing and observed-flat
   recoverable permission or timing refusal. Retain the earliest grant expiry
   across handoff, recollection and publication so a fresh derived request
   cannot extend the supplier window.
+- Use the same expiry calculation for all three A4 request builders,
+  including the data center. Its local execution marker follows successful
+  durable verification for a reviewed packet. Test the normal transport
+  path with an execution-pinned request; a local-only capture supplies
+  no trusted request pin to the data center.
 
 ## 2026-12-03 KST — Record the macro outage before downstream restore
 

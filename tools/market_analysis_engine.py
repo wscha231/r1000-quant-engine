@@ -106,6 +106,12 @@ def native_supplier_expiry(inputs):
     return next(iter(pins))[1]
 
 
+def current_request_expiry(inputs, cutoff):
+    ordinary = clock.stamp(cutoff) + timedelta(days=1)
+    supplier_end = native_supplier_expiry(inputs)
+    return (ordinary if supplier_end is None else min(ordinary, supplier_end)).isoformat()
+
+
 def verify_request(raw, expected_sha, cutoff, session):
     need(type(expected_sha) is str and re.fullmatch(r"[0-9a-f]{64}", expected_sha)
          and sha(raw) == expected_sha, "REQUEST_HASH_REQUIRED")

@@ -185,6 +185,16 @@ def prepare(source_root, expected_manifest_sha256, *, cutoff, output_dir,
         market.need(table.empty or (table["source_sha256"].eq(pins["source_lineage"]).all() and
             table["truth_class"].eq("FREE_PROXY").all()), "NATIVE_HANDOFF_ROW_LINEAGE_OR_TRUTH")
     assessment = market.native_risk(blobs, source_session, cutoff)
+    supplier_end, supplier_unavailable = None, None
+    if supplier_review is not None:
+        try:
+            supplier_end = supplier_review.require_candidate(expected_manifest_sha256,
+                current_credit_request_sha256, lineage=lineage, metrics=reviewed_metrics,
+                credit_request=credit_request, credit=credit, session=source_session, cutoff=cutoff)
+        except ValueError as exc:
+            if str(exc) not in supplier.UNAVAILABLE:
+                raise
+            supplier_unavailable = str(exc)
     market.need('source_audit' in pins, 'NATIVE_HANDOFF_OUTPUT_UNAVAILABLE')
     market.need(source_session == session, 'NATIVE_HANDOFF_SESSION_NOT_CURRENT')
     if credit_unavailable:
@@ -195,10 +205,8 @@ def prepare(source_root, expected_manifest_sha256, *, cutoff, output_dir,
             market.need({spec['source_id'] for spec, _ in credit} == collector.CREDIT_SOURCES,
                 'NATIVE_HANDOFF_FALLBACK_CREDIT_INCOMPLETE')
     market.need(assessment["status"] == "READY_RESEARCH_ONLY", "NATIVE_HANDOFF_TEN_AXIS_NOT_READY")
-    supplier_end = None
-    if supplier_review is not None:
-        supplier_end = supplier_review.require_candidate(expected_manifest_sha256, current_credit_request_sha256,
-            lineage=lineage, metrics=reviewed_metrics, credit=credit, session=session, cutoff=cutoff)
+    if supplier_unavailable is not None:
+        raise ValueError(supplier_unavailable)
     entries, objects = [], {}
     for name, kind, _ in FILES.values():
         if kind is None:
@@ -213,14 +221,12 @@ def prepare(source_root, expected_manifest_sha256, *, cutoff, output_dir,
         path = 'native/'+spec['sha256']
         objects[path] = body
         entries.append(dict(spec, path=path))
-    expires = market.clock.stamp(cutoff) + timedelta(days=1)
     if supplier_end is not None:
-        expires = min(expires, supplier_end)
         for entry in entries:
             entry["native_supplier_review_sha256"] = supplier_review.pin
             entry["native_supplier_expires_at"] = supplier_end.isoformat()
     request = dict(schema=market.REQUEST_SCHEMA_V2, market="US", session=session,
-        available_at=cutoff, expires_at=expires.isoformat(), inputs=entries)
+        available_at=cutoff, expires_at=market.current_request_expiry(entries, cutoff), inputs=entries)
     request_raw = encoded(request)
     market.verify_request(request_raw, digest(request_raw), cutoff, session)
     receipt = dict(schema="a4-native-input-preparation-v1", status="PREPARED_LOCAL_RESEARCH_HANDOFF",
