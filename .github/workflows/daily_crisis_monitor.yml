@@ -503,6 +503,7 @@ jobs:
           PRIMARY_REQUIRED: ${{ vars.A4_PRIMARY_COLLECTION_ENABLED }}
           PRIMARY_OUTCOME: ${{ steps.a4_primary_collect.outcome }}
           DATA_CENTER_OUTCOME: ${{ steps.a4_data_center.outcome }}
+          PRIVATE_RESEARCH_DIAGNOSTIC_SHA256: ${{ vars.A4_PRIVATE_RESEARCH_DIAGNOSTIC_SHA256 }}
         run: |
           set -euo pipefail
           mkdir -p outputs/daily_crisis_monitor
@@ -516,6 +517,10 @@ jobs:
           fi
           # A failed preparation has an attempted root, never a restored success.
           INPUT_ROOT="${A4_INPUT_ROOT:-${A4_NATIVE_INPUT_ROOT:-outputs/market_analysis_inputs}}"
+          if [ -n "${PRIVATE_RESEARCH_DIAGNOSTIC_SHA256:-}" ]; then
+            health_args+=(--private-research-diagnostic outputs/market_analysis_inputs/research_diagnostic/diagnostic.json
+              --expected-private-research-diagnostic-sha256 "$PRIVATE_RESEARCH_DIAGNOSTIC_SHA256")
+          fi
           # Keep legacy state/financial output in the existing private sync tree.
           python tools/run_daily_crisis_monitor.py \
             --latest-run outputs \

@@ -563,6 +563,14 @@ def build_monitor(args: argparse.Namespace) -> dict[str, Any]:
         },
     }
     payload.update(market_payload)
+    diagnostic_path = getattr(args, "private_research_diagnostic", None)
+    diagnostic_pin = getattr(args, "expected_private_research_diagnostic_sha256", None)
+    if diagnostic_path or diagnostic_pin:
+        from tools import a4_research_diagnostic_report as diagnostic
+        path = repo_path(diagnostic_path) if diagnostic_path else None
+        payload["a4_research_diagnostic"] = diagnostic.load(
+            path, diagnostic_pin, expected_session=health["expected_session"], now=now,
+            output_dir=output_dir)
     summary = (json.dumps(payload, indent=2, sort_keys=True) + "\n").encode("utf-8")
     # The workflow verifies Markdown by rendering the stored JSON again.
     markdown = render_report(json.loads(summary)).encode("utf-8")
@@ -685,6 +693,9 @@ def render_report(payload: dict[str, Any]) -> str:
     if "market_analysis" in payload:
         from tools.market_analysis_engine import render_report as render_market
         lines += ["", render_market(payload["market_analysis"])]
+    if "a4_research_diagnostic" in payload:
+        from tools.a4_research_diagnostic_report import render as render_diagnostic
+        lines.extend(render_diagnostic(payload["a4_research_diagnostic"]))
     return "\n".join(lines)
 
 
@@ -724,6 +735,8 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--market-analysis-request-sha-file", help="Source integrity pin; not Source/PIT approval")
     parser.add_argument("--market-analysis-upstream-blocked", action="store_true",
                         help="Publish a current blocked diagnostic after failed required A4 preparation; never advance history")
+    parser.add_argument("--private-research-diagnostic", help="Separately pinned retrospective A4 context")
+    parser.add_argument("--expected-private-research-diagnostic-sha256")
     parser.add_argument("--update-history", action="store_true")
     parser.add_argument("--report-slot", choices=("INTRADAY", "AFTER_CLOSE"))
     parser.add_argument("--report-session", type=report_session)
@@ -739,6 +752,8 @@ def parse_args() -> argparse.Namespace:
     args = parser.parse_args()
     if args.report_slot and not args.report_session:
         parser.error("--report-session is required with --report-slot")
+    if args.report_slot and (args.private_research_diagnostic or args.expected_private_research_diagnostic_sha256):
+        parser.error("private A4 research context is only supported by the daily monitor")
     return args
 
 
