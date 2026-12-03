@@ -620,3 +620,42 @@ groups remain in the archive with their original evidence for lookbacks.
 Adding both versions as bootstrap groups fails duplicate-ticker validation.
 The recovery checkpoint covers only the two benchmarks through November 24.
 A4 still requires its separately verified November 25 608-symbol input.
+
+## Reconcile a retained session with official trading suspensions
+
+Use the manual A1 session reconciliation workflow for a failed managed
+608-member close whose retained RAW and SPLIT archives cover every member
+except a bounded set of officially nontrading securities. It takes the
+same private Source single-writer lock. The original run, journal entries,
+price objects, final usage and cumulative reservations remain authoritative
+and immutable. No calendar aging override, bar capture or synthetic close
+is involved.
+
+Prepare an `a1-managed-close-reconciliation-request-v1` in the original
+owner-only evidence folder. Bind the original unsigned control and its actual
+OWNER comment, the attempt-one failed run's exact safe artifact ID and zip
+SHA-256, the original reservation and blocked terminal, and the private
+post-session lifecycle audit. References use the existing file ID, byte count
+and SHA-256 shape. The audit must account for every held security on the
+explicit session, cite the matching issuer's official SEC filing and record
+an official suspension before the regular open with a null closing bar.
+Benchmarks must have genuine prices. Usable rights for private archival
+replay and the supporting supplier documents are reread before reuse.
+
+Dispatch only after an immutable OWNER comment on #448 pins the request, the
+protected master head, session and expiry under
+`A1_MANAGED_CLOSE_RECONCILIATION_V1`. The control expires within one day of the
+comment. The existing archive verifier rebuilds all retained observations
+from original response members, and each security must have exactly one RAW
+and one SPLIT row for the requested exchange session. Completion is then
+published as a content-addressed `a1-managed-close-completion-v1` record in
+the original evidence folder and reread. Identical authorized inputs reuse the
+same bytes. The hosted artifact is a metadata-only receipt after readback.
+`COMPLETE_RESEARCH_ONLY` accounts for the whole roster with separate observed
+close and official nontrading counts.
+
+This dated completion has no fabricated bar for a suspended security and no
+PIT, valuation, portfolio or A4 Native admission authority. A consumer of the
+old managed price checkpoint still applies its own exact-close and original-run
+tests. Connect a consumer only when its reviewed contract understands the
+separate completion schema and verifies the actual hosted receipt.

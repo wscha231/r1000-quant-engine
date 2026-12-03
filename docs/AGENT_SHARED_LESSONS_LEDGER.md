@@ -12440,3 +12440,16 @@ The early-cycle gate gave identical positive credit to missing and observed-flat
 
 - G45 materialized 109,329 SQL rows before three retained ALFRED archives blocked the study. The official revision list did not show a change during the gap. This helps explain the incident. The service terms restrict system or model development and training, including additional API archive restrictions. Leave the failed receipt absent and preserve the original archive clocks.
 - The read-only legacy finalizer reports the 48-hour expiration before downloading packs. Retries retain the first failure, and the diagnostic grants no data admission. Use independently qualified BLS originals with their own release clocks for alternate coverage.
+
+### 2026-12-03 — Finish a reviewed A1 session without inventing a suspended close
+
+- The original December 2 run 47034239407 retained 606 two-basis closes and
+  stopped for AES and TECH. A same-session review may account for an official
+  pre-open suspension separately from observed prices. Preserve the blocked
+  run, exact final meter, original reservation and historical lifecycle
+  boundary. Replay every retained group against the provider bytes before
+  emitting the separate research completion and its private readback receipt.
+- A4 requires its independent credit and volatility source rights and clocks.
+  The Cboe daily EOD file is distributed after the next trading day's open,
+  so it cannot certify the same-day decision cutoff. The Fed's monthly excess
+  bond premium has a different meaning and frequency from daily HY and IG OAS.
