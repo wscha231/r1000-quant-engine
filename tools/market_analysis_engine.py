@@ -94,9 +94,6 @@ def verify_request(raw, expected_sha, cutoff, session):
          and request.get("market") == "US", "REQUEST_SCHEMA_OR_MARKET")
     now = clock.stamp(cutoff)
     available, expires = clock.stamp(request.get("available_at")), clock.stamp(request.get("expires_at"))
-    need(available <= now < expires and available < expires
-         and expires-available <= timedelta(days=4), "REQUEST_CLOCK_OR_EXPIRY")
-    need(request.get("session") == session == current_session(cutoff), "REQUEST_SESSION_NOT_CURRENT")
     entries = request.get("inputs")
     v2 = request["schema"] == REQUEST_SCHEMA_V2
     need(type(entries) is list and len(entries) <= (64 if v2 else MAX_INPUTS), "INPUT_COUNT")
@@ -139,6 +136,11 @@ def verify_request(raw, expected_sha, cutoff, session):
         need(spec.get("status") in {"COLLECTED", "UNCHANGED"}, "SOURCE_NOT_CONSUMABLE")
         collected = clock.stamp(spec.get("collected_at"))
         need(collected <= available, "SOURCE_AFTER_REQUEST")
+    # Selection may recover an expired or stale packet. Validate its structure
+    # and original source clocks before returning either recoverable reason.
+    need(available <= now < expires and available < expires
+         and expires-available <= timedelta(days=4), "REQUEST_CLOCK_OR_EXPIRY")
+    need(request.get("session") == session == current_session(cutoff), "REQUEST_SESSION_NOT_CURRENT")
     return request
 
 
