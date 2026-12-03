@@ -762,7 +762,7 @@
         "tools/run287_etf_rotation.py": "60c4ae9abcf7096211ef23766da5330e7746b85f6659e36092552e17fd613e3c",
         "tools/run287_research_report_html.py": "666c2fb4d277105df82832e26b12e6310ed8b8a33830107965a25da7e2259898",
         "tools/run287_research_score_handoff.py": "2ddc967783fec494282907687304f62a76f47711b0215ee71a096d3e98ba2af6",
-        "tools/run_run287_daily_research_monitor.py": "adc1f7a6cfa15bf33a9411bfb015fb3ec1cc40c6535b32b421df49725fe24889",
+        "tools/run_run287_daily_research_monitor.py": "bd28af10e92ceb9d150b4d92affbc67591c9221d10a64767f6767a3cfbe84ec3",
         "tools/theme_etf_source_bridge.py": "9b480f400d273b22c57f0f274e78a7a6c590ded6442b61169eec30355c830bfa",
         "tools/theme_etf_upstream_admission.py": "264907943a325d670a24dffe0762fcbd3de1f0335b52cd8f8a12117c2d926645"
       }
