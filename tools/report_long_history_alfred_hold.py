@@ -33,6 +33,12 @@ def read_catalog(transport, sha, commit):
     return catalog
 
 
+def failure_clock(entry, now):
+    checked_at = hybrid_clock(entry["checked_at"])
+    require(checked_at <= now, "alfred_hold_future_clock")
+    return checked_at
+
+
 def hold_for_finalization(transport, commit_sha, catalog_sha, source_sha, now):
     commit = read_pinned(transport, "commits", commit_sha)
     require(commit["catalog"] == catalog_sha, "finalization_catalog_mismatch")
@@ -49,7 +55,7 @@ def hold_for_finalization(transport, commit_sha, catalog_sha, source_sha, now):
     names = transport.names(f"{PREFIX}/commits")
     require(commit_sha in names and len(names) == len(set(names)) == commit["generation"],
             "alfred_hold_head_changed")
-    first = {key: hybrid_clock(entry["checked_at"]) for key, entry in affected.items()}
+    first = {key: failure_clock(entry, now) for key, entry in affected.items()}
     remaining = set(affected)
     ancestor = commit
     while remaining and ancestor["parent"] is not None:
@@ -61,10 +67,9 @@ def hold_for_finalization(transport, commit_sha, catalog_sha, source_sha, now):
             if entry is None or entry["status"] not in HELD:
                 remaining.remove(key)
             else:
-                first[key] = min(first[key], hybrid_clock(entry["checked_at"]))
+                first[key] = min(first[key], failure_clock(entry, now))
         ancestor = parent
     started = min(first.values())
-    require(max(first.values()) <= now, "alfred_hold_future_clock")
     expiry = started + timedelta(hours=48)
     return dict(
         schema="long-history-alfred-hold-v1",

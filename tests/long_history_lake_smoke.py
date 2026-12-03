@@ -540,6 +540,31 @@ class HistoryTest(unittest.TestCase):
                                      history.hybrid_clock(retry))
         self.assertEqual(self.t.names(f'{PREFIX}/executions'),[])
 
+    def test_alfred_hold_rejects_future_failure_in_head_and_ancestor(self):
+        from tools import long_history_lake as history
+        from tools.report_long_history_alfred_hold import hold_for_finalization
+
+        past='2026-12-01T12:00:00+00:00'
+        future='2026-12-10T12:00:00+00:00'
+        now=history.hybrid_clock('2026-12-03T12:00:00+00:00')
+        for first,last in ((future,past),(past,future)):
+            with self.subTest(first=first), tempfile.TemporaryDirectory() as tmp:
+                root=Path(tmp)
+                transport=LocalTransport(root/'remote')
+                prior=Lake(transport,root/'first')
+                with patch.object(history,'utc_now',return_value=first):
+                    prior.blocked('alfred/UNRATE',ValueError('HTTP_400'))
+                prior.publish('history-1-1',{'through':'2026-12-01'})
+                current=Lake(transport,root/'next')
+                with patch.object(history,'utc_now',return_value=past):
+                    current.blocked('alfred/PAYEMS',ValueError('HTTP_400'))
+                with patch.object(history,'utc_now',return_value=last):
+                    current.blocked('alfred/UNRATE',ValueError('HTTP_400'))
+                pin=current.publish('history-2-1',{'through':'2026-12-02'})
+                with self.assertRaisesRegex(ValueError,'alfred_hold_future_clock'):
+                    hold_for_finalization(transport,pin['commit_sha256'],pin['catalog_sha256'],
+                                          current.catalog['code_sha'],now)
+
     def test_finalization_reads_existing_generation_and_records_separate_actual_runner(self):
         source_result=self.finalization_source()
         before_commits=self.t.names(PREFIX+'/commits')
