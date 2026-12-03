@@ -77,14 +77,15 @@ class NativeHandoffTests(unittest.TestCase):
         self.assertFalse(first['source_originals_independently_replayed'])
         self.assertTrue(first['upstream_rights_review_required'])
 
-    def test_same_session_alternate_consumed_after_primary_session_lag(self):
+    def test_same_session_alternate_consumed_after_primary_output_missing(self):
         alternate = self.root / 'alternate'
         alternate_pin = self.pin()
         shutil.copytree(self.source, alternate)
-        self.packet.update(requested_as_of='2026-11-10', resolved_as_of='2026-11-10')
+        self.packet.update(git_head='b'*40)
+        (self.source/'input_metrics.csv').unlink()
         receipt = handoff.prepare_with_fallback(self.source, self.pin(), cutoff=NOW, output_dir=self.dest,
             fallback_root=alternate, fallback_pin=alternate_pin)
-        self.assertEqual(receipt['primary_unavailable_reason'], 'NATIVE_HANDOFF_SESSION_NOT_CURRENT')
+        self.assertEqual(receipt['primary_unavailable_reason'], 'NATIVE_HANDOFF_OUTPUT_UNAVAILABLE')
         self.assertEqual(receipt['source_manifest_sha256'], alternate_pin)
         report = handoff.market.load_report(self.dest/'request.json', self.dest,
             receipt['request_sha256'], cutoff=NOW)
@@ -109,6 +110,18 @@ class NativeHandoffTests(unittest.TestCase):
         shutil.copytree(self.source, alternate)
         self.packet.update(requested_as_of='2026-11-10', resolved_as_of='2026-11-10', builder_sha256='b'*64)
         with self.assertRaisesRegex(ValueError, 'PRODUCER_IDENTITY'):
+            handoff.prepare_with_fallback(self.source, self.pin(), cutoff=NOW, output_dir=self.dest,
+                fallback_root=alternate, fallback_pin=alternate_pin)
+        self.assertFalse(self.dest.exists())
+
+    def test_stale_or_incomplete_primary_cannot_hide_changed_output(self):
+        alternate = self.root / 'alternate'
+        alternate_pin = self.pin()
+        shutil.copytree(self.source, alternate)
+        self.packet.update(requested_as_of='2026-11-10', resolved_as_of='2026-11-10')
+        (self.source/'input_metrics.csv').unlink()
+        (self.source/'input_context.csv').write_bytes(b'changed')
+        with self.assertRaisesRegex(ValueError, 'OUTPUT_HASH'):
             handoff.prepare_with_fallback(self.source, self.pin(), cutoff=NOW, output_dir=self.dest,
                 fallback_root=alternate, fallback_pin=alternate_pin)
         self.assertFalse(self.dest.exists())
@@ -141,7 +154,8 @@ class NativeHandoffTests(unittest.TestCase):
         request['inputs'] = [spec for spec in request['inputs'] if spec.get('source_id') == 'fred:BAMLH0A0HYM2']
         raw = encoded(request)
         (alternate_credit / 'request.json').write_bytes(raw)
-        self.packet.update(requested_as_of='2026-11-10', resolved_as_of='2026-11-10')
+        self.packet.update(git_head='b'*40)
+        (self.source/'input_metrics.csv').unlink()
         with self.assertRaisesRegex(ValueError, 'FALLBACK_CREDIT_INCOMPLETE'):
             handoff.prepare_with_fallback(self.source, self.pin(), cutoff=NOW, output_dir=self.dest,
                 credit_root=self.root/'credit', credit_pin='a'*64, fallback_root=alternate,
@@ -163,6 +177,11 @@ class NativeHandoffTests(unittest.TestCase):
         expired_with_future_source = encoded(request)
         with self.assertRaisesRegex(ValueError, 'SOURCE_AFTER_REQUEST'):
             handoff.verify_credit_request(expired_with_future_source, digest(expired_with_future_source), NOW, DAY)
+        valid_expired = json.loads(stale)
+        valid_expired['session'] = '2026-11-13'
+        future_session = encoded(valid_expired)
+        with self.assertRaisesRegex(ValueError, 'FUTURE_CREDIT_SESSION'):
+            handoff.verify_credit_request(future_session, digest(future_session), NOW, DAY)
         request.update(available_at='2026-11-12T11:00:00Z', expires_at='2026-11-12T12:00:00Z')
         future = encoded(request)
         with self.assertRaisesRegex(ValueError, 'REQUEST_CLOCK_OR_EXPIRY'):

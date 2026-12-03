@@ -12426,6 +12426,9 @@ The early-cycle gate gave identical positive credit to missing and observed-flat
   HY or IG file is availability failure; a changed file is integrity failure.
   Validate an expired credit request's source clocks and shape before classifying
   the expiry as recoverable.
+- Verify all present members of an incomplete or stale packet before using an
+  alternate. Continue past missing files to detect a changed sibling, and
+  refuse future session labels even when a valid alternate is configured.
 - Fast CI 47019729091 shard 3 printed a passing unrelated post-disclosure
   smoke result and then aborted during process shutdown. Preserve the failed
   attempt and require a successful validation on the corrected head.
