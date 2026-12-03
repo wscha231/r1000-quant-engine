@@ -77,6 +77,62 @@ class NativeHandoffTests(unittest.TestCase):
         self.assertFalse(first['source_originals_independently_replayed'])
         self.assertTrue(first['upstream_rights_review_required'])
 
+    def test_same_session_alternate_consumed_after_primary_session_lag(self):
+        alternate = self.root / 'alternate'
+        alternate_pin = self.pin()
+        shutil.copytree(self.source, alternate)
+        self.packet.update(requested_as_of='2026-11-10', resolved_as_of='2026-11-10')
+        receipt = handoff.prepare_with_fallback(self.source, self.pin(), cutoff=NOW, output_dir=self.dest,
+            fallback_root=alternate, fallback_pin=alternate_pin)
+        self.assertEqual(receipt['primary_unavailable_reason'], 'NATIVE_HANDOFF_SESSION_NOT_CURRENT')
+        self.assertEqual(receipt['source_manifest_sha256'], alternate_pin)
+        report = handoff.market.load_report(self.dest/'request.json', self.dest,
+            receipt['request_sha256'], cutoff=NOW)
+        self.assertEqual(report['market_assessment']['status'], 'READY_RESEARCH_ONLY')
+        self.assertFalse(receipt['supplier_rights_certified'])
+
+    def test_alternate_does_not_hide_bad_pin_or_remove_configured_credit(self):
+        alternate = self.root / 'alternate'
+        pin = self.pin()
+        shutil.copytree(self.source, alternate)
+        with self.assertRaisesRegex(ValueError, 'MANIFEST_HASH'):
+            handoff.prepare_with_fallback(self.source, 'f'*64, cutoff=NOW, output_dir=self.dest,
+                fallback_root=alternate, fallback_pin=pin)
+        with self.assertRaisesRegex(ValueError, 'FALLBACK_CREDIT_PAIR'):
+            handoff.prepare_with_fallback(self.source, 'f'*64, cutoff=NOW, output_dir=self.dest,
+                fallback_root=alternate, fallback_pin=pin, credit_root=self.root/'credit', credit_pin='a'*64)
+        self.assertFalse(self.dest.exists())
+
+    def test_alternate_credit_requires_both_registered_originals(self):
+        alternate = self.root / 'alternate'
+        alternate_pin = self.pin()
+        shutil.copytree(self.source, alternate)
+        alternate_credit = self.root / 'alternate-credit'
+        request, _ = retained_credit_input(alternate_credit, now=NOW)
+        request['inputs'] = [spec for spec in request['inputs'] if spec.get('source_id') == 'fred:BAMLH0A0HYM2']
+        raw = encoded(request)
+        (alternate_credit / 'request.json').write_bytes(raw)
+        self.packet.update(requested_as_of='2026-11-10', resolved_as_of='2026-11-10')
+        with self.assertRaisesRegex(ValueError, 'FALLBACK_CREDIT_INCOMPLETE'):
+            handoff.prepare_with_fallback(self.source, self.pin(), cutoff=NOW, output_dir=self.dest,
+                credit_root=self.root/'credit', credit_pin='a'*64, fallback_root=alternate,
+                fallback_pin=alternate_pin, fallback_credit_root=alternate_credit, fallback_credit_pin=digest(raw))
+        self.assertFalse(self.dest.exists())
+
+    def test_credit_expiry_is_distinguished_from_future_clock(self):
+        root = self.root / 'credit'
+        retained_credit_input(root, now=NOW)
+        raw = (root / 'request.json').read_bytes()
+        request = json.loads(raw)
+        request.update(available_at='2026-11-11T23:00:00Z', expires_at='2026-11-12T09:00:00Z')
+        stale = encoded(request)
+        with self.assertRaisesRegex(ValueError, 'CREDIT_EXPIRED'):
+            handoff.verify_credit_request(stale, digest(stale), NOW, DAY)
+        request.update(available_at='2026-11-12T11:00:00Z', expires_at='2026-11-12T12:00:00Z')
+        future = encoded(request)
+        with self.assertRaisesRegex(ValueError, 'REQUEST_CLOCK_OR_EXPIRY'):
+            handoff.verify_credit_request(future, digest(future), NOW, DAY)
+
     def test_manifest_pin_and_changed_member_fail_before_writes(self):
         pin=self.pin()
         with self.assertRaisesRegex(ValueError,'MANIFEST_HASH'):

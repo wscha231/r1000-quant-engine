@@ -12409,3 +12409,15 @@ The early-cycle gate gave identical positive credit to missing and observed-flat
   from numeric coverage before interpreting feature or return counts.
   Exercise duration inputs through the Parquet reader as well as in memory.
   Count them as missing economic data only in diagnostics after budget checks.
+
+### 2026-12-03 — Keep alternate Native selection bounded to the same decision
+
+- A4 run 46934153809 read back its blocked report after rejecting the old
+  producer identity. A1 run 46978270855 completed without collecting prices
+  because only 56 of the required 120 minutes had elapsed since the close.
+  Check the actual Source checkpoint and the independent A4 readiness receipt.
+- An independently pinned alternate Native handoff may cover missing or
+  stale inputs. Preserve configured credit, the original row clocks and the
+  complete-packet gate. Missing data never hides a bad pin or future clock.
+  Publication of a later-retrieved VIX or OAS value does not certify its
+  availability for an earlier decision.

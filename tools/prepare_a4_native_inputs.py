@@ -29,6 +29,12 @@ SAFETY = dict(source_admission_allowed=False, historical_pit_certified=False,
     supplier_rights_certified=False, training_allowed=False, backtest_executed=False,
     fullrun_executed=False, accepted_state_changed=False, a3_a5_executed=False,
     ledger_mutated=False, orders_generated=False, provider_requests=0)
+FALLBACK_REASONS = frozenset({
+    'NATIVE_HANDOFF_MANIFEST_UNAVAILABLE', 'NATIVE_HANDOFF_SESSION_NOT_CURRENT',
+    'NATIVE_HANDOFF_TEN_AXIS_NOT_READY', 'NATIVE_HANDOFF_CREDIT_UNAVAILABLE',
+    'NATIVE_HANDOFF_CREDIT_EXPIRED', 'NATIVE_HANDOFF_CREDIT_NOT_CURRENT',
+    'REQUEST_SESSION_NOT_CURRENT',
+})
 
 
 def read_local(root, name, limit):
@@ -44,8 +50,23 @@ def implementation_identity():
     return identity
 
 
+def verify_credit_request(raw, pin, cutoff, session):
+    try:
+        return market.verify_request(raw, pin, cutoff, session)
+    except ValueError as exc:
+        if str(exc) != 'REQUEST_CLOCK_OR_EXPIRY':
+            raise
+        request = market.free.strict_json(raw)
+        start = market.clock.stamp(request['available_at'])
+        end = market.clock.stamp(request['expires_at'])
+        if timedelta(0) < end - start <= timedelta(days=4) and end <= market.clock.stamp(cutoff):
+            raise ValueError('NATIVE_HANDOFF_CREDIT_EXPIRED') from exc
+        raise
+
+
 def prepare(source_root, expected_manifest_sha256, *, cutoff, output_dir,
-            current_credit_input_root=None, current_credit_request_sha256=None):
+            current_credit_input_root=None, current_credit_request_sha256=None,
+            primary_unavailable_reason=None):
     """Revalidate native readiness and optional pinned current credit originals."""
     identity = implementation_identity()
     market.need((current_credit_input_root is None) == (current_credit_request_sha256 is None),
@@ -56,12 +77,18 @@ def prepare(source_root, expected_manifest_sha256, *, cutoff, output_dir,
         Path(output_dir), *Path(output_dir).parents)), "NATIVE_HANDOFF_SYMLINK")
     market.need(type(expected_manifest_sha256) is str and
         re.fullmatch("[a-f0-9]{64}", expected_manifest_sha256), "NATIVE_HANDOFF_MANIFEST_PIN")
-    raw = read_local(root, "manifest.json", 256*1024)
+    try:
+        raw = read_local(root, "manifest.json", 256*1024)
+    except FileNotFoundError as exc:
+        raise ValueError('NATIVE_HANDOFF_MANIFEST_UNAVAILABLE') from exc
     market.need(digest(raw) == expected_manifest_sha256, "NATIVE_HANDOFF_MANIFEST_HASH")
     manifest = market.free.strict_json(raw)
     market.need(type(manifest) is dict and type(manifest.get("outputs")) is dict, "NATIVE_HANDOFF_MANIFEST_SCHEMA")
     market.need(manifest.get("schema_version") == producer.SCHEMA_VERSION and
         manifest.get("status") == producer.READY_STATUS, "NATIVE_HANDOFF_PRODUCER_NOT_READY")
+    session = market.current_session(cutoff)
+    market.need(manifest.get("requested_as_of") == manifest.get("resolved_as_of") == session,
+        "NATIVE_HANDOFF_SESSION_NOT_CURRENT")
     producer.load_contract(producer.DEFAULT_CONTRACT)
     market.need(manifest.get("contract_semantic_sha256") == producer.CANONICAL_CONTRACT_SEMANTIC_SHA256 and
         manifest.get("builder_sha256") == digest(Path(producer.__file__).read_bytes()), "NATIVE_HANDOFF_PRODUCER_IDENTITY")
@@ -70,9 +97,6 @@ def prepare(source_root, expected_manifest_sha256, *, cutoff, output_dir,
     market.need(manifest.get("truth_class") == "FREE_PROXY" and manifest.get("historical_ab_allowed") is False,
         "NATIVE_HANDOFF_TRUTH_SCOPE")
     market.need(all(manifest.get(k) is v for k, v in producer.SAFETY.items()), "NATIVE_HANDOFF_UNSAFE_PRODUCER")
-    session = market.current_session(cutoff)
-    market.need(manifest.get("requested_as_of") == manifest.get("resolved_as_of") == session,
-        "NATIVE_HANDOFF_SESSION_NOT_CURRENT")
     bodies, pins = {"manifest.json": raw}, {}
     for key, (name, kind, limit) in FILES.items():
         spec = manifest.get("outputs", {}).get(key)
@@ -110,8 +134,11 @@ def prepare(source_root, expected_manifest_sha256, *, cutoff, output_dir,
         credit_root = Path(current_credit_input_root)
         market.need(not (credit_root.resolve().is_relative_to(dest) or dest.is_relative_to(credit_root.resolve())),
             'NATIVE_HANDOFF_PATH_OVERLAP')
-        credit_request = read_local(credit_root, 'request.json', 256*1024)
-        supplied = market.verify_request(credit_request, current_credit_request_sha256, cutoff, session)
+        try:
+            credit_request = read_local(credit_root, 'request.json', 256*1024)
+        except FileNotFoundError as exc:
+            raise ValueError('NATIVE_HANDOFF_CREDIT_UNAVAILABLE') from exc
+        supplied = verify_credit_request(credit_request, current_credit_request_sha256, cutoff, session)
         for spec in supplied['inputs']:
             if not collector.credit_source_input(spec):
                 continue
@@ -124,6 +151,9 @@ def prepare(source_root, expected_manifest_sha256, *, cutoff, output_dir,
             market.need(sum(map(len, bodies.values())) + sum(len(b) for _,b in credit) <= market.MAX_TOTAL_BYTES,
                 'NATIVE_HANDOFF_TOTAL_BYTES')
         market.need(credit, 'NATIVE_HANDOFF_CREDIT_ORIGINAL_REQUIRED')
+        if primary_unavailable_reason is not None:
+            market.need({spec['source_id'] for spec, _ in credit} == collector.CREDIT_SOURCES,
+                'NATIVE_HANDOFF_FALLBACK_CREDIT_INCOMPLETE')
     assessment = market.native_risk(blobs, session, cutoff)
     market.need(assessment["status"] == "READY_RESEARCH_ONLY", "NATIVE_HANDOFF_TEN_AXIS_NOT_READY")
     entries, objects = [], {}
@@ -153,6 +183,8 @@ def prepare(source_root, expected_manifest_sha256, *, cutoff, output_dir,
         current_credit_request_sha256=current_credit_request_sha256,
         current_credit_original_sha256s=[spec['sha256'] for spec,_ in credit],
         request_collection_clock="DERIVED_PACKET_PREPARATION_ONLY_ORIGINAL_ROW_CLOCKS_UNCHANGED", **SAFETY)
+    if primary_unavailable_reason is not None:
+        receipt['primary_unavailable_reason'] = primary_unavailable_reason
     # Check every consumed file again after native replay, before any write.
     for name, body in bodies.items():
         market.need(read_local(root, name, len(body)+1) == body, "NATIVE_HANDOFF_SOURCE_CHANGED")
@@ -180,6 +212,35 @@ def prepare(source_root, expected_manifest_sha256, *, cutoff, output_dir,
     return receipt
 
 
+def prepare_with_fallback(source_root, manifest_pin, *, cutoff, output_dir,
+                          credit_root=None, credit_pin=None, fallback_root=None,
+                          fallback_pin=None, fallback_credit_root=None, fallback_credit_pin=None):
+    """Select an independently pinned whole handoff, preserving original row clocks."""
+    has_fallback = fallback_root is not None
+    market.need(has_fallback == (fallback_pin is not None), 'NATIVE_HANDOFF_FALLBACK_ARGUMENT_PAIR')
+    if has_fallback:
+        market.need(type(manifest_pin) is str and re.fullmatch('[a-f0-9]{64}', manifest_pin)
+            and type(fallback_pin) is str and re.fullmatch('[a-f0-9]{64}', fallback_pin)
+            and fallback_pin != manifest_pin and Path(source_root).resolve() != Path(fallback_root).resolve(),
+            'NATIVE_HANDOFF_FALLBACK_IDENTITY')
+        market.need((credit_root is not None) == (fallback_credit_root is not None) and
+            (fallback_credit_root is not None) == (fallback_credit_pin is not None),
+            'NATIVE_HANDOFF_FALLBACK_CREDIT_PAIR')
+    else:
+        market.need(fallback_credit_root is None and fallback_credit_pin is None,
+            'NATIVE_HANDOFF_FALLBACK_CREDIT_PAIR')
+    try:
+        return prepare(source_root, manifest_pin, cutoff=cutoff, output_dir=output_dir,
+            current_credit_input_root=credit_root, current_credit_request_sha256=credit_pin)
+    except ValueError as exc:
+        reason = str(exc)
+        if not has_fallback or reason not in FALLBACK_REASONS:
+            raise
+    return prepare(fallback_root, fallback_pin, cutoff=cutoff, output_dir=output_dir,
+        current_credit_input_root=fallback_credit_root, current_credit_request_sha256=fallback_credit_pin,
+        primary_unavailable_reason=reason)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--source-root", required=True)
@@ -187,12 +248,18 @@ def main():
     parser.add_argument("--output-dir", required=True)
     parser.add_argument('--current-credit-input-root', help='Optional current Source request with separately qualified HY/IG originals')
     parser.add_argument('--current-credit-request-sha256', help='Independent original request hash, required with the credit root')
+    parser.add_argument('--fallback-source-root', help='Independently qualified alternate Source directory')
+    parser.add_argument('--fallback-manifest-sha256', help='Independent pin of the alternate Source manifest')
+    parser.add_argument('--fallback-credit-input-root', help='Separately qualified alternate credit request directory')
+    parser.add_argument('--fallback-credit-request-sha256', help='Independent pin of the alternate credit request')
     args = parser.parse_args()
     try:
-        result = prepare(args.source_root, args.manifest_sha256,
+        result = prepare_with_fallback(args.source_root, args.manifest_sha256,
             cutoff=market.clock.trusted_now().isoformat(), output_dir=args.output_dir,
-            current_credit_input_root=args.current_credit_input_root,
-            current_credit_request_sha256=args.current_credit_request_sha256)
+            credit_root=args.current_credit_input_root, credit_pin=args.current_credit_request_sha256,
+            fallback_root=args.fallback_source_root, fallback_pin=args.fallback_manifest_sha256,
+            fallback_credit_root=args.fallback_credit_input_root,
+            fallback_credit_pin=args.fallback_credit_request_sha256)
     except (ValueError, OSError, KeyError, TypeError, OverflowError, RecursionError) as exc:
         message = str(exc)
         blocker = message if re.fullmatch("NATIVE_HANDOFF_[A-Z_]+", message) else "INVALID_OR_UNAVAILABLE_NATIVE_SOURCE"

@@ -88,3 +88,30 @@ FREE_PROXY and are not admitted into historical training/backtests. Learning
 still requires its separate fourteen-target, original-bound price/vintage and
 externally reviewed policy gates. A3/A5, orders, ledgers, model promotion and
 the legacy daily report's late-session guard are unchanged.
+
+## Independently approved alternate Source
+
+The existing scheduled preparer can select one complete alternate handoff.
+The Source owner qualifies the original provider data, permitted use, market
+close identity and availability as of the decision, then archives and publishes
+the same five normalized files and manifest in the private
+`outputs/market_analysis_inputs/native_fallback` restore directory. Bind it
+with `A4_NATIVE_FALLBACK_MANIFEST_SHA256`. When primary credit is configured,
+bind the alternate registered HY and IG request and originals under
+`outputs/market_analysis_inputs/fallback_credit` with
+`A4_FALLBACK_CREDIT_REQUEST_SHA256` as well. Keep the primary pins configured.
+
+The primary is tried first. A missing or stale manifest, insufficient market
+coverage, or unavailable, expired or stale credit can select the alternate.
+Hash mismatch, invalid source identity and malformed or future clocks stop
+preparation. The candidate is consumed as a whole with the existing current
+session and mandatory-axis checks. The preparation receipt records the
+primary refusal and the actually consumed manifest, lineage and credit pins.
+The request marker is still written last.
+
+Free public web pages can help locate the same Cboe close or the same ICE OAS
+series. A qualified handoff must bind original bytes, availability and use
+scope. A late public observation can inform a later dated research report.
+It must retain its actual acquisition or release evidence and cannot populate
+an earlier market decision. The scheduled selection has no scraper, provider
+call, additional scheduler or new portfolio authority.
