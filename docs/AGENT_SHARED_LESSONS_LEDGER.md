@@ -12430,7 +12430,8 @@ The early-cycle gate gave identical positive credit to missing and observed-flat
   alternate. Continue past missing files to detect a changed sibling, and
   refuse future session labels even when a valid alternate is configured.
   A missing credit sidecar must not skip the available Native risk input's
-  clock validation.
+  clock validation. Apply the same rule to missing Native audit files and
+  refuse partially restored operands whose clock and lineage cannot be verified.
 - Fast CI 47019729091 shard 3 printed a passing unrelated post-disclosure
   smoke result and then aborted during process shutdown. Preserve the failed
   attempt and require a successful validation on the corrected head.

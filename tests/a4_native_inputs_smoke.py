@@ -82,7 +82,7 @@ class NativeHandoffTests(unittest.TestCase):
         alternate_pin = self.pin()
         shutil.copytree(self.source, alternate)
         self.packet.update(git_head='b'*40)
-        (self.source/'input_metrics.csv').unlink()
+        (self.source/'source_audit.csv').unlink()
         receipt = handoff.prepare_with_fallback(self.source, self.pin(), cutoff=NOW, output_dir=self.dest,
             fallback_root=alternate, fallback_pin=alternate_pin)
         self.assertEqual(receipt['primary_unavailable_reason'], 'NATIVE_HANDOFF_OUTPUT_UNAVAILABLE')
@@ -155,7 +155,7 @@ class NativeHandoffTests(unittest.TestCase):
         raw = encoded(request)
         (alternate_credit / 'request.json').write_bytes(raw)
         self.packet.update(git_head='b'*40)
-        (self.source/'input_metrics.csv').unlink()
+        (self.source/'source_audit.csv').unlink()
         with self.assertRaisesRegex(ValueError, 'FALLBACK_CREDIT_INCOMPLETE'):
             handoff.prepare_with_fallback(self.source, self.pin(), cutoff=NOW, output_dir=self.dest,
                 credit_root=self.root/'credit', credit_pin='a'*64, fallback_root=alternate,
@@ -272,6 +272,9 @@ class NativeHandoffTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'future_available_from'):
             self.run_prepare(current_credit_input_root=self.root/'missing-credit',
                 current_credit_request_sha256='a'*64)
+        (self.source/'source_audit.csv').unlink()
+        with self.assertRaisesRegex(ValueError, 'future_available_from'):
+            self.run_prepare()
         self.assertFalse(self.dest.exists())
 
     def test_missing_required_credit_does_not_emit_partial_request(self):

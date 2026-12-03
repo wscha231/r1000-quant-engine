@@ -101,8 +101,11 @@ bind the alternate registered HY and IG request and originals under
 `outputs/market_analysis_inputs/fallback_credit` with
 `A4_FALLBACK_CREDIT_REQUEST_SHA256` as well. Keep the primary pins configured.
 
-The primary is tried first. A missing or stale manifest, insufficient market
-coverage, or unavailable, expired or stale credit can select the alternate.
+The primary is tried first. A missing or stale manifest, an absent output
+archive, insufficient market coverage, or unavailable, expired or stale credit
+can select the alternate. If only the audit file is absent, verify the available
+Native operands before trying the alternate. A partially restored set whose
+calendar, metrics, context or lineage cannot be verified stops preparation.
 Hash mismatch, invalid source identity and malformed or future clocks stop
 preparation. The candidate is consumed as a whole with the existing current
 session and mandatory-axis checks. The preparation receipt records the

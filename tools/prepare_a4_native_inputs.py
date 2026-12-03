@@ -165,7 +165,8 @@ def prepare(source_root, expected_manifest_sha256, *, cutoff, output_dir,
         pins[key] = spec["sha256"]
         market.need(credit_bytes + sum(map(len, bodies.values())) <= market.MAX_TOTAL_BYTES,
             "NATIVE_HANDOFF_TOTAL_BYTES")
-    market.need(len(pins) == len(FILES), 'NATIVE_HANDOFF_OUTPUT_UNAVAILABLE')
+    market.need(pins, 'NATIVE_HANDOFF_OUTPUT_UNAVAILABLE')
+    market.need(set(FILES) - {'source_audit'} <= pins.keys(), 'NATIVE_HANDOFF_PARTIAL_OPERANDS_UNVERIFIABLE')
     lineage = market.free.strict_json(bodies["source_lineage.json"])
     market.need(type(lineage) is dict and lineage.get("schema_version") == "run287-chameleon-source-lineage-v1" and
         lineage.get("contract_semantic_sha256") == producer.CANONICAL_CONTRACT_SEMANTIC_SHA256 and
@@ -179,6 +180,7 @@ def prepare(source_root, expected_manifest_sha256, *, cutoff, output_dir,
         market.need(table.empty or (table["source_sha256"].eq(pins["source_lineage"]).all() and
             table["truth_class"].eq("FREE_PROXY").all()), "NATIVE_HANDOFF_ROW_LINEAGE_OR_TRUTH")
     assessment = market.native_risk(blobs, source_session, cutoff)
+    market.need('source_audit' in pins, 'NATIVE_HANDOFF_OUTPUT_UNAVAILABLE')
     market.need(source_session == session, 'NATIVE_HANDOFF_SESSION_NOT_CURRENT')
     if credit_unavailable:
         raise ValueError(credit_unavailable)
