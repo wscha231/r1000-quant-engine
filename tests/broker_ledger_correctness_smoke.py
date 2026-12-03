@@ -735,6 +735,95 @@ class OpeningClockAdmissionTests(unittest.TestCase):
         self.check_no_performance(blocked, same_output)
 
 
+class CashOnlyValuationTests(unittest.TestCase):
+    def test_cash_marks_continue_until_a_delayed_legacy_fill(self):
+        with tempfile.TemporaryDirectory() as path:
+            root = Path(path)
+            cache = root / "prices"
+            cache.mkdir()
+            frame = pd.DataFrame({"Close": [100., 101.], "Adj Close": [100., 101.]},
+                                 index=pd.to_datetime(["2022-04-21", "2022-04-22"]))
+            frame.to_parquet(cache / px_cache_name("AAA"))
+            target = root / "targets.csv"
+            target.write_text("rebalance_date,ticker,weight\n2022-04-11,CASH,1\n2022-04-14,AAA,0.95\n",
+                              encoding="utf-8")
+            out = root / "result"
+            args = dict(target_book=target, price_cache=cache, output_dir=out, portfolio_kind="main",
+                        starting_capital=10000., fill_mode="next_close", cost_bps=25., integer_shares=True,
+                        cash_carry_config=CashCarryConfig(mode="none"))
+            self.assertEqual(replay(**args)["status"], "completed")
+            curve = pd.read_csv(out / "equity_curve.csv")
+            expected_cash_days = ["2022-04-12", "2022-04-13", "2022-04-14",
+                                  "2022-04-18", "2022-04-19", "2022-04-20"]
+            self.assertEqual(curve["date"].tolist(), expected_cash_days + ["2022-04-21", "2022-04-22"])
+            self.assertEqual(curve.iloc[:6]["equity_usd"].tolist(), [10000.] * 6)
+            self.assertEqual(curve.iloc[:6]["position_count_total"].tolist(), [0] * 6)
+            trades = pd.read_csv(out / "trades.csv")
+            self.assertEqual(trades["date"].tolist(), ["2022-04-21"])
+            self.assertEqual(trades["quantity"].tolist(), [95])
+            self.assertAlmostEqual(trades.iloc[0]["fee_usd"], 23.75)
+            self.assertEqual(pd.read_csv(out / "cash_ledger.csv")["date"].tolist(), ["2022-04-21"])
+            self.assertAlmostEqual(curve.iloc[6]["equity_usd"], 9976.25)
+            strict = replay(**args, evidence_end_date="2022-04-22")
+            self.assertEqual(strict["reason"], "target_fill_coverage_incomplete")
+
+    def test_no_carry_liquidation_keeps_every_april_exchange_session(self):
+        with tempfile.TemporaryDirectory() as path:
+            root = Path(path)
+            cache = root / "prices"
+            cache.mkdir()
+            dates = pd.to_datetime(["2022-03-31", "2022-04-01", "2022-05-02", "2022-05-03"])
+            frame = pd.DataFrame({"Close": [100., 102., 103., 104.], "Adj Close": [100., 102., 103., 104.]},
+                                 index=dates)
+            frame.to_parquet(cache / px_cache_name("AAA"))
+            target = root / "targets.csv"
+            pd.DataFrame([
+                ("2022-03-30", "AAA", .95), ("2022-03-31", "CASH", 1.),
+                ("2022-04-13", "CASH", 1.), ("2022-04-29", "AAA", .95),
+            ], columns=["rebalance_date", "ticker", "weight"]).to_csv(target, index=False)
+            out = root / "result"
+            result = replay(target_book=target, price_cache=cache, output_dir=out,
+                            portfolio_kind="main", starting_capital=10000., fill_mode="next_close",
+                            cost_bps=25., integer_shares=True, cash_carry_config=CashCarryConfig(mode="none"))
+            self.assertEqual(result["status"], "completed")
+            curve = pd.read_csv(out / "equity_curve.csv")
+            april = curve[curve["date"].str.startswith("2022-04")]
+            expected = list(pd.bdate_range("2022-04-01", "2022-04-29")
+                            .difference(pd.DatetimeIndex(["2022-04-15"])).strftime("%Y-%m-%d"))
+            self.assertEqual(april["date"].tolist(), expected)
+            self.assertTrue((april["position_count"] == 0).all())
+            market_cash = 10000. - 95 * 100. * 1.0025 + 95 * 102. * .9975
+            self.assertTrue((april["equity_usd"].sub(market_cash).abs() < 1e-8).all())
+            self.assertAlmostEqual(curve.iloc[0]["equity_usd"], 10000. - 95 * 100. * .0025)
+            self.assertAlmostEqual(result["total_return"], curve.iloc[-1]["equity_usd"] / 10000. - 1.)
+            trades = pd.read_csv(out / "trades.csv")
+            cash = pd.read_csv(out / "cash_ledger.csv")
+            self.assertEqual(list(zip(trades["date"], trades["side"], trades["quantity"])),
+                             [("2022-03-31", "BUY", 95.), ("2022-04-01", "SELL", 95.),
+                              ("2022-05-02", "BUY", 93.)])
+            self.assertEqual(cash["date"].tolist(), trades["date"].tolist())
+            self.assertAlmostEqual(cash.iloc[-1]["cash_usd"], market_cash - 93 * 103. * 1.0025)
+            self.assertAlmostEqual(result["total_fees_usd"], (95 * 100. + 95 * 102. + 93 * 103.) * .0025)
+
+    def test_explicit_horizon_emits_cash_marks_without_an_execution(self):
+        with tempfile.TemporaryDirectory() as path:
+            root = Path(path)
+            cache = root / "prices"
+            cache.mkdir()
+            target = root / "targets.csv"
+            target.write_text("rebalance_date,ticker,weight\n2022-04-13,CASH,1.0\n", encoding="utf-8")
+            out = root / "result"
+            result = replay(target_book=target, price_cache=cache, output_dir=out,
+                            portfolio_kind="main", starting_capital=10000., fill_mode="next_close",
+                            cost_bps=25., integer_shares=True, evidence_end_date="2022-04-19",
+                            cash_carry_config=CashCarryConfig(mode="none"))
+            self.assertEqual(result["status"], "completed")
+            self.assertEqual(result["trade_count"], 0)
+            curve = pd.read_csv(out / "equity_curve.csv")
+            self.assertEqual(curve["date"].tolist(), ["2022-04-14", "2022-04-18", "2022-04-19"])
+            self.assertEqual(curve["equity_usd"].tolist(), [10000.] * 3)
+
+
 class GeneratedOutputLifecycleTests(unittest.TestCase):
     """Reused output directories cannot retain evidence from an older replay."""
 
@@ -2833,7 +2922,7 @@ def main() -> int:
         for case in (
             ForwardNextCloseClockTests, OpeningClockAdmissionTests, GeneratedOutputLifecycleTests,
             CallerInputCollisionTests, ResearchNavCallerTests,
-            CausalLedgerSeamTests,
+            CausalLedgerSeamTests, CashOnlyValuationTests,
         )
     )
     if not unittest.TextTestRunner(verbosity=2).run(suite).wasSuccessful():
