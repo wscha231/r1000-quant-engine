@@ -12461,6 +12461,10 @@ The early-cycle gate gave identical positive credit to missing and observed-flat
 - Do not translate a referral, case intake or a question about budget into
   approval. A source route requires its own lineage and original evidence;
   a current handoff does not admit a historical learning sample.
+- Treat malformed provenance as an integrity failure before considering any
+  recoverable permission or timing refusal. Retain the earliest grant expiry
+  across handoff, recollection and publication so a fresh derived request
+  cannot extend the supplier window.
 
 ## 2026-12-03 KST — Record the macro outage before downstream restore
 

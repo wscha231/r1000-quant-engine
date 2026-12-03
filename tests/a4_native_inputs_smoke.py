@@ -19,7 +19,7 @@ from tools import prepare_a4_native_inputs as handoff
 from tools import a4_native_supplier_review as supplier
 from tools.macro_history_sources import digest,encoded
 import run287_chameleon_macro_risk_smoke as fixture
-from tests.a4_primary_sources_smoke import retained_credit_input
+from tests.a4_primary_sources_smoke import archive, nyfed, retained_credit_input
 
 NOW='2026-11-12T10:00:00Z'
 DAY='2026-11-11'
@@ -146,7 +146,7 @@ class NativeHandoffTests(unittest.TestCase):
 
     def test_approved_source_cannot_backdate_availability_or_rebind_original(self):
         root, candidate = self.supplier_candidate()
-        for change, reason in [({"available_at": f"{DAY}T22:00:01Z"}, "RELEASE_LATE"),
+        for change, reason in [({"available_at": f"{DAY}T22:00:01Z"}, "BACKDATED_CLOCK"),
                                ({"original_sha256": "f"*64}, "PUBLICATION_BINDING")]:
             with self.subTest(reason=reason):
                 current = copy.deepcopy(candidate)
@@ -172,6 +172,17 @@ class NativeHandoffTests(unittest.TestCase):
         new_evidence = b"Separate synthetic approval for alternate packet"
         (root / "objects" / digest(new_evidence)).write_bytes(new_evidence)
         alternate["decisions"]["CBOE"]["evidence_sha256"] = digest(new_evidence)
+        for corrupt, reason in (
+            ({"available_at": f"{DAY}T22:00:01Z"}, "BACKDATED_CLOCK"),
+            ({"original_sha256": "f"*64}, "PUBLICATION_BINDING"),
+        ):
+            conflict = copy.deepcopy(primary)
+            conflict["publication"].pop("vix")
+            conflict["publication"]["ig_oas"].update(corrupt)
+            with self.subTest(reason=reason):
+                with self.assertRaisesRegex(ValueError, "NATIVE_HANDOFF_SUPPLIER_" + reason):
+                    self.reviewed_prepare(root, [conflict, alternate], **kwargs)
+                self.assertFalse(self.dest.exists())
         receipt = self.reviewed_prepare(root, [primary, alternate], **kwargs)
         self.assertEqual(receipt["source_manifest_sha256"], alternate["manifest_sha256"])
         self.assertEqual(receipt["primary_unavailable_reason"], "NATIVE_HANDOFF_SUPPLIER_DENIED")
@@ -211,6 +222,50 @@ class NativeHandoffTests(unittest.TestCase):
         receipt = self.reviewed_prepare(root, [candidate], **kwargs)
         self.assertEqual(receipt["current_credit_request_sha256"], credit_pin)
         self.assertEqual(len(receipt["current_credit_original_sha256s"]), 2)
+
+    def test_preparation_recollection_and_publication_obey_earliest_grant_end(self):
+        root, candidate = self.supplier_candidate()
+        grant_end = "2026-11-12T10:01:00+00:00"
+        candidate["decisions"]["ICE"]["expires_at"] = grant_end
+        receipt = self.reviewed_prepare(root, [candidate])
+        self.assertEqual(receipt["supplier_expires_at"], grant_end)
+        raw = (self.dest / "request.json").read_bytes()
+        current = json.loads(raw)
+        self.assertEqual(current["expires_at"], grant_end)
+        expanded = encoded(dict(current, expires_at="2026-11-12T11:00:00Z"))
+        with self.assertRaisesRegex(ValueError, "NATIVE_SUPPLIER_REQUEST_EXPIRY"):
+            handoff.market.verify_request(expanded, digest(expanded), NOW, DAY)
+        with self.assertRaisesRegex(ValueError, "NATIVE_SUPPLIER_AUTHORIZATION_EXPIRED"):
+            handoff.market.verify_request(raw, digest(raw), grant_end, DAY)
+        partial = copy.deepcopy(current)
+        partial["inputs"][0].pop("native_supplier_expires_at")
+        partial_raw = encoded(partial)
+        with self.assertRaises(ValueError):
+            handoff.market.verify_request(partial_raw, digest(partial_raw), NOW, DAY)
+
+        collector = handoff.collector
+        bodies = {feed: nyfed(feed) if feed in {"sofr", "tgcr", "effr"} else archive(feed)
+                  for feed in collector.FEED_ORDER}
+
+        def fetch(url, limit):
+            return next(bodies[key] for key, spec in collector.source.FEEDS.items() if spec[0] == url)
+
+        permitted = self.root / "permitted"
+        with patch.object(collector.source, "now", return_value=NOW):
+            collector.collect(permitted, code_sha="a"*40, fetcher=fetch, existing_input_root=self.dest)
+        retained = (permitted / "inputs/request.json").read_bytes()
+        self.assertEqual(json.loads(retained)["expires_at"], grant_end)
+        with patch.object(collector.source, "now", return_value=grant_end):
+            transport = unittest.mock.Mock()
+            with self.assertRaisesRegex(ValueError, "PRIMARY_SUPPLIER_AUTHORIZATION_EXPIRED"):
+                collector.publish_analysis(transport, retained, (permitted / "market_analysis.json").read_bytes(),
+                                           cutoff=NOW)
+            transport.write.assert_not_called()
+            expired = self.root / "expired"
+            collector.collect(expired, code_sha="a"*40, fetcher=fetch, existing_input_root=self.dest)
+        inputs = json.loads((expired / "inputs/request.json").read_bytes())["inputs"]
+        self.assertTrue(all(spec["kind"] == "macro_primary" for spec in inputs))
+        self.assertEqual(json.loads((expired / "market_analysis.json").read_bytes())["status"], "DATA_BLOCKED")
 
     def test_same_packet_reuses_exact_bytes_and_existing_a4_loader(self):
         first=self.run_prepare();before={str(p):p.read_bytes() for p in self.dest.rglob('*') if p.is_file()}

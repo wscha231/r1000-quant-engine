@@ -195,8 +195,9 @@ def prepare(source_root, expected_manifest_sha256, *, cutoff, output_dir,
             market.need({spec['source_id'] for spec, _ in credit} == collector.CREDIT_SOURCES,
                 'NATIVE_HANDOFF_FALLBACK_CREDIT_INCOMPLETE')
     market.need(assessment["status"] == "READY_RESEARCH_ONLY", "NATIVE_HANDOFF_TEN_AXIS_NOT_READY")
+    supplier_end = None
     if supplier_review is not None:
-        supplier_review.require_candidate(expected_manifest_sha256, current_credit_request_sha256,
+        supplier_end = supplier_review.require_candidate(expected_manifest_sha256, current_credit_request_sha256,
             lineage=lineage, metrics=reviewed_metrics, credit=credit, session=session, cutoff=cutoff)
     entries, objects = [], {}
     for name, kind, _ in FILES.values():
@@ -212,11 +213,14 @@ def prepare(source_root, expected_manifest_sha256, *, cutoff, output_dir,
         path = 'native/'+spec['sha256']
         objects[path] = body
         entries.append(dict(spec, path=path))
-    if supplier_review is not None:
+    expires = market.clock.stamp(cutoff) + timedelta(days=1)
+    if supplier_end is not None:
+        expires = min(expires, supplier_end)
         for entry in entries:
             entry["native_supplier_review_sha256"] = supplier_review.pin
+            entry["native_supplier_expires_at"] = supplier_end.isoformat()
     request = dict(schema=market.REQUEST_SCHEMA_V2, market="US", session=session,
-        available_at=cutoff, expires_at=(market.clock.stamp(cutoff)+timedelta(days=1)).isoformat(), inputs=entries)
+        available_at=cutoff, expires_at=expires.isoformat(), inputs=entries)
     request_raw = encoded(request)
     market.verify_request(request_raw, digest(request_raw), cutoff, session)
     receipt = dict(schema="a4-native-input-preparation-v1", status="PREPARED_LOCAL_RESEARCH_HANDOFF",
@@ -232,6 +236,7 @@ def prepare(source_root, expected_manifest_sha256, *, cutoff, output_dir,
         receipt['primary_unavailable_reason'] = primary_unavailable_reason
     if supplier_review is not None:
         receipt["supplier_review_sha256"] = supplier_review.pin
+        receipt["supplier_expires_at"] = supplier_end.isoformat()
     # Check every consumed file again after native replay, before any write.
     for name, body in bodies.items():
         market.need(read_local(root, name, len(body)+1) == body, "NATIVE_HANDOFF_SOURCE_CHANGED")

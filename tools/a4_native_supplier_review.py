@@ -129,28 +129,26 @@ class Review:
             self.bind_evidence(proof["evidence_sha256"])
 
     def require_publication(self, files, pin, day, claimed_time, decision_time):
-        market.need(files is not None, "NATIVE_HANDOFF_SUPPLIER_PUBLICATION_REQUIRED")
+        if files is None:
+            return "NATIVE_HANDOFF_SUPPLIER_PUBLICATION_REQUIRED"
         market.need(files["original_sha256"] == pin and files["observation_date"] == day,
                     "NATIVE_HANDOFF_SUPPLIER_PUBLICATION_BINDING")
         observed = market.clock.stamp(files["available_at"])
-        market.need(observed <= decision_time, "NATIVE_HANDOFF_SUPPLIER_RELEASE_LATE")
         market.need(observed <= claimed_time, "NATIVE_HANDOFF_SUPPLIER_BACKDATED_CLOCK")
+        return "NATIVE_HANDOFF_SUPPLIER_RELEASE_LATE" if observed > decision_time else None
 
     def require_candidate(self, manifest_pin, credit_pin, *, lineage, metrics, credit, session, cutoff):
         candidate = self.candidates.get((manifest_pin, credit_pin))
         market.need(candidate is not None, "NATIVE_HANDOFF_SUPPLIER_CANDIDATE_NOT_REVIEWED")
-        grants = candidate["decisions"].values()
-        for state in DECISIONS[:-1]:
-            market.need(all(g["decision"] != state for g in grants), f"NATIVE_HANDOFF_SUPPLIER_{state}")
-        market.need(all(market.clock.stamp(g["effective_at"]) <= self.checked_at for g in grants),
-                    "NATIVE_HANDOFF_SUPPLIER_NOT_EFFECTIVE")
-        market.need(all(market.clock.stamp(g["expires_at"]) > self.checked_at for g in grants),
-                    "NATIVE_HANDOFF_SUPPLIER_EXPIRED")
         proofs = candidate["publication"]
-        source_rows = lineage.get("sources")
+        source_rows = lineage.get("sources", [])
         market.need(isinstance(source_rows, list), "NATIVE_HANDOFF_SUPPLIER_LINEAGE")
         selected = metrics.loc[metrics["decision_date"].astype(str).eq(session)]
+        blockers = []
         for name, (provider, component) in COMPONENTS.items():
+            if name not in proofs:
+                blockers.append("NATIVE_HANDOFF_SUPPLIER_PUBLICATION_REQUIRED")
+                continue
             sources = [item for item in source_rows if isinstance(item, dict) and item.get("name") == name]
             market.need(len(sources) == 1 and sources[0].get("status") == "ready" and
                         sources[0].get("provider") == provider and is_hash(sources[0].get("source_sha256")),
@@ -159,16 +157,30 @@ class Review:
             market.need(len(rows) == 1, "NATIVE_HANDOFF_SUPPLIER_CURRENT_LEVEL_REQUIRED")
             row = rows.iloc[0]
             decision = market.clock.stamp(str(row["decision_time_utc"]))
-            self.require_publication(proofs.get(name), sources[0]["source_sha256"],
-                                     str(row["source_observation_date"]),
-                                     market.clock.stamp(str(row["available_from"])), decision)
+            blockers.append(self.require_publication(proofs[name], sources[0]["source_sha256"],
+                str(row["source_observation_date"]), market.clock.stamp(str(row["available_from"])), decision))
+        credit_ids = {spec["source_id"] for spec, _ in credit}
+        market.need(proofs.keys() - COMPONENTS.keys() <= credit_ids,
+                    "NATIVE_HANDOFF_SUPPLIER_PUBLICATION_BINDING")
         if credit_pin is not None:
-            market.need({spec["source_id"] for spec, _ in credit} == SIDECARS.keys(),
-                        "NATIVE_HANDOFF_SUPPLIER_CREDIT_PAIR")
+            market.need(credit_ids == SIDECARS.keys(), "NATIVE_HANDOFF_SUPPLIER_CREDIT_PAIR")
         for spec, body in credit:
             latest = liquidity.summarize(liquidity.parse_original(body, spec), cutoff)
-            self.require_publication(proofs.get(spec["source_id"]), spec["sha256"], latest["observation_date"],
-                                     market.clock.stamp(spec["collected_at"]), self.checked_at)
+            blockers.append(self.require_publication(proofs.get(spec["source_id"]), spec["sha256"],
+                latest["observation_date"], market.clock.stamp(spec["collected_at"]), self.checked_at))
+        # A recoverable refusal must not hide a changed original or invented
+        # clock on another present member of the same candidate.
+        grants = candidate["decisions"].values()
+        for state in DECISIONS[:-1]:
+            market.need(all(g["decision"] != state for g in grants), f"NATIVE_HANDOFF_SUPPLIER_{state}")
+        market.need(all(market.clock.stamp(g["effective_at"]) <= self.checked_at for g in grants),
+                    "NATIVE_HANDOFF_SUPPLIER_NOT_EFFECTIVE")
+        expires = min(market.clock.stamp(g["expires_at"]) for g in grants)
+        market.need(expires > self.checked_at, "NATIVE_HANDOFF_SUPPLIER_EXPIRED")
+        for reason in blockers:
+            if reason is not None:
+                raise ValueError(reason)
+        return expires
 
     def verify_unchanged(self):
         market.need(digest(self.read(self.root, "review.json", EVIDENCE_LIMIT)) == self.pin,

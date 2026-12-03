@@ -20,8 +20,8 @@ from tools import market_analysis_engine as market
 from tools.macro_history_sources import digest, encoded, exclusive
 
 FEED_ORDER = ('sofr', 'tgcr', 'effr', 'h41', 'h8', 'prates')
-NATIVE_KINDS = frozenset({'risk_metrics', 'risk_calendar', 'risk_context'})
-CREDIT_SOURCES = frozenset({'fred:BAMLH0A0HYM2', 'fred:BAMLC0A0CM'})
+NATIVE_KINDS = market.NATIVE_KINDS
+CREDIT_SOURCES = market.CREDIT_SOURCE_IDS
 
 
 def credit_source_input(spec):
@@ -50,8 +50,11 @@ def publish_analysis(transport, request_raw, report_raw, *, cutoff):
                  'PRIMARY_REPORT_AUTHORITY')
     checked=dict(report); content=checked.pop('content_sha256',None)
     source.check(content==market.context.digest(checked), 'PRIMARY_REPORT_CONTENT_HASH')
+    supplier_end = market.native_supplier_expiry(request['inputs'])
     references=[]
     for kind, body in (('request',request_raw),('report',report_raw)):
+        if supplier_end is not None:
+            source.check(market.clock.stamp(source.now()) < supplier_end, 'PRIMARY_SUPPLIER_AUTHORIZATION_EXPIRED')
         path=source.PREFIX+'/reports/'+digest(body)+'.json'
         transport.write(path,body)
         source.check(source.read_object(transport,path,digest(body),market.MAX_FILE_BYTES)==body,'PRIMARY_ANALYSIS_READBACK')
@@ -148,8 +151,12 @@ def collect(output_dir, *, code_sha, fetcher=None, transport=None, existing_inpu
                 # The collection succeeds independently; the native risk report
                 # truthfully remains DATA_BLOCKED and does not use an old score.
                 pass
+        expiry = datetime.fromisoformat(cutoff) + timedelta(days=1)
+        supplier_end = market.native_supplier_expiry(entries)
+        if supplier_end is not None:
+            expiry = min(expiry, supplier_end)
         request = dict(schema=market.REQUEST_SCHEMA_V2, market='US', session=session, available_at=cutoff,
-            expires_at=(datetime.fromisoformat(cutoff)+timedelta(days=1)).isoformat(), inputs=entries)
+            expires_at=expiry.isoformat(), inputs=entries)
         raw = encoded(request)
         exclusive(inputs/'request.json', raw)
         exclusive(inputs/'request.sha256', digest(raw).encode('ascii'))
