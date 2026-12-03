@@ -9,6 +9,7 @@ import tempfile
 import unittest
 import shutil
 from datetime import timedelta
+from argparse import Namespace
 from unittest.mock import patch
 
 import yaml
@@ -26,6 +27,71 @@ NOW="2026-11-07T10:00:00Z"
 
 
 class CloudTests(unittest.TestCase):
+    def test_private_research_diagnostic_is_bound_to_daily_report_without_authority(self):
+        from tools import run_daily_crisis_monitor as monitor
+        from tools import daily_crisis_report_clock as clock
+
+        now = "2026-12-03T19:00:00Z"
+        date = "2026-12-02"
+        report = dict(schema="a4-private-realized-risk-research-v1", scope="PRIVATE_RESEARCH_ONLY",
+            status="RETROSPECTIVE_PARTIAL_RESEARCH_ONLY", market_session=date,
+            decision_cutoff_utc="2026-12-02T21:15:00Z",
+            retrospective=dict(price_reconstructed_as_of_utc="2026-12-03T06:47:56Z",
+                reference_ofr=dict(original_r1000_read_utc="2026-12-03T11:12:03Z",
+                    observation_date="2026-11-30", lag_vs_target_nyse_sessions=2,
+                    market_cutoff_eligible=False, credit_index_points=-0.7, funding_index_points=-0.1,
+                    official_sha256="a"*64)),
+            price_audit=dict(benchmark_common_session=date, benchmark_lag_sessions=dict(SPY=0, QQQ=0),
+                price_basis="ALPACA_SIP_SPLIT_ADJUSTED_USD", vol20_over_vol63_gt_one=dict(numerator=454, denominator=604),
+                SPY=dict(rv20=.32, valid_returns_20=20, rv63=.2, valid_returns_63=63),
+                QQQ=dict(rv20=.48, valid_returns_20=20, rv63=None, valid_returns_63=31)),
+            identities=dict(price_bundle=dict(sha256="b"*64)),
+            operational=dict(native_axes_admitted=False, historical_pit_certified=False,
+                             model_fit=False, a5_policy_input=False))
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            source = root/"diagnostic.json"
+            history = root/"state_history.json"
+            history.write_bytes(b"{}\n")
+            args = Namespace(latest_run=root, output_dir=root/"daily_crisis_monitor",
+                history=history, long_crisis_features=root/"missing.parquet",
+                long_crisis_thresholds=root/"missing.json", update_history=True,
+                market_analysis_request=root/"missing.json", market_analysis_root=None,
+                market_analysis_upstream_blocked=True, private_research_diagnostic=source)
+            source.write_bytes(encoded(report))
+            args.expected_private_research_diagnostic_sha256 = digest(source.read_bytes())
+            with patch.object(clock, "trusted_now", return_value=clock.stamp(now)):
+                result = monitor.build_monitor(args)
+            context = result["a4_research_diagnostic"]
+            self.assertEqual(context["status"], "ATTACHED_RETROSPECTIVE_RESEARCH")
+            self.assertEqual(context["annualized_realized_volatility"]["QQQ"]["63"],
+                             dict(value=None, required_returns=63, valid_returns=31))
+            self.assertFalse(context["ofr"]["used_at_original_cutoff"])
+            self.assertEqual(result["market_analysis"]["status"], "DATA_BLOCKED")
+            self.assertEqual(result["data_health"], "DATA_BLOCKED")
+            self.assertEqual(result["paper_action_candidates"], [])
+            self.assertEqual(history.read_bytes(), b"{}\n")
+            summary = json.loads((args.output_dir/"summary.json").read_bytes())
+            markdown = (args.output_dir/"crisis_action_status.md").read_bytes()
+            self.assertEqual(markdown, monitor.render_report(summary).encode())
+            self.assertIn(b"Missing (31/63)", markdown)
+            variants = [
+                ("2026-12-04T19:00:00Z", report, args.expected_private_research_diagnostic_sha256),
+                (now, {**report, "scope":"PORTFOLIO"}, args.expected_private_research_diagnostic_sha256),
+                (now, {**report, "retrospective":{**report["retrospective"],
+                    "price_reconstructed_as_of_utc":"2026-12-04T06:47:56Z"}}, None),
+                (now, {**report, "operational":{**report["operational"], "a5_policy_input":True}}, None),
+            ]
+            for when, packet, pin in variants:
+                source.write_bytes(encoded(packet))
+                args.expected_private_research_diagnostic_sha256 = pin or digest(source.read_bytes())
+                with self.subTest(when=when, packet=packet), patch.object(clock, "trusted_now", return_value=clock.stamp(when)):
+                    result = monitor.build_monitor(args)
+                    blocked = result["a4_research_diagnostic"]
+                    self.assertEqual(blocked["status"], "BLOCKED")
+                    self.assertNotIn("annualized_realized_volatility", blocked)
+                    self.assertEqual(result["market_analysis"]["status"], "DATA_BLOCKED")
+
     def test_reviewed_direction_policy_routes_only_to_a4_journal(self):
         payload=dict(cutoff=NOW, sessions=[dict(session=cycle.market.current_session(NOW))])
         policy=dict(available_at='2026-11-06T00:00:00Z', expires_at='2026-11-08T00:00:00Z',
