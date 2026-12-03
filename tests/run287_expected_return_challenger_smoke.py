@@ -2871,6 +2871,8 @@ def test_pre_fit_diagnostics_keep_session_dates_and_reject_temporal_numbers():
     frame["r_3m"] = pd.to_datetime(["2024-01-31", None, "2024-02-29"])
     frame["bench_r_3m"] = .02
     frame["bench_r_3m_label_end_date"] = [0, 20240131, 1]
+    frame["sales_growth_yoy"] = pd.to_timedelta([1, None, 3], unit="D")
+    frame["r_6m"] = frame["sales_growth_yoy"]
     with tempfile.TemporaryDirectory() as temp:
         store = Path(temp) / "typed.parquet"
         frame.to_parquet(store, index=False)
@@ -2880,8 +2882,17 @@ def test_pre_fit_diagnostics_keep_session_dates_and_reject_temporal_numbers():
             expected_feature_store_sha256=MOD.sha256_file(store), output_dir=Path(temp) / "audit",
             input_binding=None, reader_root=None)
         result = MOD.run(args)
+        try:
+            MOD.read_pre_fit_feature_store(store, contract, args.expected_feature_store_sha256)
+        except ValueError as exc:
+            _pre_fit_check("unsupported_feature_store_type" in str(exc), str(exc))
+        else:
+            raise AssertionError("training reader accepted a duration")
+        _pre_fit_check(result["by_horizon"]["126"]["value_coverage"]["numeric_stock_return_rows"] == 0,
+                       "duration return counted from Parquet")
         h = result["by_horizon"]["63"]
         coverage = h["value_coverage"]
+        _pre_fit_check(coverage["feature_nonmissing_rows"]["sales_growth_yoy"] == 0, "duration feature counted")
         _pre_fit_check(result["denominator_rows"] == 3 and result["distinct_decision_dates"] == 3
                        and h["rows_by_reason"]["invalid_or_outside_decision_scope"] == 1, "UTC date or cutoff")
         _pre_fit_check(coverage["complete_feature_rows"] == coverage["numeric_stock_return_rows"] == 0

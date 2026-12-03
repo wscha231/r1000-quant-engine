@@ -12407,3 +12407,5 @@ The early-cycle gate gave identical positive credit to missing and observed-flat
   intended for economic values. Compare the recorded session date at cutoff,
   keep malformed rows in the denominator and exclude dates and durations
   from numeric coverage before interpreting feature or return counts.
+  Exercise duration inputs through the Parquet reader as well as in memory.
+  Count them as missing economic data only in diagnostics after budget checks.

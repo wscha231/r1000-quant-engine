@@ -470,7 +470,7 @@ def validate_pre_fit_feature_path(feature):
                   0 < feature.stat().st_size <= PRE_FIT_MAX_FEATURE_STORE, "feature_store_bounds")
 
 
-def read_pre_fit_feature_store(feature, contract, expected_sha256):
+def read_pre_fit_feature_store(feature, contract, expected_sha256, *, diagnostics_only=False):
     """Verify and project the same bounded Parquet bytes used in pre-fit."""
     validate_pre_fit_feature_path(feature)
     # Compressed length does not bound decoded allocation. Inspect the existing
@@ -495,8 +495,13 @@ def read_pre_fit_feature_store(feature, contract, expected_sha256):
             kind = field.type.value_type if pa.types.is_dictionary(field.type) else field.type
             _binding_need(not pa.types.is_nested(kind) and not isinstance(kind, pa.BaseExtensionType),
                           "nested_feature_store_schema")
-        wanted = set(required_columns(contract)) | {name for names in contract["features"].values() for name in names} | {spec[name] for spec in contract["horizons"].values()
-            for name in ("stock_return", "benchmark_return", "stock_label_end", "benchmark_label_end")}
+        economic = {name for names in contract["features"].values() for name in names}
+        economic.update(spec[key] for spec in contract["horizons"].values()
+                        for key in ("stock_return", "benchmark_return"))
+        wanted = set(required_columns(contract)) | economic | {
+            spec[key] for spec in contract["horizons"].values()
+            for key in ("stock_label_end", "benchmark_label_end")}
+        duration_columns = []
         columns = sorted(wanted & set(schema.names))
         text_columns = []
         for name in columns:
@@ -505,6 +510,8 @@ def read_pre_fit_feature_store(feature, contract, expected_sha256):
                 kind = kind.value_type
             if pa.types.is_string(kind) or pa.types.is_large_string(kind):
                 text_columns.append(name)
+            elif diagnostics_only and name in economic and pa.types.is_duration(kind):
+                duration_columns.append(name)
             else:
                 _binding_need(pa.types.is_null(kind) or pa.types.is_boolean(kind) or
                     pa.types.is_integer(kind) or pa.types.is_floating(kind) or
@@ -533,6 +540,10 @@ def read_pre_fit_feature_store(feature, contract, expected_sha256):
                 longest = max(longest, length)
             expanded += meta.num_rows * (longest + 64)
         _binding_need(table.nbytes + expanded <= PRE_FIT_MAX_DECODED, "expanded_feature_store_budget")
+        # Preserve the original column and its row count without converting a
+        # duration to numeric returns. The strict training reader rejects it above.
+        for name in duration_columns:
+            table = table.set_column(table.schema.get_field_index(name), name, pa.nulls(table.num_rows))
         frame = table.to_pandas()
     finally:
         parquet.close()
@@ -3364,7 +3375,7 @@ def run_pre_fit_diagnostics(args, contract):
     decision = _v2_h1_aware_stamp(args.decision_at)
     _binding_need(decision <= _v2_h1_observed_at(), "future_decision")
     frame, checksum = read_pre_fit_feature_store(repo_path(args.feature_store), contract,
-                                                 args.expected_feature_store_sha256)
+                                                 args.expected_feature_store_sha256, diagnostics_only=True)
     _binding_need({"feature_date", "ticker"} <= set(frame.columns), "diagnostic_denominator_keys")
     binding, replay = None, False
     gate = "NO_BINDING_SUPPLIED"
