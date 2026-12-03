@@ -2253,6 +2253,26 @@ class StockCashResearch(unittest.TestCase):
         blocked_swap = proposal()
         self.assertIn('concentration_worse', blocked_swap['replacement_decision']['reason'])
         self.assertNotIn(mandatory, blocked_swap['proposed_weights'])
+        rr['minimum_expected_alpha'] = .06
+        ineligible = proposal()
+        self.assertEqual(ineligible['replacement_decision']['reason'], 'stock_replacement_not_entry_eligible')
+        self.assertNotIn(mandatory, ineligible['proposed_weights'])
+        del rr['stock_cash_allocation']['exit_reviews']
+        rr['max_gross'] = .14
+        with self.assertRaisesRegex(ContractError, 'stock_winner_hard_limits_require_review'):
+            proposal()
+
+    def test_unscheduled_retention_uses_actual_holdings_in_both_arms(self):
+        proposal, rr, current, target = self.replacement_case(.10, .20)
+        rr['stock_cash_allocation']['previous_decision_at'] = '2026-09-17T22:00:00Z'
+        rr['max_security_weight'] = sum(current.values())
+        out = proposal()
+        audit = out['replacement_decision']
+        self.assertFalse(out['decision_clock']['scheduled_due'])
+        self.assertEqual(audit['decision'], 'REPLACE')
+        self.assertAlmostEqual(out['proposed_weights'][target], sum(current.values()))
+        for gain in audit['gain_by_allocator'].values():
+            self.assertAlmostEqual(gain, audit['transfer_only_gain'])
 
     def test_replacement_hurdle_tie_missing_or_wrong_horizon(self):
         proposal, rr, current, _ = self.replacement_case(0, .02)

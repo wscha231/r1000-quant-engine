@@ -633,9 +633,10 @@ def stock_cash_proposal(rows,assets,risk,holdings,cutoff,policy,input_hash,curre
             "stock_final_replacement_concentration_worse:CONTROL",
             "stock_final_replacement_concentration_worse:COST_AWARE_LONG_ONLY",
             "stock_winner_hard_limits_require_review", "stock_carried_correlation_review_required",
+            "stock_replacement_not_entry_eligible",
         }:
             raise
-        actions = risk["stock_cash_allocation"]["exit_reviews"]
+        actions = risk["stock_cash_allocation"].get("exit_reviews", [])
         kinds = {a["taxonomy"] for a in actions}
         if "REPLACEMENT_EXIT" not in kinds or not kinds.intersection({"THESIS_EXIT", "RISK_EXIT", "LIFECYCLE_EXIT"}):
             raise
@@ -687,7 +688,7 @@ def stock_cash_proposal(rows,assets,risk,holdings,cutoff,policy,input_hash,curre
         retained = keep["comparisons"][arm]["objective"]
         if keep["intent"] == "HOLD_UNTIL_SCHEDULED_REVIEW":
             # The no-review path can keep its actual holdings off schedule.
-            retained = min(retained, value(old))
+            retained = value(old)
         gains[arm] = retained - proposed["objective"]
     # The same compulsory transfer floor is exported to both comparison arms.
     # Also isolate the transfer so that unrelated buys cannot justify it.
