@@ -34,6 +34,8 @@ MAX_TOTAL_BYTES = 64 * 1024**2
 MAX_FILE_BYTES = 8 * 1024**2
 MAX_NATIVE_METRIC_BYTES = 32 * 1024**2
 MAX_INPUTS = 40
+NATIVE_KINDS = frozenset({"risk_metrics", "risk_calendar", "risk_context"})
+CREDIT_SOURCE_IDS = frozenset({"fred:BAMLH0A0HYM2", "fred:BAMLC0A0CM"})
 
 
 def sha(raw):
@@ -83,6 +85,31 @@ def current_session(cutoff):
     eligible = schedule[schedule["market_close"] + pd.Timedelta(minutes=15) <= pd.Timestamp(now)]
     need(not eligible.empty, "COMPLETED_SESSION_REQUIRED")
     return eligible.index[-1].date().isoformat()
+
+
+def native_supplier_expiry(inputs):
+    """Read the common supplier grant carried by an entire retained packet."""
+    pin_key, expiry_key = "native_supplier_review_sha256", "native_supplier_expires_at"
+    reviewed = [spec for spec in inputs if pin_key in spec or expiry_key in spec]
+    if not reviewed:
+        return None
+    packet = [spec for spec in inputs if spec["kind"] in NATIVE_KINDS or
+              (spec["kind"] in {"macro", "macro_v2"} and spec.get("source_id") in CREDIT_SOURCE_IDS)]
+    need(reviewed == packet and NATIVE_KINDS <= {spec["kind"] for spec in packet},
+         "NATIVE_SUPPLIER_PACKET_BINDING")
+    pins = set()
+    for spec in reviewed:
+        pin = spec.get(pin_key)
+        need(isinstance(pin, str) and re.fullmatch(r"[a-f0-9]{64}", pin), "NATIVE_SUPPLIER_REVIEW_PIN")
+        pins.add((pin, clock.stamp(spec.get(expiry_key))))
+    need(len(pins) == 1, "NATIVE_SUPPLIER_PACKET_BINDING")
+    return next(iter(pins))[1]
+
+
+def current_request_expiry(inputs, cutoff):
+    ordinary = clock.stamp(cutoff) + timedelta(days=1)
+    supplier_end = native_supplier_expiry(inputs)
+    return (ordinary if supplier_end is None else min(ordinary, supplier_end)).isoformat()
 
 
 def verify_request(raw, expected_sha, cutoff, session):
@@ -136,6 +163,10 @@ def verify_request(raw, expected_sha, cutoff, session):
         need(spec.get("status") in {"COLLECTED", "UNCHANGED"}, "SOURCE_NOT_CONSUMABLE")
         collected = clock.stamp(spec.get("collected_at"))
         need(collected <= available, "SOURCE_AFTER_REQUEST")
+    supplier_end = native_supplier_expiry(entries)
+    if supplier_end is not None:
+        need(now < supplier_end, "NATIVE_SUPPLIER_AUTHORIZATION_EXPIRED")
+        need(expires <= supplier_end, "NATIVE_SUPPLIER_REQUEST_EXPIRY")
     # Selection may recover an expired or stale packet. Validate its structure
     # and original source clocks before returning either recoverable reason.
     need(available <= now < expires and available < expires

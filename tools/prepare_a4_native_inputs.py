@@ -16,6 +16,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from tools import build_run287_chameleon_macro_inputs as producer
 from tools import market_analysis_engine as market
 from tools import collect_a4_primary_data as collector, a4_liquidity_analysis as liquidity
+from tools import a4_native_supplier_review as supplier
 from tools.macro_history_sources import digest, encoded, exclusive
 
 FILES = {
@@ -29,7 +30,7 @@ SAFETY = dict(source_admission_allowed=False, historical_pit_certified=False,
     supplier_rights_certified=False, training_allowed=False, backtest_executed=False,
     fullrun_executed=False, accepted_state_changed=False, a3_a5_executed=False,
     ledger_mutated=False, orders_generated=False, provider_requests=0)
-FALLBACK_REASONS = frozenset({
+FALLBACK_REASONS = supplier.UNAVAILABLE | frozenset({
     'NATIVE_HANDOFF_MANIFEST_UNAVAILABLE', 'NATIVE_HANDOFF_OUTPUT_UNAVAILABLE',
     'NATIVE_HANDOFF_SESSION_NOT_CURRENT',
     'NATIVE_HANDOFF_TEN_AXIS_NOT_READY', 'NATIVE_HANDOFF_CREDIT_UNAVAILABLE',
@@ -48,6 +49,7 @@ def implementation_identity():
     identity = market.implementation_identity()
     identity[Path(__file__).name] = digest(Path(__file__).read_bytes())
     identity[Path(collector.__file__).name] = digest(Path(collector.__file__).read_bytes().replace(b'\r\n',b'\n'))
+    identity[Path(supplier.__file__).name] = digest(Path(supplier.__file__).read_bytes().replace(b'\r\n',b'\n'))
     return identity
 
 
@@ -108,7 +110,7 @@ def read_credit(root, pin, cutoff, session, dest):
 
 def prepare(source_root, expected_manifest_sha256, *, cutoff, output_dir,
             current_credit_input_root=None, current_credit_request_sha256=None,
-            primary_unavailable_reason=None):
+            primary_unavailable_reason=None, supplier_review=None):
     """Revalidate native readiness and optional pinned current credit originals."""
     identity = implementation_identity()
     market.need((current_credit_input_root is None) == (current_credit_request_sha256 is None),
@@ -175,11 +177,24 @@ def prepare(source_root, expected_manifest_sha256, *, cutoff, output_dir,
         lineage.get("truth_class") == "FREE_PROXY" and lineage.get("historical_ab_allowed") is False,
         "NATIVE_HANDOFF_LINEAGE_BINDING")
     blobs = {kind: bodies[name] for name, kind, _ in FILES.values() if kind is not None}
+    reviewed_metrics = None
     for kind in ("risk_metrics", "risk_context"):
         table = market.clock.table(blobs[kind])
+        if kind == "risk_metrics" and supplier_review is not None:
+            reviewed_metrics = table
         market.need(table.empty or (table["source_sha256"].eq(pins["source_lineage"]).all() and
             table["truth_class"].eq("FREE_PROXY").all()), "NATIVE_HANDOFF_ROW_LINEAGE_OR_TRUTH")
     assessment = market.native_risk(blobs, source_session, cutoff)
+    supplier_end, supplier_unavailable = None, None
+    if supplier_review is not None:
+        try:
+            supplier_end = supplier_review.require_candidate(expected_manifest_sha256,
+                current_credit_request_sha256, lineage=lineage, metrics=reviewed_metrics,
+                credit_request=credit_request, credit=credit, session=source_session, cutoff=cutoff)
+        except ValueError as exc:
+            if str(exc) not in supplier.UNAVAILABLE:
+                raise
+            supplier_unavailable = str(exc)
     market.need('source_audit' in pins, 'NATIVE_HANDOFF_OUTPUT_UNAVAILABLE')
     market.need(source_session == session, 'NATIVE_HANDOFF_SESSION_NOT_CURRENT')
     if credit_unavailable:
@@ -190,6 +205,8 @@ def prepare(source_root, expected_manifest_sha256, *, cutoff, output_dir,
             market.need({spec['source_id'] for spec, _ in credit} == collector.CREDIT_SOURCES,
                 'NATIVE_HANDOFF_FALLBACK_CREDIT_INCOMPLETE')
     market.need(assessment["status"] == "READY_RESEARCH_ONLY", "NATIVE_HANDOFF_TEN_AXIS_NOT_READY")
+    if supplier_unavailable is not None:
+        raise ValueError(supplier_unavailable)
     entries, objects = [], {}
     for name, kind, _ in FILES.values():
         if kind is None:
@@ -204,8 +221,12 @@ def prepare(source_root, expected_manifest_sha256, *, cutoff, output_dir,
         path = 'native/'+spec['sha256']
         objects[path] = body
         entries.append(dict(spec, path=path))
+    if supplier_end is not None:
+        for entry in entries:
+            entry["native_supplier_review_sha256"] = supplier_review.pin
+            entry["native_supplier_expires_at"] = supplier_end.isoformat()
     request = dict(schema=market.REQUEST_SCHEMA_V2, market="US", session=session,
-        available_at=cutoff, expires_at=(market.clock.stamp(cutoff)+timedelta(days=1)).isoformat(), inputs=entries)
+        available_at=cutoff, expires_at=market.current_request_expiry(entries, cutoff), inputs=entries)
     request_raw = encoded(request)
     market.verify_request(request_raw, digest(request_raw), cutoff, session)
     receipt = dict(schema="a4-native-input-preparation-v1", status="PREPARED_LOCAL_RESEARCH_HANDOFF",
@@ -219,6 +240,9 @@ def prepare(source_root, expected_manifest_sha256, *, cutoff, output_dir,
         request_collection_clock="DERIVED_PACKET_PREPARATION_ONLY_ORIGINAL_ROW_CLOCKS_UNCHANGED", **SAFETY)
     if primary_unavailable_reason is not None:
         receipt['primary_unavailable_reason'] = primary_unavailable_reason
+    if supplier_review is not None:
+        receipt["supplier_review_sha256"] = supplier_review.pin
+        receipt["supplier_expires_at"] = supplier_end.isoformat()
     # Check every consumed file again after native replay, before any write.
     for name, body in bodies.items():
         market.need(read_local(root, name, len(body)+1) == body, "NATIVE_HANDOFF_SOURCE_CHANGED")
@@ -228,6 +252,8 @@ def prepare(source_root, expected_manifest_sha256, *, cutoff, output_dir,
         for spec, body in credit:
             market.need(read_local(credit_root, market.safe_path(spec['path']), len(body)+1) == body,
                 'NATIVE_HANDOFF_CREDIT_CHANGED')
+    if supplier_review is not None:
+        supplier_review.verify_unchanged()
     current = implementation_identity()
     market.need(current == identity, "NATIVE_HANDOFF_CODE_CHANGED")
     # The hash file is the existing consumer's commit marker. Write it only
@@ -248,7 +274,8 @@ def prepare(source_root, expected_manifest_sha256, *, cutoff, output_dir,
 
 def prepare_with_fallback(source_root, manifest_pin, *, cutoff, output_dir,
                           credit_root=None, credit_pin=None, fallback_root=None,
-                          fallback_pin=None, fallback_credit_root=None, fallback_credit_pin=None):
+                          fallback_pin=None, fallback_credit_root=None, fallback_credit_pin=None,
+                          supplier_review_root=None, supplier_review_pin=None):
     """Select an independently pinned whole handoff, preserving original row clocks."""
     has_fallback = fallback_root is not None
     market.need(has_fallback == (fallback_pin is not None), 'NATIVE_HANDOFF_FALLBACK_ARGUMENT_PAIR')
@@ -263,16 +290,25 @@ def prepare_with_fallback(source_root, manifest_pin, *, cutoff, output_dir,
     else:
         market.need(fallback_credit_root is None and fallback_credit_pin is None,
             'NATIVE_HANDOFF_FALLBACK_CREDIT_PAIR')
+    market.need((supplier_review_root is None) == (supplier_review_pin is None),
+                'NATIVE_HANDOFF_SUPPLIER_REVIEW_ARGUMENT_PAIR')
+    review = None
+    if supplier_review_root is not None:
+        review_path, dest = Path(supplier_review_root).resolve(), Path(output_dir).resolve()
+        market.need(not (review_path.is_relative_to(dest) or dest.is_relative_to(review_path)),
+                    "NATIVE_HANDOFF_PATH_OVERLAP")
+        review = supplier.Review(supplier_review_root, supplier_review_pin, cutoff, read_local)
     try:
         return prepare(source_root, manifest_pin, cutoff=cutoff, output_dir=output_dir,
-            current_credit_input_root=credit_root, current_credit_request_sha256=credit_pin)
+            current_credit_input_root=credit_root, current_credit_request_sha256=credit_pin,
+            supplier_review=review)
     except ValueError as exc:
         reason = str(exc)
         if not has_fallback or reason not in FALLBACK_REASONS:
             raise
     return prepare(fallback_root, fallback_pin, cutoff=cutoff, output_dir=output_dir,
         current_credit_input_root=fallback_credit_root, current_credit_request_sha256=fallback_credit_pin,
-        primary_unavailable_reason=reason)
+        primary_unavailable_reason=reason, supplier_review=review)
 
 
 def main():
@@ -286,6 +322,8 @@ def main():
     parser.add_argument('--fallback-manifest-sha256', help='Independent pin of the alternate Source manifest')
     parser.add_argument('--fallback-credit-input-root', help='Separately qualified alternate credit request directory')
     parser.add_argument('--fallback-credit-request-sha256', help='Independent pin of the alternate credit request')
+    parser.add_argument('--supplier-review-root', help='Private reviewed supplier decisions and publication evidence')
+    parser.add_argument('--supplier-review-sha256', help='Independent pin of the supplier review')
     args = parser.parse_args()
     try:
         result = prepare_with_fallback(args.source_root, args.manifest_sha256,
@@ -293,7 +331,8 @@ def main():
             credit_root=args.current_credit_input_root, credit_pin=args.current_credit_request_sha256,
             fallback_root=args.fallback_source_root, fallback_pin=args.fallback_manifest_sha256,
             fallback_credit_root=args.fallback_credit_input_root,
-            fallback_credit_pin=args.fallback_credit_request_sha256)
+            fallback_credit_pin=args.fallback_credit_request_sha256,
+            supplier_review_root=args.supplier_review_root, supplier_review_pin=args.supplier_review_sha256)
     except (ValueError, OSError, KeyError, TypeError, OverflowError, RecursionError) as exc:
         message = str(exc)
         blocker = message if re.fullmatch("NATIVE_HANDOFF_[A-Z_]+", message) else "INVALID_OR_UNAVAILABLE_NATIVE_SOURCE"

@@ -16,12 +16,15 @@ ROOT=Path(__file__).resolve().parents[1]
 sys.path.insert(0,str(ROOT))
 sys.path.insert(0,str(ROOT/'tests'))
 from tools import prepare_a4_native_inputs as handoff
+from tools import a4_data_center, a4_native_supplier_review as supplier
 from tools.macro_history_sources import digest,encoded
+from tools.macro_research_checkpoint import LocalTransport
 import run287_chameleon_macro_risk_smoke as fixture
-from tests.a4_primary_sources_smoke import retained_credit_input
+from tests.a4_primary_sources_smoke import archive, nyfed, retained_credit_input
 
 NOW='2026-11-12T10:00:00Z'
 DAY='2026-11-11'
+RELEASE=f'{DAY}T22:00:00Z'
 
 
 class NativeHandoffTests(unittest.TestCase):
@@ -65,6 +68,246 @@ class NativeHandoffTests(unittest.TestCase):
     def replace(self,key,body):
         (self.source/handoff.FILES[key][0]).write_bytes(body)
         self.packet['outputs'][key]['sha256']=digest(body)
+
+    def supplier_candidate(self):
+        lineage = json.loads(self.bodies["source_lineage"])
+        lineage["sources"] = [
+            dict(name=name, provider=provider, status="ready", source_sha256=digest(name.encode()))
+            for name, (provider, _) in supplier.COMPONENTS.items()
+        ]
+        body = encoded(lineage)
+        self.replace("source_lineage", body)
+        for table_name in ("metrics", "context"):
+            table = handoff.market.clock.table(self.bodies[table_name])
+            table["source_sha256"] = digest(body)
+            self.replace(table_name, table.to_csv(index=False).encode())
+        review_root = self.root / "supplier_review"
+        (review_root / "objects").mkdir(parents=True)
+        evidence = b"Synthetic reviewed correspondence"
+        evidence_pin = digest(evidence)
+        (review_root / "objects" / evidence_pin).write_bytes(evidence)
+        candidate = {
+            "manifest_sha256": self.pin(), "credit_request_sha256": None,
+            "decisions": {authority: dict(decision="APPROVED", scopes=sorted(supplier.SCOPES),
+                evidence_sha256=evidence_pin, effective_at="2026-11-10T00:00:00Z",
+                expires_at="2026-11-13T00:00:00Z")
+                for authority in supplier.AUTHORITIES},
+            "publication": {item["name"]: dict(original_sha256=item["source_sha256"], observation_date=DAY,
+                available_at=RELEASE, method="PROVIDER_TIMESTAMP", evidence_sha256=evidence_pin)
+                for item in lineage["sources"]},
+        }
+        return review_root, candidate
+
+    def reviewed_prepare(self, review_root, candidates, **kwargs):
+        record = dict(schema=supplier.SCHEMA, purpose="PRIVATE_RESEARCH_ONLY",
+                      reviewed_at=NOW, candidates=candidates)
+        raw = encoded(record)
+        (review_root / "review.json").write_bytes(raw)
+        return handoff.prepare_with_fallback(self.source, self.pin(), cutoff=NOW, output_dir=self.dest,
+            supplier_review_root=review_root, supplier_review_pin=digest(raw), **kwargs)
+
+    def test_supplier_approval_binds_request_and_replays_through_existing_loader(self):
+        root, candidate = self.supplier_candidate()
+        receipt = self.reviewed_prepare(root, [candidate])
+        digest_review = digest((root / "review.json").read_bytes())
+        self.assertEqual(receipt["supplier_review_sha256"], digest_review)
+        self.assertTrue(receipt["upstream_rights_review_required"])
+        self.assertFalse(receipt["supplier_rights_certified"])
+        request = json.loads((self.dest / "request.json").read_bytes())
+        self.assertEqual({obj["native_supplier_review_sha256"] for obj in request["inputs"]}, {digest_review})
+        report = handoff.market.load_report(self.dest / "request.json", self.dest,
+            receipt["request_sha256"], cutoff=NOW)
+        self.assertEqual(report["market_assessment"]["status"], "READY_RESEARCH_ONLY")
+        self.assertFalse(any(b"Synthetic reviewed correspondence" in p.read_bytes()
+                             for p in self.dest.rglob("*") if p.is_file()))
+
+    def test_pending_denied_conditional_expired_and_missing_publication_have_no_marker(self):
+        root, candidate = self.supplier_candidate()
+        for state in ("PENDING", "DENIED", "CONDITIONAL", "EXPIRED", "NOT_EFFECTIVE", "PUBLICATION_REQUIRED"):
+            with self.subTest(state=state):
+                current = copy.deepcopy(candidate)
+                grant = current["decisions"]["FRED"]
+                if state == "EXPIRED":
+                    grant["expires_at"] = NOW
+                elif state == "NOT_EFFECTIVE":
+                    grant["effective_at"] = "2026-11-12T10:00:01Z"
+                elif state == "PUBLICATION_REQUIRED":
+                    current["publication"].pop("ig_oas")
+                else:
+                    grant.update(decision=state, scopes=[], effective_at=None, expires_at=None)
+                reviewed_at = RELEASE
+                record = dict(schema=supplier.SCHEMA, purpose="PRIVATE_RESEARCH_ONLY",
+                              reviewed_at=reviewed_at, candidates=[current])
+                raw = encoded(record)
+                (root / "review.json").write_bytes(raw)
+                with self.assertRaisesRegex(ValueError, "NATIVE_HANDOFF_SUPPLIER_" + state):
+                    handoff.prepare_with_fallback(self.source, self.pin(), cutoff=NOW, output_dir=self.dest,
+                        supplier_review_root=root, supplier_review_pin=digest(raw))
+                self.assertFalse(self.dest.exists())
+
+    def test_approved_source_cannot_backdate_availability_or_rebind_original(self):
+        root, candidate = self.supplier_candidate()
+        for change, reason in [({"available_at": f"{DAY}T22:00:01Z"}, "BACKDATED_CLOCK"),
+                               ({"original_sha256": "f"*64}, "PUBLICATION_BINDING")]:
+            with self.subTest(reason=reason):
+                current = copy.deepcopy(candidate)
+                current["publication"]["vix"].update(change)
+                with self.assertRaisesRegex(ValueError, "NATIVE_HANDOFF_SUPPLIER_" + reason):
+                    self.reviewed_prepare(root, [current])
+                self.assertFalse(self.dest.exists())
+
+    def test_denial_can_use_independent_alternate_but_not_relabel_same_evidence(self):
+        root, primary = self.supplier_candidate()
+        alternate_root = self.root / "alternate"
+        shutil.copytree(self.source, alternate_root)
+        alternate_manifest = dict(self.packet, git_head="b"*40)
+        alternate_raw = encoded(alternate_manifest)
+        (alternate_root / "manifest.json").write_bytes(alternate_raw)
+        alternate = copy.deepcopy(primary)
+        alternate["manifest_sha256"] = digest(alternate_raw)
+        primary["decisions"]["CBOE"].update(decision="DENIED", scopes=[], effective_at=None, expires_at=None)
+        kwargs = dict(fallback_root=alternate_root, fallback_pin=alternate["manifest_sha256"])
+        with self.assertRaisesRegex(ValueError, "NATIVE_HANDOFF_SUPPLIER_CONFLICTING_DECISIONS"):
+            self.reviewed_prepare(root, [primary, alternate], **kwargs)
+        self.assertFalse(self.dest.exists())
+        new_evidence = b"Separate synthetic approval for alternate packet"
+        (root / "objects" / digest(new_evidence)).write_bytes(new_evidence)
+        alternate["decisions"]["CBOE"]["evidence_sha256"] = digest(new_evidence)
+        for corrupt, reason in (
+            ({"available_at": f"{DAY}T22:00:01Z"}, "BACKDATED_CLOCK"),
+            ({"original_sha256": "f"*64}, "PUBLICATION_BINDING"),
+        ):
+            conflict = copy.deepcopy(primary)
+            conflict["publication"].pop("vix")
+            conflict["publication"]["ig_oas"].update(corrupt)
+            with self.subTest(reason=reason):
+                with self.assertRaisesRegex(ValueError, "NATIVE_HANDOFF_SUPPLIER_" + reason):
+                    self.reviewed_prepare(root, [conflict, alternate], **kwargs)
+                self.assertFalse(self.dest.exists())
+        audit = self.source / "source_audit.csv"
+        audit.unlink()
+        bad_binding = copy.deepcopy(primary)
+        bad_binding["publication"]["ig_oas"]["original_sha256"] = "f"*64
+        with self.assertRaisesRegex(ValueError, "NATIVE_HANDOFF_SUPPLIER_PUBLICATION_BINDING"):
+            self.reviewed_prepare(root, [bad_binding, alternate], **kwargs)
+        self.assertFalse(self.dest.exists())
+        audit.write_bytes(self.bodies["source_audit"])
+        receipt = self.reviewed_prepare(root, [primary, alternate], **kwargs)
+        self.assertEqual(receipt["source_manifest_sha256"], alternate["manifest_sha256"])
+        self.assertEqual(receipt["primary_unavailable_reason"], "NATIVE_HANDOFF_SUPPLIER_DENIED")
+
+    def test_changed_review_or_evidence_refuses_preparation(self):
+        root, candidate = self.supplier_candidate()
+        raw = encoded(dict(schema=supplier.SCHEMA, purpose="PRIVATE_RESEARCH_ONLY",
+                           reviewed_at=NOW, candidates=[candidate]))
+        (root / "review.json").write_bytes(raw)
+        for pin, reason in [("f"*64, "REVIEW_HASH"), (digest(raw), "EVIDENCE_HASH")]:
+            (root / "objects" / candidate["decisions"]["CBOE"]["evidence_sha256"]).write_bytes(b"tampered")
+            with self.assertRaisesRegex(ValueError, "NATIVE_HANDOFF_SUPPLIER_" + reason):
+                handoff.prepare_with_fallback(self.source, self.pin(), cutoff=NOW, output_dir=self.dest,
+                    supplier_review_root=root, supplier_review_pin=pin)
+            self.assertFalse(self.dest.exists())
+
+    def test_supplemental_credit_requires_its_own_publication_proof_and_full_scope(self):
+        root, candidate = self.supplier_candidate()
+        credit_root = self.root / "credit"
+        request, _ = retained_credit_input(credit_root, now=NOW)
+        credit_pin = digest((credit_root / "request.json").read_bytes())
+        candidate["credit_request_sha256"] = credit_pin
+        kwargs = dict(credit_root=credit_root, credit_pin=credit_pin)
+        with self.assertRaisesRegex(ValueError, "NATIVE_HANDOFF_SUPPLIER_PUBLICATION_REQUIRED"):
+            self.reviewed_prepare(root, [candidate], **kwargs)
+        self.assertFalse(self.dest.exists())
+        for entry in request["inputs"]:
+            key = entry.get("source_id")
+            if key in supplier.SIDECARS:
+                candidate["publication"][key] = dict(candidate["publication"][supplier.SIDECARS[key]],
+                    original_sha256=entry["sha256"], observation_date="2026-11-06", available_at=NOW)
+        insufficient = copy.deepcopy(candidate)
+        insufficient["decisions"]["ICE"]["scopes"].remove("PRIVATE_CLOUD_RETENTION")
+        with self.assertRaisesRegex(ValueError, "NATIVE_HANDOFF_SUPPLIER_APPROVAL_SCOPE"):
+            self.reviewed_prepare(root, [insufficient], **kwargs)
+        self.assertFalse(self.dest.exists())
+        receipt = self.reviewed_prepare(root, [candidate], **kwargs)
+        self.assertEqual(receipt["current_credit_request_sha256"], credit_pin)
+        self.assertEqual(len(receipt["current_credit_original_sha256s"]), 2)
+
+    def test_missing_supplemental_credit_keeps_present_review_bindings_enforced(self):
+        root, candidate = self.supplier_candidate()
+        credit_root = self.root / "credit"
+        retained_credit_input(credit_root, now=NOW)
+        credit_pin = digest((credit_root / "request.json").read_bytes())
+        candidate["credit_request_sha256"] = credit_pin
+        candidate["publication"]["fred:BAMLH0A0HYM2"] = dict(candidate["publication"]["hy_oas"],
+            original_sha256="f"*64, observation_date="2026-11-06", available_at=NOW)
+        (credit_root / "hy.csv").unlink()
+        with self.assertRaisesRegex(ValueError, "NATIVE_HANDOFF_SUPPLIER_PUBLICATION_BINDING"):
+            self.reviewed_prepare(root, [candidate], credit_root=credit_root, credit_pin=credit_pin)
+        self.assertFalse(self.dest.exists())
+
+    def test_preparation_recollection_and_publication_obey_earliest_grant_end(self):
+        root, candidate = self.supplier_candidate()
+        grant_end = "2026-11-12T10:01:00+00:00"
+        candidate["decisions"]["ICE"]["expires_at"] = grant_end
+        receipt = self.reviewed_prepare(root, [candidate])
+        self.assertEqual(receipt["supplier_expires_at"], grant_end)
+        raw = (self.dest / "request.json").read_bytes()
+        current = json.loads(raw)
+        self.assertEqual(current["expires_at"], grant_end)
+        expanded = encoded(dict(current, expires_at="2026-11-12T11:00:00Z"))
+        with self.assertRaisesRegex(ValueError, "NATIVE_SUPPLIER_REQUEST_EXPIRY"):
+            handoff.market.verify_request(expanded, digest(expanded), NOW, DAY)
+        with self.assertRaisesRegex(ValueError, "NATIVE_SUPPLIER_AUTHORIZATION_EXPIRED"):
+            handoff.market.verify_request(raw, digest(raw), grant_end, DAY)
+        partial = copy.deepcopy(current)
+        partial["inputs"][0].pop("native_supplier_expires_at")
+        partial_raw = encoded(partial)
+        with self.assertRaises(ValueError):
+            handoff.market.verify_request(partial_raw, digest(partial_raw), NOW, DAY)
+
+        collector = handoff.collector
+        bodies = {feed: nyfed(feed) if feed in {"sofr", "tgcr", "effr"} else archive(feed)
+                  for feed in collector.FEED_ORDER}
+
+        def fetch(url, limit):
+            return next(bodies[key] for key, spec in collector.source.FEEDS.items() if spec[0] == url)
+
+        permitted = self.root / "permitted"
+        archive_transport = LocalTransport(self.root / "index_archive")
+        with patch.object(collector.source, "now", return_value=NOW):
+            collector.collect(permitted, code_sha="a"*40, fetcher=fetch, existing_input_root=self.dest,
+                              transport=archive_transport)
+        retained = (permitted / "inputs/request.json").read_bytes()
+        self.assertEqual(json.loads(retained)["expires_at"], grant_end)
+        index = self.root / "indexed"
+        capture_ref = dict(root=str(permitted), execution_sha256=digest((permitted / "execution.json").read_bytes()))
+        with patch.object(collector.source, "now", return_value=NOW):
+            catalog, index_receipt = a4_data_center.build([capture_ref], cutoff=NOW, output_dir=index,
+                transport=archive_transport, code_sha="b"*40)
+        indexed = (index / "inputs/request.json").read_bytes()
+        indexed_request = json.loads(indexed)
+        self.assertEqual(indexed_request["expires_at"], grant_end)
+        self.assertEqual(catalog["native_input_state"]["status"], "ORIGINAL_HASHES_VERIFIED")
+        self.assertEqual(catalog["current_diagnosis"]["status"], "READY_RESEARCH_ONLY")
+        self.assertEqual(len(index_receipt["analysis_publication"]), 2)
+        with patch.object(collector.source, "now", return_value=grant_end):
+            transport = unittest.mock.Mock()
+            with self.assertRaisesRegex(ValueError, "PRIMARY_SUPPLIER_AUTHORIZATION_EXPIRED"):
+                collector.publish_analysis(transport, indexed, (index / "market_analysis.json").read_bytes(),
+                                           cutoff=indexed_request["available_at"])
+            transport.write.assert_not_called()
+            index_expired = self.root / "index_expired"
+            index_transport = LocalTransport(self.root / "unwritten")
+            with self.assertRaisesRegex(ValueError, "DATA_CENTER_PUBLICATION_FAILED"):
+                a4_data_center.build([capture_ref], cutoff=NOW, output_dir=index_expired,
+                    transport=index_transport, source_transport=archive_transport, code_sha="b"*40)
+            self.assertFalse((index_expired / "execution.json").exists())
+            self.assertFalse(any(p.is_file() for p in index_transport.root.rglob("*")))
+            expired = self.root / "expired"
+            collector.collect(expired, code_sha="a"*40, fetcher=fetch, existing_input_root=self.dest)
+        inputs = json.loads((expired / "inputs/request.json").read_bytes())["inputs"]
+        self.assertTrue(all(spec["kind"] == "macro_primary" for spec in inputs))
+        self.assertEqual(json.loads((expired / "market_analysis.json").read_bytes())["status"], "DATA_BLOCKED")
 
     def test_same_packet_reuses_exact_bytes_and_existing_a4_loader(self):
         first=self.run_prepare();before={str(p):p.read_bytes() for p in self.dest.rglob('*') if p.is_file()}
@@ -352,6 +595,9 @@ class NativeHandoffTests(unittest.TestCase):
                   ({'CREDIT_PIN':'b'*64,'NATIVE':'success'},False)]
         cases += [({'NATIVE_PIN':'a'*64,'NATIVE':state},False) for state in ('failure','skipped','cancelled')]
         cases += [({'NATIVE_PIN':'a'*64,'NATIVE':'success','PRIMARY_ENABLED':'false'},False)]
+        cases += [({'SUPPLIER_REVIEW_PIN':'c'*64,'NATIVE':'success'},False),
+                  ({'SUPPLIER_REVIEW_PIN':'c'*64,'NATIVE_PIN':'a'*64,'NATIVE':'failure'},False),
+                  ({'SUPPLIER_REVIEW_PIN':'c'*64,'NATIVE_PIN':'a'*64,'NATIVE':'success'},True)]
         for fields,passed in cases:
             with self.subTest(fields=fields):
                 result=subprocess.run([bash,'-c',steps[-1]['run']],env=dict(baseline,**fields),capture_output=True,timeout=10)
@@ -367,6 +613,7 @@ class NativeHandoffTests(unittest.TestCase):
             with self.subTest(credit_configured=bool(pin)):
                 work=self.root/str(i);work.mkdir();args=work/'args.txt';envfile=work/'environment.txt'
                 env=dict(os.environ,NATIVE_MANIFEST_SHA256='a'*64,CURRENT_CREDIT_REQUEST_SHA256=pin,
+                    SUPPLIER_REVIEW_SHA256='c'*64 if pin else '',
                     ARG_FILE=args.as_posix(),GITHUB_ENV=envfile.as_posix())
                 result=subprocess.run([bash,'-c',script],cwd=work,env=env,capture_output=True,timeout=10)
                 self.assertEqual(result.returncode,0,result.stderr.decode(errors='replace'))
@@ -375,7 +622,11 @@ class NativeHandoffTests(unittest.TestCase):
                     self.assertEqual(tokens[tokens.index('--current-credit-input-root')+1],
                         'outputs/market_analysis_inputs/current_credit')
                     self.assertEqual(tokens[tokens.index('--current-credit-request-sha256')+1],pin)
+                    self.assertEqual(tokens[tokens.index('--supplier-review-root')+1],
+                        'outputs/market_analysis_inputs/supplier_review')
+                    self.assertEqual(tokens[tokens.index('--supplier-review-sha256')+1],'c'*64)
                 else:self.assertNotIn('--current-credit-input-root',tokens)
+                if not pin:self.assertNotIn('--supplier-review-root',tokens)
                 self.assertIn('A4_NATIVE_INPUT_ROOT=outputs/a4_native_preparation/witness-1',envfile.read_text())
 
 

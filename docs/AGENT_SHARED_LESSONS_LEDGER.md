@@ -12460,6 +12460,28 @@ The early-cycle gate gave identical positive credit to missing and observed-flat
   verify that even partial or conflicting probe inputs suppress the three
   other jobs. This restores test coverage while preserving runtime guards.
 
+### 2026-12-03 — Apply supplier decisions to exact A4 packets
+
+- A configured review binds the Native manifest and any supplemental credit
+  request to separate Cboe, ICE and FRED decisions. Pending, denied,
+  conditional, future and expired grants remain ineligible. Check the evidence
+  digests, permitted use window, actual observation and release clock. A late
+  release can use only a separately reviewed, independently eligible
+  alternate. Contradictory use of the same evidence or a fabricated clock
+  fails closed before a request marker is written.
+- Do not translate a referral, case intake or a question about budget into
+  approval. A source route requires its own lineage and original evidence;
+  a current handoff does not admit a historical learning sample.
+- Treat malformed provenance as an integrity failure before considering any
+  recoverable permission or timing refusal. Retain the earliest grant expiry
+  across handoff, recollection and publication so a fresh derived request
+  cannot extend the supplier window.
+- Use the same expiry calculation for all three A4 request builders,
+  including the data center. Its local execution marker follows successful
+  durable verification for a reviewed packet. Test the normal transport
+  path with an execution-pinned request; a local-only capture supplies
+  no trusted request pin to the data center.
+
 ## 2026-12-03 KST — Record the macro outage before downstream restore
 
 - G45 materialized 109,329 SQL rows before three retained ALFRED archives blocked the study. The official revision list did not show a change during the gap. This helps explain the incident. The service terms restrict system or model development and training, including additional API archive restrictions. Leave the failed receipt absent and preserve the original archive clocks.
