@@ -6,6 +6,18 @@ on:
     - cron: '30 22 * * 1-5'
   workflow_dispatch:
     inputs:
+      vix_probe_session:
+        description: Run only the bounded EODHD VIX check for this NYSE date (YYYY-MM-DD)
+        type: string
+        default: ''
+      vix_probe_reference_close:
+        description: Optional independently checked official close for the named session
+        type: string
+        default: ''
+      expected_vix_probe_head:
+        description: Exact reviewed default-branch commit for this one-run VIX check
+        type: string
+        default: ''
       a1_price_check_only:
         description: Verify the pinned A1 price report without running the full daily monitor
         type: boolean
@@ -31,9 +43,61 @@ permissions:
   contents: read
 
 jobs:
+  vix_source_probe:
+    name: Verify EODHD VIX source access
+    if: ${{ github.event_name == 'workflow_dispatch' && (inputs.vix_probe_session || inputs.vix_probe_reference_close || inputs.expected_vix_probe_head) }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    concurrency:
+      group: earnings-estimates-daily-durable-archive
+      cancel-in-progress: false
+    steps:
+      - name: Verify reviewed commit and exclusive probe request
+        env:
+          EXPECTED_HEAD: ${{ inputs.expected_vix_probe_head }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+          PROBE_SESSION: ${{ inputs.vix_probe_session }}
+          OTHER_MODE: ${{ inputs.a1_price_check_only || inputs.ohlc_capture_only || inputs.a1_price_control_file_id != '' || inputs.a1_price_control_sha256 != '' || inputs.expected_price_head != '' }}
+        run: |
+          set -euo pipefail
+          test "$GITHUB_REPOSITORY" = 'wscha231/r1000-quant-engine'
+          test "$GITHUB_REF" = "refs/heads/$DEFAULT_BRANCH"
+          test "$GITHUB_SHA" = "$EXPECTED_HEAD"
+          test "$GITHUB_RUN_ATTEMPT" = 1
+          test "$OTHER_MODE" = false
+          [[ "$PROBE_SESSION" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}$ ]]
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          cache: pip
+          cache-dependency-path: requirements_github.txt
+      - run: python -m pip install -r requirements_github.txt
+      - name: Check one completed session and write metadata only
+        env:
+          EODHD_API_KEY: ${{ secrets.EODHD_API_KEY }}
+          PROBE_SESSION: ${{ inputs.vix_probe_session }}
+          REFERENCE_CLOSE: ${{ inputs.vix_probe_reference_close }}
+        run: |
+          set -euo pipefail
+          args=()
+          if [[ -n "$REFERENCE_CLOSE" ]]; then args+=(--reference-close "$REFERENCE_CLOSE"); fi
+          python -B -m tools.a4_eodhd_vix_probe --session "$PROBE_SESSION" "${args[@]}" \
+            --receipt "$RUNNER_TEMP/a4-eodhd-vix-probe.json"
+      - uses: actions/upload-artifact@v4
+        if: ${{ !cancelled() }}
+        with:
+          name: a4-eodhd-vix-probe-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/a4-eodhd-vix-probe.json
+          if-no-files-found: warn
+          retention-days: 7
+
   a1_price_research:
     name: Verify A1 breadth and benchmark prices
-    if: ${{ inputs.a1_price_control_file_id || inputs.a1_price_control_sha256 || inputs.expected_price_head || (!inputs.ohlc_capture_only && (vars.A4_A1_PRICE_BUNDLE_SHA256 != '' || (github.event_name == 'workflow_dispatch' && inputs.a1_price_check_only))) }}
+    if: ${{ !inputs.vix_probe_session && !inputs.vix_probe_reference_close && !inputs.expected_vix_probe_head && (inputs.a1_price_control_file_id || inputs.a1_price_control_sha256 || inputs.expected_price_head || (!inputs.ohlc_capture_only && (vars.A4_A1_PRICE_BUNDLE_SHA256 != '' || (github.event_name == 'workflow_dispatch' && inputs.a1_price_check_only)))) }}
     permissions:
       contents: read
       actions: read
@@ -80,7 +144,7 @@ jobs:
     permissions:
       contents: read
       actions: read
-    if: ${{ github.ref_name == github.event.repository.default_branch && vars.A4_OHLC_CAPTURE_ENABLED == 'true' && (github.event_name == 'schedule' || inputs.ohlc_capture_only) && !inputs.a1_price_control_file_id && !inputs.a1_price_control_sha256 && !inputs.expected_price_head }}
+    if: ${{ !inputs.vix_probe_session && !inputs.vix_probe_reference_close && !inputs.expected_vix_probe_head && github.ref_name == github.event.repository.default_branch && vars.A4_OHLC_CAPTURE_ENABLED == 'true' && (github.event_name == 'schedule' || inputs.ohlc_capture_only) && !inputs.a1_price_control_file_id && !inputs.a1_price_control_sha256 && !inputs.expected_price_head }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     concurrency:
@@ -138,7 +202,7 @@ jobs:
           retention-days: 30
 
   monitor:
-    if: ${{ github.event_name != 'workflow_dispatch' || (!inputs.a1_price_check_only && !inputs.ohlc_capture_only && !inputs.a1_price_control_file_id && !inputs.a1_price_control_sha256 && !inputs.expected_price_head) }}
+    if: ${{ github.event_name != 'workflow_dispatch' || (!inputs.vix_probe_session && !inputs.vix_probe_reference_close && !inputs.expected_vix_probe_head && !inputs.a1_price_check_only && !inputs.ohlc_capture_only && !inputs.a1_price_control_file_id && !inputs.a1_price_control_sha256 && !inputs.expected_price_head) }}
     runs-on: ubuntu-latest
     timeout-minutes: ${{ (vars.A4_PRIMARY_COLLECTION_ENABLED == 'true' || vars.A4_FINANCING_COLLECTION_ENABLED == 'true') && 60 || 30 }}
     concurrency:

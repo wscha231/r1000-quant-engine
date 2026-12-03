@@ -12447,6 +12447,19 @@ The early-cycle gate gave identical positive credit to missing and observed-flat
   smoke result and then aborted during process shutdown. Preserve the failed
   attempt and require a successful validation on the corrected head.
 
+### 2026-12-03 — Test the VIX delivery window before accepting an alternate
+
+- The first EODHD access check reserves at most one quoted data request
+  after inspecting the account quota and shares the existing quota lock.
+  Keep its original response and credential in memory. An eventual close
+  match cannot certify the earlier cutoff, and an early reply for the right
+  date may be provisional. Only a separate reviewed source archive can
+  satisfy Native's market-risk input.
+- Fast CI 47063781015 exposed an older dispatch matrix that enumerated
+  request keys by hand. Load typed workflow defaults in the fixture and
+  verify that even partial or conflicting probe inputs suppress the three
+  other jobs. This restores test coverage while preserving runtime guards.
+
 ## 2026-12-03 KST — Record the macro outage before downstream restore
 
 - G45 materialized 109,329 SQL rows before three retained ALFRED archives blocked the study. The official revision list did not show a change during the gap. This helps explain the incident. The service terms restrict system or model development and training, including additional API archive restrictions. Leave the failed receipt absent and preserve the original archive clocks.
