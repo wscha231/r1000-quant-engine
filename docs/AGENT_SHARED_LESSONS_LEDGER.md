@@ -12392,3 +12392,20 @@ The early-cycle gate gave identical positive credit to missing and observed-flat
 - A later signal can still leave the book entirely in cash until its actual
   legacy fill. Preserve the intervening NYSE marks without adding cash journal
   entries or allowing a delayed price through exact-next-close validation.
+
+### 2026-12-02 — Preserve the pre-fit evidence denominator
+
+- The 53,061-row projection has 837 complete feature rows, numeric stock
+  research values, and zero SPY labels. Reuse the bounded V1 reader and count
+  overlapping proof gaps separately from observed values. Verify that every
+  optional binding targets the same feature hash and cutoff. Diagnostics
+  never authenticate universe completeness, fit a model, or admit a release.
+- Independent exact-head review caught a dotted share-class symbol missing its
+  already verified binding. Match the original dot-to-hyphen normalization in
+  diagnostics and keep the maturity/identity join regression.
+- Parquet can carry time zones on session labels and temporal types in columns
+  intended for economic values. Compare the recorded session date at cutoff,
+  keep malformed rows in the denominator and exclude dates and durations
+  from numeric coverage before interpreting feature or return counts.
+  Exercise duration inputs through the Parquet reader as well as in memory.
+  Count them as missing economic data only in diagnostics after budget checks.
