@@ -159,6 +159,22 @@ asset, liquidity, same-grid correlations, risk ceilings and complete ETF
 look-through. A commodity or crypto allocation can be zero. No proposal writes
 an accepted target, paper fill or actual broker book.
 
+### Voluntary stock replacements
+
+For an opt-in stock/cash proposal, the original pinned exit review supplies a
+`replacement_hurdle` with the allocation `horizon`, `reentry_risk_fraction`
+and `uncertainty_fraction`. Both fractions are nonnegative additional allowances
+per dollar switched. Tax and other execution costs remain in the existing
+per-side cost basis. An absent allowance defers the voluntary swap.
+
+The allocator compares the joint transfer with retention after mandatory exits,
+then runs the same allocation with and without the voluntary bounds. Imposing
+a common transfer floor on both exported arms requires the isolated transfer
+and each arm to improve on retention by more than the weight-scaled allowances
+and numerical tolerance. A tie retains the incumbents. The retained alternative
+uses the original cadence, constraints and mandatory reviews. The model report
+includes the decision, comparison evidence and reviewed input references.
+
 ### Explicit A5 stock/cash baseline without A4
 
 The externally byte-pinned policy may select `a5_context_profile=STOCK_CASH_BASELINE_V1`
