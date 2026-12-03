@@ -12410,7 +12410,7 @@ The early-cycle gate gave identical positive credit to missing and observed-flat
   Exercise duration inputs through the Parquet reader as well as in memory.
   Count them as missing economic data only in diagnostics after budget checks.
 
+## 2026-12-03 KST — Record the macro outage before downstream restore
 
-## 2026-12-03 KST — Confirm ALFRED vintage freshness before restoring packs
-
-- G45 read 109,329 SQL rows before the study rejected three retained ALFRED archives. The official revision controls listed no changes from November 29 through December 2, and all three prior original bodies were verified against the normalized bytes. Keep the original clocks and require a new, separately authorized successor for checked reuse. The diagnostic hold expires after 48 hours and issues no study or selector admission.
+- G45 materialized 109,329 SQL rows before three retained ALFRED archives blocked the study. The official revision list did not show a change during the gap. This helps explain the incident. The service terms restrict system or model development and training, including additional API archive restrictions. Leave the failed receipt absent and preserve the original archive clocks.
+- The read-only legacy finalizer reports the 48-hour expiration before downloading packs. Retries retain the first failure, and the diagnostic grants no data admission. Use independently qualified BLS originals with their own release clocks for alternate coverage.

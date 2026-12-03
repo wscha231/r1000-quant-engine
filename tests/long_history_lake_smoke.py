@@ -1,10 +1,8 @@
 #!/usr/bin/env python3
 """Fault-injection regressions for durable history; synthetic data is not coverage."""
 import copy
-from contextlib import redirect_stdout
 from contextlib import closing
 from datetime import datetime,timezone
-import io
 import json
 from pathlib import Path
 import sqlite3
@@ -503,6 +501,43 @@ class HistoryTest(unittest.TestCase):
             with self.assertRaisesRegex(ValueError,'^finalization_pins_required$'):
                 history.main()
             transport.assert_not_called()
+
+    def test_legacy_alfred_hold_uses_immutable_failure_clock_and_skips_all_packs(self):
+        from argparse import Namespace
+        from tools import long_history_lake as history
+
+        first='2026-12-02T04:04:00+00:00'
+        before_expiry='2026-12-03T12:00:00+00:00'
+        expiry='2026-12-04T04:04:00+00:00'
+        with patch.object(history,'utc_now',return_value=first):
+            self.lake.blocked('alfred/UNRATE',ValueError('HTTP_400'))
+        with patch.object(history,'utc_now',return_value=before_expiry):
+            self.lake.blocked('alfred/UNRATE',ValueError('HTTP_400'))
+        state=self.lake.catalog['datasets']['alfred/UNRATE']
+        self.assertEqual(state['failure_started_at'],first)
+        self.assertEqual(state['checked_at'],before_expiry)
+        hold=history.required_alfred_hold(self.lake.catalog,history.hybrid_clock(before_expiry))
+        self.assertEqual(hold['expires_at'],expiry)
+        self.assertFalse(hold['study_ready'])
+        self.assertFalse(hold['eligible_for_selector'])
+        self.assertEqual(history.required_alfred_hold(self.lake.catalog,history.hybrid_clock(expiry))['status'],
+                         'VERIFICATION_EXPIRED')
+
+        original=self.lake.publish('history-1-1',{'through':'2026-12-02'})
+        reports=self.root/'hold-reports'
+        reports.mkdir()
+        pins=Namespace(finalize_commit_sha256=original['commit_sha256'],
+            finalize_catalog_sha256=original['catalog_sha256'],source_head_sha=self.lake.catalog['code_sha'])
+        with patch.object(Lake,'verify_pack_dependencies',side_effect=AssertionError('no pack reads')) as packs, \
+             patch.object(history,'utc_now',return_value=before_expiry):
+            with self.assertRaisesRegex(ValueError,'finalization_study_not_complete'):
+                Lake(self.t,self.root/'hold-reader',catalog_check=
+                     lambda sha,catalog:history.guard_finalization_catalog(sha,catalog,pins,reports))
+        packs.assert_not_called()
+        evidence=json.loads((reports/'alfred-study-hold.json').read_text())
+        self.assertEqual(evidence['status'],'VERIFICATION_PENDING')
+        self.assertEqual(self.t.names(f'{PREFIX}/executions'),[])
+        self.assertEqual(self.t.names(f'{PREFIX}/commits'),[pins.finalize_commit_sha256])
 
     def test_finalization_reads_existing_generation_and_records_separate_actual_runner(self):
         source_result=self.finalization_source()
@@ -2389,230 +2424,6 @@ def load_tests(loader, tests, pattern):
     from a1_reader_generation_binding_smoke import BindingTest
     tests.addTests(loader.loadTestsFromTestCase(BindingTest))
     return tests
-
-
-class AlfredRecheckTest(unittest.TestCase):
-    def setUp(self):
-        from tools import long_history_lake as history
-        self.h=history
-        tmp=tempfile.TemporaryDirectory()
-        self.addCleanup(tmp.cleanup)
-        self.root=Path(tmp.name)
-        self.remote=LocalTransport(self.root/'remote')
-        self.base_date='2026-11-28'
-        self.target='2026-12-02'
-        self.original_at='2026-11-28T16:27:00+00:00'
-        self.checked_at='2026-12-03T12:00:00+00:00'
-        self.start='1996-01-01'
-        self.config=dict(macro_start=self.start,through=self.base_date,
-                         registry_sha256=digest(encoded(history.registry())))
-        with redirect_stdout(io.StringIO()):
-            base=Lake(self.remote,self.root/'base')
-            for sid in history.STUDY_ALFRED:
-                day='2026-11-10' if sid=='CPIAUCSL' else '2026-11-06'
-                body=encoded(dict(units='lin',output_type=1,offset=0,count=1,
-                    observations=[dict(date='2026-10-01',realtime_start=day,
-                                       realtime_end=self.base_date,value='3')]))
-                rows=history.parse_alfred([body],sid,self.start,self.base_date,self.original_at)
-                base.dataset('alfred/'+sid,[body],
-                    [{key:value for key,value in row.items() if key!='retrieved_at'} for row in rows],
-                    dict(requested_start=self.start,requested_through=self.base_date,
-                         retrieved_at=self.original_at,evidence='alfred_date_archive'))
-            base.dataset('sec/0000000001',[b'sample'],[dict(rows=1)],dict(rows=1))
-            result=base.publish('history-44-1',self.config)
-            reports={}
-            quality=dict(schema='long-history-quality-v1',status='PARTIAL_COVERAGE',eligible_for_selector=False)
-            for name,value in {'quality.json':quality,'macro-evaluation.json':{},'engine-context.json':{}}.items():
-                blob=encoded(value)
-                sha=digest(blob)
-                self.remote.write(f'{PREFIX}/reports/{sha}',blob)
-                reports[name]=sha
-            blob=encoded(dict(schema='long-history-execution-v1',run_id='history-44-1',
-                created_at=self.original_at,commit_sha256=result['commit_sha256'],catalog_sha256=result['catalog_sha256'],
-                reports=reports,consumer_rows=3,study_recomputed_from_drive=True,
-                eligible_for_selector=False,quality_status='PARTIAL_COVERAGE'))
-            self.base_receipt=digest(blob)
-            self.remote.write(f'{PREFIX}/executions/{self.base_receipt}',blob)
-            stale=Lake(self.remote,self.root/'stale')
-            with patch.object(history,'utc_now',return_value='2026-12-02T04:04:00+00:00'):
-                for sid in history.STUDY_ALFRED:
-                    stale.blocked('alfred/'+sid,ValueError('HTTP_400'))
-            stale.publish('history-45-1',dict(self.config,through=self.target))
-            self.lake=Lake(self.remote,self.root/'actual')
-        self.request=dict(schema=history.ALFRED_RECHECK_SCHEMA,expected_parent=self.lake.parent,
-            expected_catalog=digest(encoded(self.lake.catalog)),base_execution=self.base_receipt,
-            through=self.target,code_sha='f'*40,not_before='2026-12-03T00:00:00+00:00',
-            expires_at='2026-12-04T00:00:00+00:00',rights_sha256='d'*64,
-            provider_gets=3,provider_bytes=3*(512*1024+1),
-            drive_budget=dict(transport_calls=1500,transport_reserved_bytes=32*1024**3,
-                              write_bytes=16*1024**2,active_seconds=7200,max_chain_commits=48))
-
-    @staticmethod
-    def page(sid, *, later=''):
-        latest='2026-11-10' if sid=='CPIAUCSL' else '2026-11-06'
-        suffix=f'<option value="{later}">{later}</option>' if later else ''
-        return (f'<h1>Download Data ({sid})</h1><select multiple id="form_selected_vintage_dates" '
-                'name="form[selected_vintage_dates][]"><option value="1995-11-01">1995-11-01</option>'
-                f'<option value="{latest}">{latest}</option>'
-                f'{suffix}</select>').encode()
-
-    def mocked_capture(self,sid):
-        return self.page(sid),self.checked_at
-
-    def test_official_no_revision_carries_exact_originals_and_creates_successor(self):
-        with patch.object(self.h,'utc_now',return_value=self.checked_at),redirect_stdout(io.StringIO()),              patch.object(self.h,'fetch_alfred_revision_list',side_effect=self.mocked_capture) as fetch:
-            meter=self.h.recheck_retained_alfred(self.lake,self.request)
-            self.assertEqual([call.args[0] for call in fetch.call_args_list],list(self.h.STUDY_ALFRED))
-            result=self.lake.publish('history-46-1',dict(self.config,through=self.target))
-            successor=Lake(self.remote,self.root/'successor')
-        self.assertEqual(meter['reserved_provider_gets'],3)
-        self.assertEqual(successor.parent,result['commit_sha256'])
-        self.assertEqual(successor.catalog['generation'],3)
-        self.assertEqual(successor.catalog['datasets']['sec/0000000001'],self.lake.before['datasets']['sec/0000000001'])
-        for sid in self.h.STUDY_ALFRED:
-            old=self.lake.before['datasets']['alfred/'+sid]
-            new=successor.catalog['datasets']['alfred/'+sid]
-            self.assertEqual(new['status'],'UNCHANGED')
-            for field in ('raw_objects','normalized','retrieved_at','requested_through'):
-                self.assertEqual(new[field],old[field])
-            self.assertEqual(new['alfred_recheck']['verified_through'],self.target)
-            html=self.h.unpacked(successor.get_bytes(new['alfred_recheck']['object_sha256']))
-            _,rows=self.h.alfred_recheck_rows(successor,sid,new,self.start,self.base_date,
-                                            self.target,html,new['checked_at'])
-            self.assertEqual(rows[0]['retrieved_at'],self.original_at)
-        reports=self.root/'verified-reports'
-        reports.mkdir()
-        quality=self.h.diagnostics(successor)
-        (reports/'quality.json').write_bytes(encoded(quality))
-        recovery=dict(schema='long-history-alfred-recheck-recovery-v1',
-                      repaired_parent=self.request['expected_parent'])
-        with patch.object(self.h,'analyze_restored',return_value=(dict(tests_declared=1),{})), \
-             redirect_stdout(io.StringIO()):
-            self.h.complete_consumer(successor,result,reports,self.root,run_id='history-46-1',
-                macro_start=self.start,through=self.target,report=quality,recovery=recovery)
-            receipt=Lake(self.remote,self.root/'independent').verified_execution()
-        self.assertEqual(receipt['recovery'],recovery)
-        self.assertEqual(receipt['consumer_rows'],3)
-        self.assertTrue(receipt['study_recomputed_from_drive'])
-        self.assertFalse(receipt['eligible_for_selector'])
-
-    def test_revised_future_or_mismatched_web_page_leaves_catalog_untouched(self):
-        for html,clock,reason in (
-            (self.page('PAYEMS',later='2026-12-01'),self.checked_at,'alfred_recheck_revision_found'),
-            (self.page('UNRATE'),self.checked_at,'alfred_revision_identity'),
-            (self.page('PAYEMS'),'2026-12-02T23:00:00+00:00','alfred_recheck_through_not_closed'),
-        ):
-            def collect(sid):
-                return (html,clock) if sid=='PAYEMS' else self.mocked_capture(sid)
-            with self.subTest(reason=reason), patch.object(self.h,'utc_now',return_value=self.checked_at),                  patch.object(self.h,'fetch_alfred_revision_list',side_effect=collect),redirect_stdout(io.StringIO()):
-                with self.assertRaisesRegex(ValueError,reason):
-                    self.h.recheck_retained_alfred(self.lake,self.request)
-            self.assertEqual(self.lake.catalog,self.lake.before)
-            self.assertFalse(self.lake.pending)
-
-    def test_repeat_failure_does_not_extend_hold_and_preflight_reads_no_packs(self):
-        from argparse import Namespace
-        first='2026-12-02T04:04:00+00:00'
-        expiry='2026-12-04T04:04:00+00:00'
-        with patch.object(self.h,'utc_now',return_value=self.checked_at):
-            self.lake.blocked('alfred/UNRATE',ValueError('HTTP_400'))
-        hold=self.h.required_alfred_hold(self.lake.catalog,self.h.hybrid_clock(self.checked_at))
-        self.assertEqual(hold['first_failure_at'],first)
-        self.assertEqual(hold['expires_at'],expiry)
-        self.assertFalse(hold['study_ready'])
-        self.assertEqual(self.h.required_alfred_hold(self.lake.catalog,self.h.hybrid_clock(expiry))['status'],
-                         'VERIFICATION_EXPIRED')
-        reports=self.root/'reports'
-        reports.mkdir()
-        args=Namespace(finalize_commit_sha256=self.lake.parent,
-            finalize_catalog_sha256=self.request['expected_catalog'],
-            source_head_sha=self.lake.before['code_sha'])
-        with redirect_stdout(io.StringIO()),patch.object(self.h,'utc_now',return_value=self.checked_at),              patch.object(Lake,'verify_pack_dependencies',side_effect=AssertionError('abandon before packs')) as packs:
-            with self.assertRaisesRegex(ValueError,'finalization_study_not_complete'):
-                Lake(self.remote,self.root/'guard',catalog_check=
-                     lambda parent,catalog:self.h.guard_finalization_catalog(parent,catalog,args,reports))
-        packs.assert_not_called()
-        self.assertEqual(json.loads((reports/'alfred-study-hold.json').read_text())['status'],
-                         'VERIFICATION_PENDING')
-
-    def test_official_response_rejects_stale_cache_and_wrong_clock(self):
-        from email.message import Message
-        from tools import macro_history_sources as source
-
-        class Response(io.BytesIO):
-            status=200
-
-            def geturl(self):
-                return 'https://alfred.stlouisfed.org/series/downloaddata?seid=UNRATE'
-
-        for date_header,age,accepted in (
-            ('Thu, 03 Dec 2026 11:59:00 GMT','25',True),
-            ('Thu, 03 Dec 2026 11:59:00 GMT','301',False),
-            ('Wed, 02 Dec 2026 12:00:00 GMT','0',False),
-            ('','0',False),
-        ):
-            content=self.page('UNRATE')
-            with self.subTest(date=date_header,age=age), patch.object(source,'utc_now',return_value=self.checked_at), \
-                 patch.object(source,'build_opener') as opener:
-                response=Response(content)
-                response.headers=Message()
-                response.headers['Content-Type']='text/html'
-                response.headers['Date']=date_header
-                response.headers['Age']=age
-                opener.return_value.open.return_value=response
-                if accepted:
-                    self.assertEqual(source.fetch_alfred_revision_list('UNRATE'),(content,self.checked_at))
-                    request=opener.return_value.open.call_args.args[0]
-                    self.assertEqual(request.get_header('Cache-control'),'no-cache')
-                else:
-                    with self.assertRaisesRegex(ValueError,'alfred_revision_response_clock'):
-                        source.fetch_alfred_revision_list('UNRATE')
-
-    def test_budget_enforces_nominal_batch_reservation(self):
-        budget=self.h.HybridBudget(dict(budget=dict(self.request['drive_budget'],
-            provider_gets=3,provider_bytes=3*(512*1024+1)),
-            expires_at=(datetime.now(timezone.utc)+self.h.timedelta(hours=1)).isoformat()))
-        transport=self.h.AlfredRecheckTransport.__new__(self.h.AlfredRecheckTransport)
-        transport.hybrid_budget=budget
-        with patch.object(self.h.RcloneTransport,'call',return_value=b'ok') as response:
-            self.assertEqual(transport.call('copy','in','out'),b'ok')
-        response.assert_called_once()
-        self.assertEqual(budget.used['transport_calls'],1)
-        self.assertEqual(budget.used['transport_reserved_bytes'],self.h.PACK_BATCH_BYTES)
-        budget.limits=dict(budget.limits,transport_reserved_bytes=self.h.PACK_BATCH_BYTES)
-        with patch.object(self.h.RcloneTransport,'call',side_effect=AssertionError('budget exhausted')):
-            with self.assertRaisesRegex(ValueError,'hybrid_budget_exhausted'):
-                transport.call('copy','in','out')
-
-    def test_owner_binds_request_and_rejects_edited_or_replayed_grant(self):
-        request=self.request
-        raw=encoded(request)
-        sha=digest(raw)
-        self.assertEqual(self.h.scoped_alfred_request(raw,sha),request)
-        now=self.h.hybrid_clock(self.checked_at)
-        ref='https://github.com/wscha231/r1000-quant-engine/issues/448#issuecomment-123'
-        created='2026-12-03T01:00:00+00:00'
-        comment=dict(id=123,author_association='OWNER',user={'type':'User'},
-            issue_url='https://api.github.com/repos/wscha231/r1000-quant-engine/issues/448',
-            created_at=created,updated_at=created,body=self.h.ALFRED_RECHECK_OWNER_TAG+json.dumps(
-                dict(schema='long-history-alfred-recheck-owner-v1',request_sha256=sha,
-                     producer_code_sha=request['code_sha'],rights_sha256=request['rights_sha256'],
-                     expires_at=request['expires_at'])))
-        run=dict(display_title='history-LEGACY-'+sha,id=200,run_attempt=1,head_sha=request['code_sha'])
-        ctx=dict(GITHUB_EVENT_NAME='workflow_dispatch',GITHUB_REPOSITORY='wscha231/r1000-quant-engine',
-                 GITHUB_REF='refs/heads/master',GITHUB_RUN_ATTEMPT='1',GITHUB_SHA=request['code_sha'],
-                 GITHUB_RUN_ID='200')
-        def gh(path):
-            return comment if '/comments/' in path else dict(total_count=len(runs),workflow_runs=runs)
-        runs=[run]
-        self.assertEqual(self.h.authorize_alfred_recheck(request,sha,ref,context=ctx,gh=gh,now=now)['reference'],ref)
-        runs.append(dict(run,id=201))
-        with self.assertRaisesRegex(ValueError,'alfred_recheck_replay'):
-            self.h.authorize_alfred_recheck(request,sha,ref,context=ctx,gh=gh,now=now)
-        runs.pop()
-        comment['updated_at']=self.checked_at
-        with self.assertRaisesRegex(ValueError,'alfred_recheck_owner'):
-            self.h.authorize_alfred_recheck(request,sha,ref,context=ctx,gh=gh,now=now)
 
 
 class HybridHistoryTest(unittest.TestCase):

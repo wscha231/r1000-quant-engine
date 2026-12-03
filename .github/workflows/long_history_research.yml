@@ -1,5 +1,5 @@
 name: Durable financial and macro history
-run-name: ${{ format('history-{0}-{1}', inputs.hybrid_refresh_mode || vars.LONG_HISTORY_REFRESH_MODE || 'LEGACY', inputs.hybrid_request_sha256 || inputs.scoped_alfred_request_sha256 || vars.LONG_HISTORY_HYBRID_REQUEST_SHA256 || 'legacy') }}
+run-name: ${{ format('history-{0}-{1}', inputs.hybrid_refresh_mode || vars.LONG_HISTORY_REFRESH_MODE || 'LEGACY', inputs.hybrid_request_sha256 || vars.LONG_HISTORY_HYBRID_REQUEST_SHA256 || 'legacy') }}
 on:
   push:
     branches: ['master']
@@ -56,10 +56,6 @@ on:
         default: ''
       scoped_alfred_request_sha256:
         description: SHA256 of the exact request JSON bytes; not an execution approval
-        type: string
-        default: ''
-      scoped_alfred_owner_reference:
-        description: Immutable #448 OWNER approval for an existing-key ALFRED recheck
         type: string
         default: ''
       hybrid_refresh_mode:
@@ -146,16 +142,13 @@ jobs:
           SOURCE_HEAD: ${{ inputs.source_head_sha }}
           SCOPED_ALFRED_REQUEST: ${{ inputs.scoped_alfred_request_json }}
           SCOPED_ALFRED_SHA: ${{ inputs.scoped_alfred_request_sha256 }}
-          SCOPED_ALFRED_OWNER: ${{ inputs.scoped_alfred_owner_reference }}
           HYBRID_REQUEST: ${{ secrets.LONG_HISTORY_HYBRID_REQUEST_JSON }}
           GH_TOKEN: ${{ github.token }}
         run: |
           python - <<'PY'
           import os
           from pathlib import Path
-          from tools.long_history_lake import (ALFRED_RECHECK_SCHEMA, authorize_alfred_recheck,
-              finalization_mode, require, scoped_alfred_request, exclusive, hybrid_request,
-              authorize_hybrid, HYBRID_MODES, auto_profile, authorize_auto)
+          from tools.long_history_lake import finalization_mode,require,scoped_alfred_request,exclusive,hybrid_request,authorize_hybrid,HYBRID_MODES,auto_profile,authorize_auto
           finalizing=finalization_mode(os.environ['FINALIZE_COMMIT'],os.environ['FINALIZE_CATALOG'],os.environ['SOURCE_HEAD'])
           require(not finalizing or os.environ['GITHUB_EVENT_NAME']=='workflow_dispatch','finalization_requires_dispatch')
           raw=os.environ['SCOPED_ALFRED_REQUEST'].encode('utf-8')
@@ -174,14 +167,9 @@ jobs:
               path=Path(os.environ['RUNNER_TEMP'])/'hybrid-history-request.json'
               exclusive(path,private)
               path.chmod(0o600)
-          reference=os.environ.get('SCOPED_ALFRED_OWNER','')
-          if raw or sha or reference:
+          if raw or sha:
               require(bool(raw and sha) and not finalizing and os.environ['GITHUB_EVENT_NAME']=='workflow_dispatch','scoped_request_inputs')
-              scoped_request=scoped_alfred_request(raw,sha)
-              if scoped_request['schema']==ALFRED_RECHECK_SCHEMA:
-                  authorize_alfred_recheck(scoped_request,sha,reference)
-              else:
-                  require(not reference,'alfred_recheck_unexpected_owner')
+              scoped_alfred_request(raw,sha)
               exclusive(Path(os.environ['RUNNER_TEMP'])/'scoped-alfred-request.json',raw)
           print(mode+'_PREPARED' if mode!='LEGACY' else 'SCOPED_ALFRED_PREPARED' if raw else 'FINALIZE_EXISTING_GENERATION' if finalizing else 'NORMAL_COLLECTION')
           PY
@@ -239,9 +227,8 @@ jobs:
       - name: Collect full history, persist changes, verify clean consumption
         if: ${{ !inputs.finalize_commit_sha256 }}
         env:
-          FRED_API_KEY: ${{ !inputs.scoped_alfred_owner_reference && secrets.FRED_API_KEY || '' }}
+          FRED_API_KEY: ${{ secrets.FRED_API_KEY }}
           SCOPED_ALFRED_SHA: ${{ inputs.scoped_alfred_request_sha256 }}
-          SCOPED_ALFRED_OWNER: ${{ inputs.scoped_alfred_owner_reference }}
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
