@@ -275,7 +275,30 @@ def collect_source(client: GitHub, key: str, spec: dict, contract: dict, *, now=
             current_id = os.environ.get("GITHUB_RUN_ID", "")
             runs = dict(runs, workflow_runs=[r for r in runs.get("workflow_runs", [])
                         if str(r.get("id")) != current_id])
-        run = latest_run(runs.get("workflow_runs", []), spec["workflow"], contract["repository"], spec["allowed_events"])
+        candidates = runs.get("workflow_runs", [])
+        run = latest_run(candidates, spec["workflow"], contract["repository"], spec["allowed_events"])
+        selected_jobs = None
+        if key == "a4_forward":
+            observed = now or datetime.now(timezone.utc)
+            # Only a completed probe with neither consumer invoked may yield its place.
+            for _ in range(3):
+                if not run or (run.get("event"), run.get("status"), run.get("conclusion")) != (
+                        "workflow_dispatch", "completed", "success"):
+                    break
+                if (type(run.get("id")) is not int or run["id"] <= 0 or run.get("run_attempt") != 1
+                        or type(run["run_attempt"]) is not int or not re.fullmatch(r"[a-f0-9]{40}", run.get("head_sha") or "")
+                        or not timestamp(run["created_at"]) <= timestamp(run["updated_at"]) <= observed):
+                    break
+                names = dict(spec["job_names"], probe="Verify EODHD VIX source access")
+                jobs = forward_a1_jobs(client, run, names)
+                conclusions = {key_: job["conclusion"] for key_, job in jobs.items()}
+                if conclusions != {"price": "skipped", "native": "skipped", "probe": "success"}:
+                    selected_jobs = {label: job for label, job in jobs.items() if label in spec["job_names"]}
+                    break
+                result.setdefault("excluded_vix_probe_runs", []).append(
+                    {"id": run["id"], "attempt": run["run_attempt"], "head_sha": run["head_sha"]})
+                candidates = [row for row in candidates if row.get("id") != run["id"]]
+                run = latest_run(candidates, spec["workflow"], contract["repository"], spec["allowed_events"])
         if run is None:
             return result
         result["run"] = {k: run.get(k) for k in
@@ -299,7 +322,8 @@ def collect_source(client: GitHub, key: str, spec: dict, contract: dict, *, now=
                 result["status"] = "RUN_METADATA_ONLY"
                 return result
             if spec.get("job_names"):
-                result["jobs"] = forward_a1_jobs(client, run, spec["job_names"])
+                result["jobs"] = (selected_jobs if selected_jobs is not None else
+                                  forward_a1_jobs(client, run, spec["job_names"]))
             # These artifact names contain a run ID, with no attempt field.
             if run["run_attempt"] != 1:
                 result["status"] = "UNVERIFIED_RUN_ATTEMPT"

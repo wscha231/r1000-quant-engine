@@ -553,6 +553,38 @@ class ForwardContextTests(unittest.TestCase):
     def collect(self, key, feed):
         return monitor.collect_source(feed, key, feed.spec, CONTRACT, now=NOW, session=self.session)
 
+    def test_a4_verified_vix_only_run_does_not_shadow_failed_monitor(self):
+        class ProbeFeed(self.Feed):
+            def json(self, path):
+                if path.startswith("/actions/workflows/"):
+                    return {"workflow_runs": [self.run, self.probe]}
+                if path == "/actions/runs/3/attempts/1/jobs?per_page=100":
+                    return {"total_count": len(self.probe_jobs), "jobs": self.probe_jobs}
+                if path == "/actions/runs/3/artifacts?per_page=100":
+                    return {"total_count": 0, "artifacts": []}
+                return super().json(path)
+
+        for price, native, expected in (("skipped", "skipped", 2), ("success", "skipped", 3),
+                                        ("skipped", "failure", 3), ("skipped", None, 3)):
+            with self.subTest(price=price, native=native):
+                feed = ProbeFeed("a4_forward", {}, conclusion="failure")
+                feed.probe = dict(feed.run, id=3, event="workflow_dispatch", conclusion="success",
+                                  created_at="2026-09-05T02:00:00Z", updated_at="2026-09-05T02:03:00Z")
+                outcomes = {"Verify EODHD VIX source access": "success",
+                            "Verify A1 breadth and benchmark prices": price, "monitor": native}
+                feed.probe_jobs = [dict(id=i, name=name, conclusion=value, status="completed",
+                                        head_sha=feed.probe["head_sha"], run_id=3, run_attempt=1)
+                                   for i, (name, value) in enumerate(outcomes.items(), 20) if value is not None]
+                result = self.collect("a4_forward", feed)
+                self.assertEqual(result["run"]["id"], expected)
+                if expected == 2:
+                    self.assertEqual(result["run"]["conclusion"], "failure")
+                    self.assertEqual(result["excluded_vix_probe_runs"][0]["id"], 3)
+                    feed.probe_jobs[0]["run_id"] = 99
+                    invalid = self.collect("a4_forward", feed)
+                    self.assertNotIn("excluded_vix_probe_runs", invalid)
+                    self.assertNotEqual(invalid.get("run", {}).get("id"), 2)
+
     def managed_payload(self, *, date=None, blocked=False):
         auth = dict(source_admission=False, pit_verified=False, economic_authority=False)
         result = dict(status="REFRESH_CHECKPOINT_VERIFIED", session=date or self.session,

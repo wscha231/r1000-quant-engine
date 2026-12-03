@@ -12525,3 +12525,11 @@ equities. A4 can consume the pinned private price projection after binding the
 successful reconciliation artifact, private receipt, lifecycle audit and original
 checkpoint. Preserve null closes and the complete roster. Observe the completion
 clock before granting research readback, even when both ETF closes already match.
+
+### 2026-12-04 KST — Identify an A4 diagnostic by its actual jobs
+
+Manual run 47073060048 tested VIX access while both price and Native jobs were
+skipped. Its workflow name and successful conclusion shadowed the real monitor
+run 46934153809. Check the completed attempt's jobs before excluding a probe.
+Keep the actual producer's price receipt, failed Native status and original
+price session together. A verified older price receipt can still be stale.
