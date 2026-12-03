@@ -269,6 +269,9 @@ class NativeHandoffTests(unittest.TestCase):
         frame.loc[frame.index[-1],'available_from']='2026-11-12T10:00:01Z'
         self.replace('metrics',frame.to_csv(index=False).encode())
         with self.assertRaisesRegex(ValueError,'future_available_from'):self.run_prepare()
+        with self.assertRaisesRegex(ValueError, 'future_available_from'):
+            self.run_prepare(current_credit_input_root=self.root/'missing-credit',
+                current_credit_request_sha256='a'*64)
         self.assertFalse(self.dest.exists())
 
     def test_missing_required_credit_does_not_emit_partial_request(self):

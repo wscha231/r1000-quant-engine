@@ -70,6 +70,42 @@ def verify_credit_request(raw, pin, cutoff, session):
         raise
 
 
+def read_credit(root, pin, cutoff, session, dest):
+    market.need(type(pin) is str and re.fullmatch('[a-f0-9]{64}', pin),
+        'NATIVE_HANDOFF_CREDIT_REQUEST_PIN')
+    market.need(not (root.resolve().is_relative_to(dest) or dest.is_relative_to(root.resolve())),
+        'NATIVE_HANDOFF_PATH_OVERLAP')
+    try:
+        raw = read_local(root, 'request.json', 256*1024)
+    except FileNotFoundError:
+        return None, [], 'NATIVE_HANDOFF_CREDIT_UNAVAILABLE'
+    unavailable = None
+    try:
+        supplied = verify_credit_request(raw, pin, cutoff, session)
+    except ValueError as exc:
+        if str(exc) not in {'NATIVE_HANDOFF_CREDIT_EXPIRED', 'REQUEST_SESSION_NOT_CURRENT'}:
+            raise
+        unavailable = str(exc)
+        supplied = market.free.strict_json(raw)
+    credit = []
+    for spec in supplied['inputs']:
+        if not collector.credit_source_input(spec):
+            continue
+        try:
+            body = read_local(root, market.safe_path(spec['path']), market.input_limit(spec))
+        except FileNotFoundError:
+            unavailable = unavailable or 'NATIVE_HANDOFF_CREDIT_UNAVAILABLE'
+            continue
+        market.need(digest(body) == spec['sha256'], 'NATIVE_HANDOFF_CREDIT_ORIGINAL_HASH')
+        rows = liquidity.parse_original(body, spec)
+        if liquidity.summarize(rows, cutoff)['status'] != 'OBSERVED':
+            unavailable = unavailable or 'NATIVE_HANDOFF_CREDIT_NOT_CURRENT'
+        credit.append((spec, body))
+        market.need(sum(len(b) for _,b in credit) <= market.MAX_TOTAL_BYTES,
+            'NATIVE_HANDOFF_TOTAL_BYTES')
+    return raw, credit, unavailable
+
+
 def prepare(source_root, expected_manifest_sha256, *, cutoff, output_dir,
             current_credit_input_root=None, current_credit_request_sha256=None,
             primary_unavailable_reason=None):
@@ -83,6 +119,10 @@ def prepare(source_root, expected_manifest_sha256, *, cutoff, output_dir,
         Path(output_dir), *Path(output_dir).parents)), "NATIVE_HANDOFF_SYMLINK")
     market.need(type(expected_manifest_sha256) is str and
         re.fullmatch("[a-f0-9]{64}", expected_manifest_sha256), "NATIVE_HANDOFF_MANIFEST_PIN")
+    session = market.current_session(cutoff)
+    credit_root = Path(current_credit_input_root) if current_credit_input_root is not None else None
+    credit_request, credit, credit_unavailable = (None, [], None) if credit_root is None else read_credit(
+        credit_root, current_credit_request_sha256, cutoff, session, dest)
     try:
         raw = read_local(root, "manifest.json", 256*1024)
     except FileNotFoundError as exc:
@@ -103,9 +143,9 @@ def prepare(source_root, expected_manifest_sha256, *, cutoff, output_dir,
     source_session = manifest.get('resolved_as_of')
     market.need(type(source_session) is str and re.fullmatch(r'\d{4}-\d{2}-\d{2}', source_session)
         and manifest.get('requested_as_of') == source_session, 'NATIVE_HANDOFF_MANIFEST_SESSION')
-    session = market.current_session(cutoff)
     market.need(date.fromisoformat(source_session) <= date.fromisoformat(session), 'NATIVE_HANDOFF_FUTURE_SESSION')
     bodies, pins = {"manifest.json": raw}, {}
+    credit_bytes = sum(len(body) for _, body in credit)
     for key, (name, kind, limit) in FILES.items():
         spec = manifest.get("outputs", {}).get(key)
         market.need(type(spec) is dict and type(spec.get("sha256")) is str and
@@ -114,7 +154,7 @@ def prepare(source_root, expected_manifest_sha256, *, cutoff, output_dir,
         # under the supplied archive root; never follow the stored absolute path.
         market.need(type(spec.get("path")) is str and
             spec["path"].replace("\\", "/").split("/")[-1] == name, "NATIVE_HANDOFF_OUTPUT_NAME")
-        remaining = market.MAX_TOTAL_BYTES-sum(map(len, bodies.values()))
+        remaining = market.MAX_TOTAL_BYTES-credit_bytes-sum(map(len, bodies.values()))
         market.need(remaining > 0, "NATIVE_HANDOFF_TOTAL_BYTES")
         try:
             body = read_local(root, name, min(limit, remaining))
@@ -123,7 +163,8 @@ def prepare(source_root, expected_manifest_sha256, *, cutoff, output_dir,
         market.need(digest(body) == spec["sha256"], "NATIVE_HANDOFF_OUTPUT_HASH")
         bodies[name] = body
         pins[key] = spec["sha256"]
-        market.need(sum(map(len, bodies.values())) <= market.MAX_TOTAL_BYTES, "NATIVE_HANDOFF_TOTAL_BYTES")
+        market.need(credit_bytes + sum(map(len, bodies.values())) <= market.MAX_TOTAL_BYTES,
+            "NATIVE_HANDOFF_TOTAL_BYTES")
     market.need(len(pins) == len(FILES), 'NATIVE_HANDOFF_OUTPUT_UNAVAILABLE')
     lineage = market.free.strict_json(bodies["source_lineage.json"])
     market.need(type(lineage) is dict and lineage.get("schema_version") == "run287-chameleon-source-lineage-v1" and
@@ -137,52 +178,15 @@ def prepare(source_root, expected_manifest_sha256, *, cutoff, output_dir,
         table = market.clock.table(blobs[kind])
         market.need(table.empty or (table["source_sha256"].eq(pins["source_lineage"]).all() and
             table["truth_class"].eq("FREE_PROXY").all()), "NATIVE_HANDOFF_ROW_LINEAGE_OR_TRUTH")
-    if source_session != session:
-        market.native_risk(blobs, source_session, cutoff)
+    assessment = market.native_risk(blobs, source_session, cutoff)
     market.need(source_session == session, 'NATIVE_HANDOFF_SESSION_NOT_CURRENT')
-    credit_request = None
-    credit_root = None
-    credit = []
-    if current_credit_input_root is not None:
-        market.need(type(current_credit_request_sha256) is str and
-            re.fullmatch('[a-f0-9]{64}', current_credit_request_sha256), 'NATIVE_HANDOFF_CREDIT_REQUEST_PIN')
-        credit_root = Path(current_credit_input_root)
-        market.need(not (credit_root.resolve().is_relative_to(dest) or dest.is_relative_to(credit_root.resolve())),
-            'NATIVE_HANDOFF_PATH_OVERLAP')
-        try:
-            credit_request = read_local(credit_root, 'request.json', 256*1024)
-        except FileNotFoundError as exc:
-            raise ValueError('NATIVE_HANDOFF_CREDIT_UNAVAILABLE') from exc
-        credit_unavailable = None
-        try:
-            supplied = verify_credit_request(credit_request, current_credit_request_sha256, cutoff, session)
-        except ValueError as exc:
-            if str(exc) not in {'NATIVE_HANDOFF_CREDIT_EXPIRED', 'REQUEST_SESSION_NOT_CURRENT'}:
-                raise
-            credit_unavailable = str(exc)
-            supplied = market.free.strict_json(credit_request)
-        for spec in supplied['inputs']:
-            if not collector.credit_source_input(spec):
-                continue
-            try:
-                body = read_local(credit_root, market.safe_path(spec['path']), market.input_limit(spec))
-            except FileNotFoundError:
-                credit_unavailable = credit_unavailable or 'NATIVE_HANDOFF_CREDIT_UNAVAILABLE'
-                continue
-            market.need(digest(body) == spec['sha256'], 'NATIVE_HANDOFF_CREDIT_ORIGINAL_HASH')
-            rows = liquidity.parse_original(body, spec)
-            if liquidity.summarize(rows, cutoff)['status'] != 'OBSERVED':
-                credit_unavailable = credit_unavailable or 'NATIVE_HANDOFF_CREDIT_NOT_CURRENT'
-            credit.append((spec, body))
-            market.need(sum(map(len, bodies.values())) + sum(len(b) for _,b in credit) <= market.MAX_TOTAL_BYTES,
-                'NATIVE_HANDOFF_TOTAL_BYTES')
-        if credit_unavailable:
-            raise ValueError(credit_unavailable)
+    if credit_unavailable:
+        raise ValueError(credit_unavailable)
+    if credit_root is not None:
         market.need(credit, 'NATIVE_HANDOFF_CREDIT_ORIGINAL_REQUIRED')
         if primary_unavailable_reason is not None:
             market.need({spec['source_id'] for spec, _ in credit} == collector.CREDIT_SOURCES,
                 'NATIVE_HANDOFF_FALLBACK_CREDIT_INCOMPLETE')
-    assessment = market.native_risk(blobs, session, cutoff)
     market.need(assessment["status"] == "READY_RESEARCH_ONLY", "NATIVE_HANDOFF_TEN_AXIS_NOT_READY")
     entries, objects = [], {}
     for name, kind, _ in FILES.values():
