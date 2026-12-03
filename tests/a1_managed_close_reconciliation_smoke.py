@@ -4,6 +4,7 @@ from datetime import datetime, timezone
 import gzip
 from pathlib import Path
 import sys
+from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
@@ -128,6 +129,17 @@ class ManagedCloseTests(unittest.TestCase):
         self.meter["finalized"] = False
         with self.assertRaisesRegex(close.Refused, "A1_CLOSE_FINAL_METER"):
             self.evaluate()
+
+    def test_hosted_input_distinguishes_git_commit_and_request_digest(self):
+        args = SimpleNamespace(evidence_folder="private-test-evidence", request_id="private-test-request",
+                               request_sha256=TERMINAL, head=HEAD, owner_comment=19, run_id=901)
+        with patch.object(close, "confirm_head", side_effect=close.Refused("STOP_AFTER_VALID_HEAD")) as guard:
+            with self.assertRaisesRegex(close.Refused, "STOP_AFTER_VALID_HEAD"):
+                close.run(args, None)
+            guard.assert_called_once()
+        args.head = TERMINAL
+        with self.assertRaisesRegex(close.Refused, "A1_CLOSE_INPUT"):
+            close.run(args, None)
 
     def test_stale_or_edited_review_refuses(self):
         stop = "2026-12-03T15:00:00Z"

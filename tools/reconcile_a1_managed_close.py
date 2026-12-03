@@ -24,7 +24,8 @@ REQUEST = "a1-managed-close-reconciliation-request-v1"
 REASON = "MANAGED_RETAINED_QQQ_INCOMPLETE"
 TAG = "A1_MANAGED_CLOSE_RECONCILIATION_V1 "
 ID = re.compile(r"[A-Za-z0-9_-]{10,100}")
-HASH = re.compile(r"[0-9a-f]{64}")
+SHA256 = re.compile(r"[0-9a-f]{64}")
+GIT_SHA = re.compile(r"[0-9a-f]{40}")
 REQUEST_FIELDS = {
     "schema", "original_control", "original_owner_comment", "original_artifact_id",
     "original_artifact_sha256", "reservation", "terminal", "lifecycle_audit",
@@ -227,7 +228,7 @@ def fetch_artifact(artifact_id):
 
 def run(args, drive, gh=gh_json, clock=lambda: datetime.now(timezone.utc)):
     require(ID.fullmatch(args.evidence_folder) and ID.fullmatch(args.request_id)
-            and HASH.fullmatch(args.request_sha256) and HASH.fullmatch(args.head)
+            and SHA256.fullmatch(args.request_sha256) and GIT_SHA.fullmatch(args.head)
             and 0 < args.owner_comment < 2**53 and 0 < args.run_id < 2**53, "A1_CLOSE_INPUT")
     confirm_head(gh, args.run_id, args.head)
     drive.check(args.evidence_folder, drive.root_id)

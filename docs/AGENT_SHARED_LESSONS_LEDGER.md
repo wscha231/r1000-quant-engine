@@ -12449,6 +12449,9 @@ The early-cycle gate gave identical positive credit to missing and observed-flat
   run, exact final meter, original reservation and historical lifecycle
   boundary. Replay every retained group against the provider bytes before
   emitting the separate research completion and its private readback receipt.
+- Exact-head review caught an input guard that used the request's 64-character
+  digest pattern for a Git commit. Exercise both lengths at the hosted entry
+  point before claiming that an offline replay can be dispatched.
 - A4 requires its independent credit and volatility source rights and clocks.
   The Cboe daily EOD file is distributed after the next trading day's open,
   so it cannot certify the same-day decision cutoff. The Fed's monthly excess
