@@ -365,6 +365,20 @@ hash/restore, successful publication and non-cancellation partial-study I/O
 remain unchanged. The already-declared sparse checkout contains the existing
 Refused module and its dependencies; no new collector or dependency is added.
 
+## Required ALFRED outage
+
+A held legacy study stops after verifying the pinned commit and catalog,
+before downloading historical packs. The diagnostic is pending for 48 hours
+from the first failure, then expires. A failed retry preserves the original
+clock. Independently qualified consumers keep using their own contracts. The
+diagnostic remains in Actions and issues no durable execution or study input.
+
+Revision-date metadata can corroborate the history of an outage. Review the
+[FRED and ALFRED service terms](https://fred.stlouisfed.org/legal/terms/) before
+using either service with a research model. A BLS release archive or other
+independent source keeps its own provenance, vintage clock, definitions,
+rights and review. It cannot be relabelled as the existing ALFRED input.
+
 ## Scoped missing-only ALFRED preparation — 2026-11-09
 
 The existing Lake CLI and existing history workflow accept an optional exact

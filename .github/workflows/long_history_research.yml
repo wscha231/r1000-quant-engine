@@ -5,6 +5,7 @@ on:
     branches: ['master']
     paths:
       - 'tools/long_history_lake.py'
+      - 'tools/report_long_history_alfred_hold.py'
       - 'tools/macro_history_sources.py'
       - 'tools/macro_technical_study.py'
       - 'tools/macro_research_cycle.py'
@@ -100,6 +101,7 @@ jobs:
           sparse-checkout: |
             /.github/workflows/long_history_research.yml
             /tools/long_history_lake.py
+            /tools/report_long_history_alfred_hold.py
             /tools/macro_history_sources.py
             /tools/macro_technical_study.py
             /tools/macro_research_cycle.py
@@ -253,6 +255,8 @@ jobs:
           FINALIZE_CATALOG: ${{ inputs.finalize_catalog_sha256 }}
           SOURCE_HEAD: ${{ inputs.source_head_sha }}
         run: |
+          set -euo pipefail
+          python tools/report_long_history_alfred_hold.py
           python tools/long_history_lake.py \
             --remote "$MACRO_RESEARCH_REMOTE" \
             --workspace "$RUNNER_TEMP/long-history-finalization" \

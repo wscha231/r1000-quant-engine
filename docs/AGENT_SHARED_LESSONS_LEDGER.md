@@ -12435,3 +12435,8 @@ The early-cycle gate gave identical positive credit to missing and observed-flat
 - Fast CI 47019729091 shard 3 printed a passing unrelated post-disclosure
   smoke result and then aborted during process shutdown. Preserve the failed
   attempt and require a successful validation on the corrected head.
+
+## 2026-12-03 KST — Record the macro outage before downstream restore
+
+- G45 materialized 109,329 SQL rows before three retained ALFRED archives blocked the study. The official revision list did not show a change during the gap. This helps explain the incident. The service terms restrict system or model development and training, including additional API archive restrictions. Leave the failed receipt absent and preserve the original archive clocks.
+- The read-only legacy finalizer reports the 48-hour expiration before downloading packs. Retries retain the first failure, and the diagnostic grants no data admission. Use independently qualified BLS originals with their own release clocks for alternate coverage.

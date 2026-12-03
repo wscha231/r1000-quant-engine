@@ -502,6 +502,69 @@ class HistoryTest(unittest.TestCase):
                 history.main()
             transport.assert_not_called()
 
+    def test_legacy_alfred_hold_reuses_failure_clock_and_reads_only_metadata(self):
+        from tools import long_history_lake as history
+        from tools.report_long_history_alfred_hold import hold_for_finalization
+
+        first='2026-12-02T04:04:00+00:00'
+        retry='2026-12-03T12:00:00+00:00'
+        expiry='2026-12-04T04:04:00+00:00'
+        prior=self.lake.publish('history-1-1',{'through':'2026-12-01'})
+        stale=Lake(self.t,self.root/'stale')
+        with patch.object(history,'utc_now',return_value=first):
+            stale.blocked('alfred/UNRATE',ValueError('HTTP_400'))
+        stale.publish('history-2-1',{'through':'2026-12-02'})
+        written=Lake(self.t,self.root/'retry')
+        with patch.object(history,'utc_now',return_value=retry):
+            written.blocked('alfred/UNRATE',ValueError('HTTP_400'))
+        pin=written.publish('history-3-1',{'through':'2026-12-02'})
+
+        def small_only(path):
+            self.assertTrue('/commits/' in path or '/catalogs/' in path)
+            return read(path)
+        read=self.t.read
+        with (patch.object(self.t,'read',side_effect=small_only),
+              patch.object(self.t,'write',side_effect=AssertionError('hold cannot publish'))):
+            for clock,status in ((retry,'VERIFICATION_PENDING'),(expiry,'VERIFICATION_EXPIRED')):
+                hold=hold_for_finalization(self.t,pin['commit_sha256'],pin['catalog_sha256'],
+                   written.catalog['code_sha'],history.hybrid_clock(clock))
+                self.assertEqual(hold['status'],status)
+                self.assertEqual(hold['first_failure_at'],first)
+                self.assertEqual(hold['expires_at'],expiry)
+                self.assertFalse(hold['study_ready'])
+                self.assertFalse(hold['eligible_for_selector'])
+            self.assertIsNone(hold_for_finalization(self.t,prior['commit_sha256'],prior['catalog_sha256'],
+                  written.catalog['code_sha'],history.hybrid_clock(retry)))
+            with self.assertRaisesRegex(ValueError,'finalization_source_code_mismatch'):
+                hold_for_finalization(self.t,pin['commit_sha256'],pin['catalog_sha256'],'f'*40,
+                                     history.hybrid_clock(retry))
+        self.assertEqual(self.t.names(f'{PREFIX}/executions'),[])
+
+    def test_alfred_hold_rejects_future_failure_in_head_and_ancestor(self):
+        from tools import long_history_lake as history
+        from tools.report_long_history_alfred_hold import hold_for_finalization
+
+        past='2026-12-01T12:00:00+00:00'
+        future='2026-12-10T12:00:00+00:00'
+        now=history.hybrid_clock('2026-12-03T12:00:00+00:00')
+        for first,last in ((future,past),(past,future)):
+            with self.subTest(first=first), tempfile.TemporaryDirectory() as tmp:
+                root=Path(tmp)
+                transport=LocalTransport(root/'remote')
+                prior=Lake(transport,root/'first')
+                with patch.object(history,'utc_now',return_value=first):
+                    prior.blocked('alfred/UNRATE',ValueError('HTTP_400'))
+                prior.publish('history-1-1',{'through':'2026-12-01'})
+                current=Lake(transport,root/'next')
+                with patch.object(history,'utc_now',return_value=past):
+                    current.blocked('alfred/PAYEMS',ValueError('HTTP_400'))
+                with patch.object(history,'utc_now',return_value=last):
+                    current.blocked('alfred/UNRATE',ValueError('HTTP_400'))
+                pin=current.publish('history-2-1',{'through':'2026-12-02'})
+                with self.assertRaisesRegex(ValueError,'alfred_hold_future_clock'):
+                    hold_for_finalization(transport,pin['commit_sha256'],pin['catalog_sha256'],
+                                          current.catalog['code_sha'],now)
+
     def test_finalization_reads_existing_generation_and_records_separate_actual_runner(self):
         source_result=self.finalization_source()
         before_commits=self.t.names(PREFIX+'/commits')
@@ -596,6 +659,8 @@ class HistoryTest(unittest.TestCase):
         self.assertEqual(finalize['if'],"${{ inputs.finalize_commit_sha256 != '' }}")
         self.assertNotIn('FRED_API_KEY',finalize.get('env',{}))
         self.assertIn('--source-head-sha',finalize['run'])
+        self.assertLess(finalize['run'].index('python tools/report_long_history_alfred_hold.py'),
+                        finalize['run'].index('python tools/long_history_lake.py'))
         for step in steps:
             if step.get('name')=='Restore durable cohort if already archived':
                 self.assertEqual(step['if'],"${{ !inputs.finalize_commit_sha256 && "
