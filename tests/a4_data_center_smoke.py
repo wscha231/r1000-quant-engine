@@ -608,6 +608,13 @@ class A1PriceMonitorTests(unittest.TestCase):
             session="2026-11-17", coverage_updates=dict.fromkeys(prices, "2026-11-17"))
         cls.cutoff = datetime.fromisoformat("2026-11-18T10:00:00+00:00")
 
+    def test_manual_current_control_ignores_scheduled_reconciliation_scope(self):
+        fixture = self.current_fixture()
+        fixture["scope"]["reconciled_close"] = {"artifact_id": 123}
+        receipt = self.consume_current_fixture(fixture)
+        self.assertTrue(receipt["current_price_consumer_ack"])
+        self.assertNotIn("reconciliation_sha256", receipt)
+
     def test_scheduled_reconciliation_authenticates_source_before_counting_suspensions(self):
         from tools import reconcile_a1_managed_close as producer
         f = self.current_fixture()

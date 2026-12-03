@@ -148,6 +148,8 @@ def read_current_control(drive, scope, inputs, cutoff):
     # Select only the journal bound by the original completed Source control.
     # Root, owner and output folder remain those of the existing A4 scope.
     selected = dict(scope, source_journal=journal, bundle=control["bundle"], checkpoint=control["checkpoint"])
+    # Manual controls pin their own complete source, independent of scheduled recovery.
+    selected.pop("reconciled_close", None)
     return selected, control, source_control
 
 
