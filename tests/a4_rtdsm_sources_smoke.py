@@ -15,6 +15,7 @@ import pandas as pd
 
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
 from tools import a4_rtdsm_sources as v, a4_macro_learning as learning, a4_data_center as center
+from tools import g45_dated_macro_preflight as g45
 from tools import prepare_a4_daily_direction_inputs as packet
 from tools import run_a4_research_cycle as cycle
 from tools.macro_history_sources import digest,encoded
@@ -57,6 +58,55 @@ def workbook(alias='PCPI',labels=('PCPI18M1','PCPI18M2'),*,values=None,formula=F
 
 
 class RtdsmTests(unittest.TestCase):
+    def test_g45_dated_macro_preflight_replays_completed_closes_and_keeps_missing(self):
+        pins = {str(i) * 64: (feed, alias) for i, (feed, (alias, *_)) in enumerate(v.FEEDS.items(), 1)}
+        batches = [
+            ("2025-10-01T04:00:00Z", ("2025-08-01", 9), ("2025-09-01", 11)),
+            ("2025-11-01T04:00:00Z", ("2025-09-01", 10.5), ("2025-10-01", 12)),
+            ("2025-12-01T05:00:00Z", ("2025-10-01", 12), ("2025-11-01", None)),
+            ("2026-01-01T05:00:00Z", ("2025-11-01", None), ("2025-12-01", 16)),
+            ("2026-01-02T23:00:00Z", ("2025-12-01", 16), ("2026-01-01", 19)),
+        ]
+        archive_cutoff = "2026-01-05T21:00:00Z"
+
+        def read(transport, generation, *, cutoff):
+            self.assertEqual(cutoff, archive_cutoff)
+            feed, alias = pins[generation]
+            logical, unit, freq, basis, seasonal, family, age = v.register()[alias]
+            rows = [
+                dict(source_id="rtdsm:" + alias, logical_id=logical, unit=unit, frequency=freq,
+                    measurement_basis=basis, seasonal_basis=seasonal, family=family, max_age_days=age,
+                    collected_at=archive_cutoff, observation_date=day, value=value, available_at=available)
+                for available, *history in batches for day, value in history
+            ]
+            manifest = {field: "f" * 64 for field in ("original_sha256", "normalized_object_sha256",
+                        "documentation_sha256", "rights_notice_sha256")}
+            return rows, dict(manifest, feed=feed)
+
+        with patch.object(v, "read_generation", side_effect=read) as reader:
+            out = g45.preflight(object(), reversed(list(pins)), start="2025-10-01",
+                through="2026-01-02", decision_cutoff="2026-01-02T21:00:00Z", archive_cutoff=archive_cutoff)
+        self.assertEqual(reader.call_count, 3)
+        self.assertEqual(len(out["sources"]), 3)
+        for proof in out["sources"].values():
+            self.assertEqual(proof["visible_archive_rows"], 8)
+            self.assertEqual(proof["samples"], 1)
+            self.assertEqual(proof["first_sample_session"], "2025-11-03")
+            self.assertEqual(proof["last_sample_session"], "2025-11-03")
+        self.assertEqual(out["feature_history"]["last_session"], "2026-01-02")
+        self.assertEqual(out["price_inputs_read"], 0)
+        self.assertFalse(out["model_fit"])
+        self.assertFalse(out["g45_study_completed"])
+
+    def test_g45_dated_macro_duplicate_generation_refused_before_replay(self):
+        with patch.object(v, "read_generation") as reader:
+            with self.assertRaisesRegex(ValueError, "study_dated_macro_generation_count"):
+                g45.preflight(object(), ["1" * 64, "1" * 64, "2" * 64],
+                    start="2025-10-01", through="2026-01-02",
+                    decision_cutoff="2026-01-02T21:00:00Z", archive_cutoff="2026-01-05T21:00:00Z")
+        reader.assert_not_called()
+
+
     def setUp(self):
         self.docs=b'SYNTHETIC method documentation; not a supplier original'
         self.rights=b'SYNTHETIC rights fixture; not a permission grant'

@@ -379,6 +379,25 @@ using either service with a research model. A BLS release archive or other
 independent source keeps its own provenance, vintage clock, definitions,
 rights and review. It cannot be relabelled as the existing ALFRED input.
 
+## Offline dated macro preflight
+
+Run `python -m tools.g45_dated_macro_preflight --help` to
+prepare the decision-calendar view of existing Philadelphia Fed RTDSM originals.
+Pass a local immutable archive and exactly one existing generation pin for each
+of EMPLOY, PCPI and RUC. The separate archive cutoff binds when originals were
+available for replay. The decision cutoff limits visible vintages and completed
+NYSE closes. Monthly observations retain their actual monthly or quarterly
+vintage cadence. The first visible vintage seeds the comparison. A missing
+reference month remains missing.
+
+The output binds archive, method, rights-notice and normalization digests to
+sparse feature history and sample counts on the legacy study's calendar.
+A rights notice is documentary evidence. The report grants no research model
+input rights. This command reads zero prices and writes only its requested
+local report. It is outside the scheduled and finalize-only workflows.
+The actual G45 receipt still requires valid inputs, protected review and a
+verified execution.
+
 ## Scoped missing-only ALFRED preparation — 2026-11-09
 
 The existing Lake CLI and existing history workflow accept an optional exact
