@@ -52,7 +52,6 @@ ARCHIVES = ('UNRATE','PAYEMS','CPIAUCSL','PCEPILFE','RSAFS','DSPIC96','PSAVERT',
 SCOPED_ALFRED_IDS = frozenset(('VIXCLS','DGS10','BAMLH0A0HYM2','DTWEXBGS',
     'RRPTSYD','WDTGAL','CPILFESL','PPIFDG','SAHMREALTIME'))
 SCOPED_PAGE_RESERVATION_BYTES = FRED_MAX_BYTES + 1  # Existing oversized-body probe.
-STUDY_ALFRED_KEYS = ('alfred/UNRATE', 'alfred/PAYEMS', 'alfred/CPIAUCSL')
 COUNTRIES = ('USA','CHN','JPN','KOR','EMU')
 WB_INDICATORS = ('NY.GDP.MKTP.KD.ZG','FP.CPI.TOTL.ZG','SP.POP.TOTL','SP.POP.65UP.TO.ZS')
 FORMS = {'10-K','10-K/A','10-Q','10-Q/A','20-F','20-F/A','40-F','40-F/A','6-K','6-K/A'}
@@ -1219,7 +1218,7 @@ def retain_price_prefix(old_rows,new_rows,retrieved,window_start=None):
 
 class Lake:
     """Catalog chain and small immutable pack objects, independent of paper state."""
-    def __init__(self, transport, workspace, *, catalog_check=None):
+    def __init__(self, transport, workspace):
         self.transport=transport
         self.workspace=Path(workspace)
         self.workspace.mkdir(parents=True,exist_ok=True)
@@ -1227,8 +1226,7 @@ class Lake:
         self._pack_cache=(None,None)
         self._sec_original_lock=threading.Lock()
         self.pack_batch_observations=[]
-        self.parent,self.catalog=(self.restore_catalog() if catalog_check is None
-                                  else self.restore_catalog(catalog_check=catalog_check))
+        self.parent,self.catalog=self.restore_catalog()
         self.before=copy.deepcopy(self.catalog)
 
     def read_hash(self, folder, sha):
@@ -1239,7 +1237,7 @@ class Lake:
             phase_counts['application_bytes']=len(raw)
         return raw
 
-    def restore_catalog(self, *, catalog_check=None):
+    def restore_catalog(self):
         with _history_phase('COMMIT_INVENTORY') as phase_counts:
             names=self.transport.names(f'{PREFIX}/commits')
             phase_counts['commits']=len(names)
@@ -1266,8 +1264,6 @@ class Lake:
                 require(isinstance(pack_id,str) and re.fullmatch(r'[a-f0-9]{64}',pack_id),'hash_identity')
                 pack_dependencies.setdefault(pack_id,set()).add(obj)
             del entries[parent]
-        if catalog_check is not None:
-            catalog_check(parent,catalog if last is not None else None)
         if last is None:
             return None,dict(schema=SCHEMA,generation=0,datasets={},locations={},eligible_for_selector=False)
         self.verify_pack_dependencies(pack_dependencies)
@@ -1338,14 +1334,8 @@ class Lake:
 
     def blocked(self,key,exc):
         old=self.catalog['datasets'].get(key,{})
-        checked_at=utc_now()
         self.catalog['datasets'][key]=dict(old,status='STALE_RETAINED' if old.get('objects') else 'BLOCKED',
-            last_failure=safe_error(exc),checked_at=checked_at)
-        if key in STUDY_ALFRED_KEYS:
-            first_failure=checked_at
-            if old.get('status') in ('BLOCKED','STALE_RETAINED'):
-                first_failure=old.get('failure_started_at') or old.get('checked_at') or checked_at
-            self.catalog['datasets'][key]['failure_started_at']=first_failure
+            last_failure=safe_error(exc),checked_at=utc_now())
 
     def coverage_gap(self,key,pages,metadata):
         """Archive official identity bytes without inventing financial observations."""
@@ -2335,40 +2325,6 @@ def finalization_mode(commit_sha256, catalog_sha256, source_head_sha):
     return True
 
 
-def required_alfred_hold(catalog, now):
-    """Describe a diagnostic hold. It cannot qualify an input or reset on retry."""
-    datasets=catalog['datasets']
-    blocked={key:datasets[key] for key in STUDY_ALFRED_KEYS
-             if key in datasets and datasets[key]['status'] in ('STALE_RETAINED','BLOCKED')}
-    if not blocked:
-        return None
-    first=min(hybrid_clock(entry.get('failure_started_at') or entry['checked_at'])
-              for entry in blocked.values())
-    expires=first+timedelta(hours=48)
-    require(first<=now,'alfred_hold_future_clock')
-    return dict(schema='long-history-alfred-hold-v1',
-        status='VERIFICATION_PENDING' if now<expires else 'VERIFICATION_EXPIRED',
-        first_failure_at=first.isoformat(),expires_at=expires.isoformat(),
-        affected={key:dict(status=entry['status'],reason=entry.get('last_failure'),
-                           original_retrieved_at=entry.get('retrieved_at')) for key,entry in blocked.items()},
-        study_ready=False,eligible_for_selector=False)
-
-
-def guard_finalization_catalog(parent, catalog, args, reports):
-    """Surface proof and stop a known blocked legacy study before reading its packs."""
-    require(parent==args.finalize_commit_sha256,'finalization_head_mismatch')
-    require(digest(encoded(catalog))==args.finalize_catalog_sha256,'finalization_catalog_mismatch')
-    require(catalog.get('code_sha')==args.source_head_sha,'finalization_source_code_mismatch')
-    if catalog['config'].get('hybrid_refresh') is not None:
-        return
-    hold=required_alfred_hold(catalog,hybrid_clock(utc_now()))
-    if hold is not None:
-        require(not any(reports.iterdir()),'finalization_report_directory_not_empty')
-        hold.update(commit_sha256=parent,catalog_sha256=args.finalize_catalog_sha256)
-        exclusive(reports/'alfred-study-hold.json',encoded(hold))
-        raise ValueError('finalization_study_not_complete')
-
-
 def finalize_existing(lake, args, reports):
     """Complete one already committed generation without collection or a new data commit."""
     require(finalization_mode(args.finalize_commit_sha256,args.finalize_catalog_sha256,args.source_head_sha),
@@ -2535,14 +2491,9 @@ def main():
     # A separate local temp root avoids concurrent collection touching a previous
     # verified source bundle. Network destination is the configured research lane.
     transport=RcloneTransport(args.remote)
-    if not finalizing:
-        transport.call('mkdir',transport.path(f'{PREFIX}/commits'))
+    transport.call('mkdir',transport.path(f'{PREFIX}/commits'))
     with _history_phase('INITIAL_RESTORE'):
-        if finalizing:
-            lake=Lake(transport,args.workspace,catalog_check=
-                      lambda parent,catalog: guard_finalization_catalog(parent,catalog,args,reports))
-        else:
-            lake=Lake(transport,args.workspace)
+        lake=Lake(transport,args.workspace)
     if finalizing:
         return finalize_existing(lake,args,reports)
     if scoped:
