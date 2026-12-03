@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import argparse
 import csv
+from email.utils import parsedate_to_datetime
 from html.parser import HTMLParser
 from datetime import date, datetime, time, timedelta, timezone
 import hashlib
@@ -304,13 +305,23 @@ def fetch_alfred_revision_list(series):
     require(series in ("UNRATE", "PAYEMS", "CPIAUCSL"), "alfred_revision_series")
     url = "https://alfred.stlouisfed.org/series/downloaddata?" + urlencode({"seid": series})
     request = Request(url, headers={"User-Agent": "macro-evidence-research/1.0",
-                                    "Accept": "text/html"})
+                                    "Accept": "text/html", "Cache-Control": "no-cache"})
     with build_opener(NoRedirect()).open(request, timeout=20) as response:
         require(response.status == 200 and response.geturl() == url
                 and response.headers.get_content_type() == "text/html", "alfred_revision_response")
+        try:
+            server_time = parsedate_to_datetime(response.headers.get("Date", ""))
+        except (TypeError, ValueError):
+            raise ValueError("alfred_revision_response_clock") from None
+        age = response.headers.get("Age", "0")
         raw = response.read(512 * 1024 + 1)
+    checked = stamp(utc_now())
+    require(server_time.tzinfo is not None and age.isdecimal() and int(age) <= 300
+            and checked - timedelta(minutes=5) <= server_time <= checked + timedelta(minutes=1)
+            and checked.astimezone(ZoneInfo("America/Chicago")).date() ==
+                server_time.astimezone(ZoneInfo("America/Chicago")).date(), "alfred_revision_response_clock")
     alfred_revision_dates(raw, series)
-    return raw, utc_now()
+    return raw, checked.isoformat()
 
 
 def fetch(series, start, through, mode):

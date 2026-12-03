@@ -2535,6 +2535,39 @@ class AlfredRecheckTest(unittest.TestCase):
         self.assertEqual(json.loads((reports/'alfred-study-hold.json').read_text())['status'],
                          'VERIFICATION_PENDING')
 
+    def test_official_response_rejects_stale_cache_and_wrong_clock(self):
+        from email.message import Message
+        from tools import macro_history_sources as source
+
+        class Response(io.BytesIO):
+            status=200
+
+            def geturl(self):
+                return 'https://alfred.stlouisfed.org/series/downloaddata?seid=UNRATE'
+
+        for date_header,age,accepted in (
+            ('Thu, 03 Dec 2026 11:59:00 GMT','25',True),
+            ('Thu, 03 Dec 2026 11:59:00 GMT','301',False),
+            ('Wed, 02 Dec 2026 12:00:00 GMT','0',False),
+            ('','0',False),
+        ):
+            content=self.page('UNRATE')
+            with self.subTest(date=date_header,age=age), patch.object(source,'utc_now',return_value=self.checked_at), \
+                 patch.object(source,'build_opener') as opener:
+                response=Response(content)
+                response.headers=Message()
+                response.headers['Content-Type']='text/html'
+                response.headers['Date']=date_header
+                response.headers['Age']=age
+                opener.return_value.open.return_value=response
+                if accepted:
+                    self.assertEqual(source.fetch_alfred_revision_list('UNRATE'),(content,self.checked_at))
+                    request=opener.return_value.open.call_args.args[0]
+                    self.assertEqual(request.get_header('Cache-control'),'no-cache')
+                else:
+                    with self.assertRaisesRegex(ValueError,'alfred_revision_response_clock'):
+                        source.fetch_alfred_revision_list('UNRATE')
+
     def test_budget_enforces_nominal_batch_reservation(self):
         budget=self.h.HybridBudget(dict(budget=dict(self.request['drive_budget'],
             provider_gets=3,provider_bytes=3*(512*1024+1)),
