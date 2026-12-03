@@ -243,6 +243,94 @@ def benchmark_report(close, calendar):
                 common_sessions_in_window=len(set(window) & set(common_dates.strftime("%Y-%m-%d"))))
 
 
+def read_reconciled_report(drive, scope, bundle, source, cutoff, verify_lag):
+    """Consume an owner-pinned research projection and the accepted A1 reconciliation."""
+    from io import BytesIO
+    from zipfile import BadZipFile, ZipFile
+    from tools import reconcile_a1_managed_close as reconciliation
+
+    spec = scope["reconciled_close"]
+    folder = spec["evidence_folder"]
+    drive.check(folder, drive.root_id)
+    evidence = decode(read_ref(drive, folder, spec["completion"], MAX_CONTROL))
+    audit = decode(read_ref(drive, folder, spec["lifecycle"], MAX_CONTROL))
+    cp_hash = scope["checkpoint"]["sha256"]
+    final_hash = spec["completion"]["sha256"]
+    aid = spec["artifact_id"]
+    require(type(aid) is int and aid > 0, "A4_A1_COMPLETION_ARTIFACT")
+    meta = reconciliation.gh_json(f"{reconciliation.REPO}/actions/artifacts/{aid}")
+    origin = meta["workflow_run"]
+    rid = origin["id"]
+    require(type(rid) is int and rid > 0, "A4_A1_COMPLETION_ARTIFACT")
+    run_meta = reconciliation.gh_json(f"{reconciliation.REPO}/actions/runs/{rid}")
+    require(meta["id"] == aid and meta["expired"] is False
+            and 0 < meta["size_in_bytes"] <= MAX_CONTROL
+            and meta["name"] == f"a1-close-reconciliation-{rid}-1"
+            and run_meta["id"] == rid and run_meta["head_branch"] == "master"
+            and run_meta["repository"]["full_name"] == REPOSITORY
+            and run_meta["head_repository"]["full_name"] == REPOSITORY
+            and run_meta["path"] == reconciliation.WORKFLOW and run_meta["event"] == "workflow_dispatch"
+            and run_meta["run_attempt"] == 1 and run_meta["status"] == "completed"
+            and run_meta["conclusion"] == "success" and origin["head_sha"] == run_meta["head_sha"] == evidence["code_sha"],
+            "A4_A1_COMPLETION_RUN")
+    archive = reconciliation.fetch_artifact(aid)
+    require(len(archive) == meta["size_in_bytes"] and meta["digest"] == "sha256:" + digest(archive),
+            "A4_A1_COMPLETION_ARTIFACT")
+    try:
+        with ZipFile(BytesIO(archive)) as z:
+            require(z.namelist() == ["receipt.json"] and z.infolist()[0].file_size <= MAX_CONTROL,
+                    "A4_A1_COMPLETION_ARTIFACT")
+            hosted = decode(z.read("receipt.json"))
+    except BadZipFile:
+        raise ValueError("A4_A1_COMPLETION_ARTIFACT") from None
+    require(hosted == dict(evidence, completion_sha256=final_hash, receiving_run_id=rid,
+                           private_readback_verified=True), "A4_A1_COMPLETION_READBACK")
+    day = source["session"]
+    require(evidence["schema"] == "a1-managed-close-completion-v1"
+            and evidence["status"] == "COMPLETE_RESEARCH_ONLY"
+            and all(evidence[k] is False for k in ("source_admission", "pit_verified", "economic_authority"))
+            and evidence["original_state"] == source["state"] == "BLOCKED"
+            and source["schema"] == "a1-managed-run-checkpoint-v1"
+            and evidence["session"] == day and evidence["original_head_sha"] == source["source_sha"]
+            and evidence["original_run_id"] == source["run_id"]
+            and evidence["original_checkpoint_sha256"] == cp_hash
+            and evidence["original_reservation_sha256"] == source["parent_sha256"]
+            and evidence["lifecycle_audit_sha256"] == spec["lifecycle"]["sha256"]
+            and bundle["schema"] == "r1000-private-reconciled-price-replay-input-v1"
+            and bundle["source_close_completion_sha256"] == final_hash
+            and bundle["original_state"] == "BLOCKED" and bundle["source_admission"] is False
+            and bundle["historical_pit_certified"] is False,
+            "A4_A1_COMPLETION_BINDING")
+    require(cutoff.utcoffset() is not None and
+            timestamp(source["completed_at"]) <= timestamp(bundle["observed_as_of"]) <= cutoff
+            and timestamp(source["completed_at"]) <= timestamp(meta["created_at"]) <= timestamp(run_meta["updated_at"]) <= cutoff,
+            "A4_A1_COMPLETION_CLOCK")
+    roster = set(bundle["prices"])
+    held = set(reconciliation.verify_lifecycle(
+        audit, {"session": day, "terminal": scope["checkpoint"],
+                "reservation": {"sha256": source["parent_sha256"]},
+                "original_artifact_sha256": evidence["original_meter_artifact_sha256"]},
+        source, roster, {"usage": evidence["original_usage"]}))
+    observed = set(source["coverage_updates"])
+    require(sorted(held) == evidence["official_nontrading_symbols"]
+            and len(roster) == evidence["roster_count"] == COHORT_SIZE + len(BENCHMARKS)
+            and len(held) == evidence["official_nontrading_count"]
+            and len(observed) == evidence["observed_close_count"]
+            and 2 * len(observed) == evidence["rows"] == source["rows"]
+            and len(source["receipts"]) == evidence["original_groups"]
+            and isinstance(bundle["sessions"], list) and len(bundle["sessions"]) == HISTORY
+            and bundle["sessions"][-1] == day, "A4_A1_COMPLETION_COVERAGE")
+    projection = dict(bundle, schema=PRICE_BUNDLE, a1_checkpoint_sha256=cp_hash, readback_sha256=final_hash)
+    data = frames(projection)
+    require(all(set(frame.columns[frame.iloc[-1].notna()]) == observed for frame in data.values()),
+            "A4_A1_COMPLETION_CLOSE_GRID")
+    report = price_report(projection, source, cutoff, data, verify_lag)
+    report.update(reconciliation_sha256=final_hash, reconciliation_run_id=rid,
+                  source_state=source["state"], official_nontrading_count=len(held),
+                  native_risk_admitted=False, historical_pit_certified=False, economic_authority=False)
+    return report
+
+
 def evaluate(bundle, source, cutoff, *, verify_lag=False):
     require(cutoff.utcoffset() is not None, "A4_A1_CUTOFF")
     data = frames(bundle)
@@ -255,6 +343,12 @@ def evaluate(bundle, source, cutoff, *, verify_lag=False):
             and source["run_id"] == bundle["a1_run_id"]
             and source["coverage_updates"] == dict.fromkeys(close.columns, source["session"]),
             "A4_A1_CHECKPOINT_SCOPE")
+    return price_report(bundle, source, cutoff, data, verify_lag)
+
+
+def price_report(bundle, source, cutoff, data, verify_lag):
+    close = data["close"]
+    source_day = close.index[-1]
     settled, _ = rotation.session_window(cutoff)
     schedule = mcal.get_calendar("NYSE").schedule(start_date=close.index[0], end_date=settled[-1])
     calendar = pd.DatetimeIndex(schedule.index)
@@ -308,8 +402,12 @@ def run(drive, scope, pin, *, cutoff, run_id, attempt, code_sha, verify_lag=Fals
     drive.check(scope["source_journal"], drive.root_id)
     bundle = decode(read_ref(drive, scope["analysis_folder"], scope["bundle"], MAX_BUNDLE))
     source = decode(read_ref(drive, scope["source_journal"], scope["checkpoint"], 1_000_000))
-    require(bundle["a1_checkpoint_sha256"] == scope["checkpoint"]["sha256"], "A4_A1_CHECKPOINT_PIN")
-    report = evaluate(bundle, source, cutoff, verify_lag=verify_lag)
+    if "reconciled_close" in scope:
+        require(current is None, "A4_A1_RECONCILED_SCHEDULED_ONLY")
+        report = read_reconciled_report(drive, scope, bundle, source, cutoff, verify_lag)
+    else:
+        require(bundle["a1_checkpoint_sha256"] == scope["checkpoint"]["sha256"], "A4_A1_CHECKPOINT_PIN")
+        report = evaluate(bundle, source, cutoff, verify_lag=verify_lag)
     if current is not None:
         require(before_publish is not None
                 and source.get("schema") == "a1-managed-run-checkpoint-v1"
@@ -351,6 +449,11 @@ def run(drive, scope, pin, *, cutoff, run_id, attempt, code_sha, verify_lag=Fals
                 source_checkpoint_sha256=scope["checkpoint"]["sha256"],
                 breadth_symbols=report["breadth"]["valid_symbols"], breadth_status=report["breadth"]["status"],
                 breadth_session=report["breadth"]["as_of_session"])
+    if "reconciliation_sha256" in report:
+        receipt.update(reconciliation_sha256=report["reconciliation_sha256"],
+                       reconciliation_run_id=report["reconciliation_run_id"],
+                       official_nontrading_count=report["official_nontrading_count"],
+                       historical_pit_certified=False, native_risk_admitted=False, economic_authority=False)
     if current is not None:
         receipt.update(current_control_sha256=current["control_sha256"],
             source_control_sha256=current["source_control_sha256"], source_run_id=current["source_run_id"],

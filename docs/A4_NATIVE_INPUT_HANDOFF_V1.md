@@ -192,3 +192,21 @@ before that boundary cannot confirm a final close even if it returns the
 session date. For operational use, repeatable availability and the reviewed
 Source archive are separate from this check. A later qualified observation
 requires a later decision with its own timestamp.
+
+### Reconciled A1 closes in the pinned scheduled price reader
+
+The existing owner-reviewed price scope can optionally include `reconciled_close`
+with `evidence_folder`, content-addressed Drive references `completion` and
+`lifecycle`, and the numeric GitHub `artifact_id` from the successful A1
+reconciliation. Keep the original blocked checkpoint reference in its original
+Source journal. Pin the private reconciled-price projection in the existing
+analysis folder with its own bundle SHA. In that projection the final values
+for officially suspended equities are null in all three price/volume columns.
+
+The reader checks the successful master reconciliation, the exact hosted
+receipt against the owner-only completion, the original checkpoint, and the
+suspension evidence before publishing the research price report. Use a cutoff
+at or after the observed completion of the hosted run. Expired artifacts or
+missing bindings block this opt-in path. The receipt reports the actual price
+session and benchmark lags. Native risk, historical PIT and economic authority
+remain false. The manual current-price control retains its original contract.
