@@ -12517,3 +12517,11 @@ The early-cycle gate gave identical positive credit to missing and observed-flat
   monthly release series. Report replay independently of price access,
   model input rights and the protected finalization receipt. Keep the
   offline entry point outside the standing Source profile's pinned files.
+
+### 2026-12-04 KST — Read the completed suspension review alongside the blocked close
+
+The December 2 A1 journal records a failed collection and two officially suspended
+equities. A4 can consume the pinned private price projection after binding the
+successful reconciliation artifact, private receipt, lifecycle audit and original
+checkpoint. Preserve null closes and the complete roster. Observe the completion
+clock before granting research readback, even when both ETF closes already match.

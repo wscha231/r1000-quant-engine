@@ -608,6 +608,74 @@ class A1PriceMonitorTests(unittest.TestCase):
             session="2026-11-17", coverage_updates=dict.fromkeys(prices, "2026-11-17"))
         cls.cutoff = datetime.fromisoformat("2026-11-18T10:00:00+00:00")
 
+    def test_manual_current_control_ignores_scheduled_reconciliation_scope(self):
+        fixture = self.current_fixture()
+        fixture["scope"]["reconciled_close"] = {"artifact_id": 123}
+        receipt = self.consume_current_fixture(fixture)
+        self.assertTrue(receipt["current_price_consumer_ack"])
+        self.assertNotIn("reconciliation_sha256", receipt)
+
+    def test_scheduled_reconciliation_authenticates_source_before_counting_suspensions(self):
+        from tools import reconcile_a1_managed_close as producer
+        f = self.current_fixture()
+        b, s = f["bundle"], f["source"]
+        day = s["session"]
+        for col in b["prices"]["S0"].values():
+            col[-1] = None
+        s["coverage_updates"].pop("S0")
+        s.update(state="BLOCKED", schema="a1-managed-run-checkpoint-v1", source_sha="f"*40,
+                 parent_sha256="d"*64, held={"S0":"INACTIVE_OR_UNSUPPORTED_ASSET"}, rows=1214,
+                 receipts=[{}])
+        cp = digest(encoded(s))
+        meter = "e"*64
+        audit = dict(schema="a1-close-coverage-lifecycle-audit-v1", status="RESEARCH_RECONCILED_PENDING_PRODUCTION_ADMISSION",
+                     source_checkpoint_sha256=cp, source_reservation_sha256=s["parent_sha256"], meter_artifact_sha256=meter,
+                     meter_usage={}, source_run_id=1, source_head_sha=s["source_sha"], session=day,
+                     lifecycle={"S0":{"state":"OFFICIAL_SUSPENSION_BEFORE_REGULAR_OPEN","session":day,
+                                      "closing_bar":None,"issuer_cik":"0000000001",
+                                      "evidence":["https://www.sec.gov/Archives/edgar/data/1/000000000000000001/a.htm"]}})
+        def ref(payload):
+            return dict(file_id="private-"+digest(encoded(payload))[:16], sha256=digest(encoded(payload)),bytes=len(encoded(payload)))
+        receipt = dict(schema="a1-managed-close-completion-v1", status="COMPLETE_RESEARCH_ONLY",
+                       source_admission=False, pit_verified=False, economic_authority=False, original_state="BLOCKED",
+                       session=day, original_head_sha=s["source_sha"], original_run_id=1, original_checkpoint_sha256=cp,
+                       code_sha="a"*40, original_reservation_sha256=s["parent_sha256"], lifecycle_audit_sha256=ref(audit)["sha256"],
+                       original_meter_artifact_sha256=meter, original_usage={}, official_nontrading_symbols=["S0"],
+                       roster_count=608,official_nontrading_count=1,observed_close_count=607,rows=1214,original_groups=1)
+        binding=dict(evidence_folder=f["ids"]["analysis"], completion=ref(receipt), lifecycle=ref(audit), artifact_id=9)
+        for payload in (receipt, audit):
+            fid=ref(payload)["file_id"]
+            f["files"][fid]=encoded(payload)
+            f["parents"][fid]=binding["evidence_folder"]
+        b.update(schema="r1000-private-reconciled-price-replay-input-v1", original_state="BLOCKED",
+                 source_close_completion_sha256=binding["completion"]["sha256"],observed_as_of=s["completed_at"],
+                 source_admission=False,historical_pit_certified=False)
+        scope=dict(checkpoint=ref(s),reconciled_close=binding)
+        hosted=dict(receipt,completion_sha256=binding["completion"]["sha256"],receiving_run_id=7,private_readback_verified=True)
+        stream=BytesIO()
+        with ZipFile(stream,"w") as z:
+            z.writestr("receipt.json",encoded(hosted))
+        archive=stream.getvalue()
+        origin=dict(id=7,head_sha=receipt["code_sha"])
+        meta=dict(id=9,expired=False,size_in_bytes=len(archive),digest="sha256:"+digest(archive),
+                  name="a1-close-reconciliation-7-1",workflow_run=origin,created_at=s["completed_at"])
+        run=dict(origin,head_branch="master",repository={"full_name":a1_prices.REPOSITORY},
+                 head_repository={"full_name":a1_prices.REPOSITORY},path=producer.WORKFLOW,event="workflow_dispatch",
+                 run_attempt=1,status="completed",conclusion="success",updated_at=s["completed_at"])
+        def replay():
+            with patch.object(producer,"gh_json",side_effect=[meta,run]), patch.object(producer,"fetch_artifact",return_value=archive):
+                return a1_prices.read_reconciled_report(f["drive"],scope,b,s,self.cutoff,False)
+        self.assertEqual(replay()["breadth"]["valid_symbols"]["pct_above_ma50"],605)
+        for obj,key,bad,reason in [(b,"source_close_completion_sha256","0"*64,"BINDING"),
+                                   (run,"updated_at","2030-01-01T00:00:00Z","CLOCK"),
+                                   (run,"conclusion","failure","RUN"),(meta,"expired",True,"RUN"),
+                                   (meta,"digest","sha256:"+"0"*64,"ARTIFACT")]:
+            with self.subTest(reason=reason), patch.dict(obj,{key:bad}), self.assertRaisesRegex(ValueError,"COMPLETION_"+reason):
+                replay()
+        b["prices"]["S0"]["close"][-1]=10
+        with self.assertRaisesRegex(ValueError,"CLOSE_GRID"):
+            replay()
+
     def current_fixture(self):
         """Use real price arithmetic with a private, parent-checking transport."""
         fixture = dict(bundle=copy.deepcopy(self.bundle), source=copy.deepcopy(self.source),
