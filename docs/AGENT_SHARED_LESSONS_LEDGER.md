@@ -12421,3 +12421,9 @@ The early-cycle gate gave identical positive credit to missing and observed-flat
   complete-packet gate. Missing data never hides a bad pin or future clock.
   Publication of a later-retrieved VIX or OAS value does not certify its
   availability for an earlier decision.
+- A signed stale manifest must still pass producer identity and safety
+  validation before it triggers alternate selection. A missing registered
+  HY or IG file is availability failure; a changed file is integrity failure.
+- Fast CI 47019729091 shard 3 printed a passing unrelated post-disclosure
+  smoke result and then aborted during process shutdown. Preserve the failed
+  attempt and require a successful validation on the corrected head.

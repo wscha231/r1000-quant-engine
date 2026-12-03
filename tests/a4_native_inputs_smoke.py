@@ -103,6 +103,35 @@ class NativeHandoffTests(unittest.TestCase):
                 fallback_root=alternate, fallback_pin=pin, credit_root=self.root/'credit', credit_pin='a'*64)
         self.assertFalse(self.dest.exists())
 
+    def test_stale_primary_cannot_hide_invalid_producer_identity(self):
+        alternate = self.root / 'alternate'
+        alternate_pin = self.pin()
+        shutil.copytree(self.source, alternate)
+        self.packet.update(requested_as_of='2026-11-10', resolved_as_of='2026-11-10', builder_sha256='b'*64)
+        with self.assertRaisesRegex(ValueError, 'PRODUCER_IDENTITY'):
+            handoff.prepare_with_fallback(self.source, self.pin(), cutoff=NOW, output_dir=self.dest,
+                fallback_root=alternate, fallback_pin=alternate_pin)
+        self.assertFalse(self.dest.exists())
+
+    def test_missing_primary_credit_original_uses_complete_alternate(self):
+        alternate = self.root / 'alternate'
+        primary_pin = self.pin()
+        shutil.copytree(self.source, alternate)
+        alternate_manifest = dict(self.packet, git_head='b'*40)
+        alternate_raw = encoded(alternate_manifest)
+        (alternate / 'manifest.json').write_bytes(alternate_raw)
+        primary_credit = self.root / 'credit'
+        alternate_credit = self.root / 'alternate-credit'
+        retained_credit_input(primary_credit, now=NOW)
+        shutil.copytree(primary_credit, alternate_credit)
+        (primary_credit / 'hy.csv').unlink()
+        credit_pin = digest((primary_credit / 'request.json').read_bytes())
+        receipt = handoff.prepare_with_fallback(self.source, primary_pin, cutoff=NOW, output_dir=self.dest,
+            credit_root=primary_credit, credit_pin=credit_pin, fallback_root=alternate,
+            fallback_pin=digest(alternate_raw), fallback_credit_root=alternate_credit, fallback_credit_pin=credit_pin)
+        self.assertEqual(receipt['primary_unavailable_reason'], 'NATIVE_HANDOFF_CREDIT_UNAVAILABLE')
+        self.assertEqual(len(receipt['current_credit_original_sha256s']), 2)
+
     def test_alternate_credit_requires_both_registered_originals(self):
         alternate = self.root / 'alternate'
         alternate_pin = self.pin()
