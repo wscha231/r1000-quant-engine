@@ -278,13 +278,14 @@ jobs:
 
       - name: Prepare pinned native A4 inputs
         id: a4_native_prepare
-        if: vars.A4_PRIMARY_COLLECTION_ENABLED == 'true' && (vars.A4_NATIVE_SOURCE_MANIFEST_SHA256 != '' || vars.A4_CREDIT_REQUEST_SHA256 != '' || vars.A4_NATIVE_FALLBACK_MANIFEST_SHA256 != '' || vars.A4_FALLBACK_CREDIT_REQUEST_SHA256 != '')
+        if: vars.A4_PRIMARY_COLLECTION_ENABLED == 'true' && (vars.A4_NATIVE_SOURCE_MANIFEST_SHA256 != '' || vars.A4_CREDIT_REQUEST_SHA256 != '' || vars.A4_NATIVE_FALLBACK_MANIFEST_SHA256 != '' || vars.A4_FALLBACK_CREDIT_REQUEST_SHA256 != '' || vars.A4_NATIVE_SUPPLIER_REVIEW_SHA256 != '')
         continue-on-error: true
         env:
           NATIVE_MANIFEST_SHA256: ${{ vars.A4_NATIVE_SOURCE_MANIFEST_SHA256 }}
           CURRENT_CREDIT_REQUEST_SHA256: ${{ vars.A4_CREDIT_REQUEST_SHA256 }}
           FALLBACK_MANIFEST_SHA256: ${{ vars.A4_NATIVE_FALLBACK_MANIFEST_SHA256 }}
           FALLBACK_CREDIT_REQUEST_SHA256: ${{ vars.A4_FALLBACK_CREDIT_REQUEST_SHA256 }}
+          SUPPLIER_REVIEW_SHA256: ${{ vars.A4_NATIVE_SUPPLIER_REVIEW_SHA256 }}
         run: |
           set -euo pipefail
           DEST="outputs/a4_native_preparation/${{ github.run_id }}-${{ github.run_attempt }}"
@@ -304,9 +305,14 @@ jobs:
             fallback+=(--fallback-credit-input-root outputs/market_analysis_inputs/fallback_credit
               --fallback-credit-request-sha256 "$FALLBACK_CREDIT_REQUEST_SHA256")
           fi
+          supplier_review=()
+          if [ -n "${SUPPLIER_REVIEW_SHA256:-}" ]; then
+            supplier_review+=(--supplier-review-root outputs/market_analysis_inputs/supplier_review
+              --supplier-review-sha256 "$SUPPLIER_REVIEW_SHA256")
+          fi
           python tools/prepare_a4_native_inputs.py \
             --source-root outputs/market_analysis_inputs/native_source \
-            --manifest-sha256 "$NATIVE_MANIFEST_SHA256" --output-dir "$DEST" "${credit[@]}" "${fallback[@]}"
+            --manifest-sha256 "$NATIVE_MANIFEST_SHA256" --output-dir "$DEST" "${credit[@]}" "${fallback[@]}" "${supplier_review[@]}"
 
       - name: Configure primary A4 research transport
         id: a4_primary_config
@@ -492,7 +498,7 @@ jobs:
         id: daily_crisis
         if: ${{ !cancelled() }}
         env:
-          NATIVE_REQUIRED: ${{ vars.A4_NATIVE_SOURCE_MANIFEST_SHA256 != '' || vars.A4_CREDIT_REQUEST_SHA256 != '' || vars.A4_NATIVE_FALLBACK_MANIFEST_SHA256 != '' || vars.A4_FALLBACK_CREDIT_REQUEST_SHA256 != '' }}
+          NATIVE_REQUIRED: ${{ vars.A4_NATIVE_SOURCE_MANIFEST_SHA256 != '' || vars.A4_CREDIT_REQUEST_SHA256 != '' || vars.A4_NATIVE_FALLBACK_MANIFEST_SHA256 != '' || vars.A4_FALLBACK_CREDIT_REQUEST_SHA256 != '' || vars.A4_NATIVE_SUPPLIER_REVIEW_SHA256 != '' }}
           NATIVE_OUTCOME: ${{ steps.a4_native_prepare.outcome }}
           PRIMARY_REQUIRED: ${{ vars.A4_PRIMARY_COLLECTION_ENABLED }}
           PRIMARY_OUTCOME: ${{ steps.a4_primary_collect.outcome }}
@@ -560,7 +566,7 @@ jobs:
           retention-days: 30
 
       - name: Upload native A4 preparation receipt
-        if: always() && steps.a4_public_receipts.outcome == 'success' && (vars.A4_NATIVE_SOURCE_MANIFEST_SHA256 != '' || vars.A4_CREDIT_REQUEST_SHA256 != '' || vars.A4_NATIVE_FALLBACK_MANIFEST_SHA256 != '' || vars.A4_FALLBACK_CREDIT_REQUEST_SHA256 != '')
+        if: always() && steps.a4_public_receipts.outcome == 'success' && (vars.A4_NATIVE_SOURCE_MANIFEST_SHA256 != '' || vars.A4_CREDIT_REQUEST_SHA256 != '' || vars.A4_NATIVE_FALLBACK_MANIFEST_SHA256 != '' || vars.A4_FALLBACK_CREDIT_REQUEST_SHA256 != '' || vars.A4_NATIVE_SUPPLIER_REVIEW_SHA256 != '')
         uses: actions/upload-artifact@v4
         with:
           name: a4-native-preparation-${{ github.run_id }}-${{ github.run_attempt }}
@@ -626,7 +632,7 @@ jobs:
           timeout 2m rclone check outputs/daily_crisis_monitor "$DEST/" "${files[@]}" --one-way --checkers 2
 
       - name: Require A4 computation and durable readback
-        if: always() && (vars.A4_RESEARCH_ENABLED == 'true' || vars.A4_PRIMARY_COLLECTION_ENABLED == 'true' || vars.A4_FINANCING_COLLECTION_ENABLED == 'true' || vars.A4_NATIVE_SOURCE_MANIFEST_SHA256 != '' || vars.A4_CREDIT_REQUEST_SHA256 != '' || vars.A4_NATIVE_FALLBACK_MANIFEST_SHA256 != '' || vars.A4_FALLBACK_CREDIT_REQUEST_SHA256 != '')
+        if: always() && (vars.A4_RESEARCH_ENABLED == 'true' || vars.A4_PRIMARY_COLLECTION_ENABLED == 'true' || vars.A4_FINANCING_COLLECTION_ENABLED == 'true' || vars.A4_NATIVE_SOURCE_MANIFEST_SHA256 != '' || vars.A4_CREDIT_REQUEST_SHA256 != '' || vars.A4_NATIVE_FALLBACK_MANIFEST_SHA256 != '' || vars.A4_FALLBACK_CREDIT_REQUEST_SHA256 != '' || vars.A4_NATIVE_SUPPLIER_REVIEW_SHA256 != '')
         env:
           RESTORE: ${{ steps.a4_restore.outcome }}
           CYCLE: ${{ steps.a4_cycle.outcome }}
@@ -641,14 +647,15 @@ jobs:
           CREDIT_PIN: ${{ vars.A4_CREDIT_REQUEST_SHA256 }}
           FALLBACK_PIN: ${{ vars.A4_NATIVE_FALLBACK_MANIFEST_SHA256 }}
           FALLBACK_CREDIT_PIN: ${{ vars.A4_FALLBACK_CREDIT_REQUEST_SHA256 }}
+          SUPPLIER_REVIEW_PIN: ${{ vars.A4_NATIVE_SUPPLIER_REVIEW_SHA256 }}
           NATIVE: ${{ steps.a4_native_prepare.outcome }}
         run: |
           set -euo pipefail
-          if [ -n "${CREDIT_PIN:-}" ] && [ -z "${NATIVE_PIN:-}" ]; then
-            echo "Configured credit handoff requires the current native Source manifest." >&2
+          if [ -n "${CREDIT_PIN:-}${SUPPLIER_REVIEW_PIN:-}" ] && [ -z "${NATIVE_PIN:-}" ]; then
+            echo "Configured credit or supplier review requires the current native Source manifest." >&2
             exit 1
           fi
-          if [ -n "${NATIVE_PIN:-}${CREDIT_PIN:-}${FALLBACK_PIN:-}${FALLBACK_CREDIT_PIN:-}" ]; then
+          if [ -n "${NATIVE_PIN:-}${CREDIT_PIN:-}${FALLBACK_PIN:-}${FALLBACK_CREDIT_PIN:-}${SUPPLIER_REVIEW_PIN:-}" ]; then
             test "$PRIMARY_ENABLED" = true || exit 2
             test "$NATIVE" = success || exit 2
           fi

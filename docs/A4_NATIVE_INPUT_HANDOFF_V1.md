@@ -119,6 +119,55 @@ It must retain its actual acquisition or release evidence and cannot populate
 an earlier market decision. The scheduled selection has no scraper, provider
 call, additional scheduler or new portfolio authority.
 
+## Reviewed supplier decisions and release clocks
+
+Set `A4_NATIVE_SUPPLIER_REVIEW_SHA256` to the independently reviewed SHA-256
+of `outputs/market_analysis_inputs/supplier_review/review.json` to apply
+the supplier review in the existing preparer. The equivalent local arguments
+are `--supplier-review-root` and `--supplier-review-sha256`. The review
+uses the existing private restore tree. Configuring a review requires a
+pinned Native manifest and primary collection. Deploying this feature leaves
+the flag and existing scheduling unchanged.
+
+The `a4-native-supplier-review-v1` document has purpose
+`PRIVATE_RESEARCH_ONLY`, an exact UTC `reviewed_at`, and one or two
+`candidates`. Each candidate names the exact `manifest_sha256` and
+`credit_request_sha256` (null without a supplemental credit request).
+An owner-reviewed candidate contains:
+
+| Field | Meaning |
+| --- | --- |
+| `decisions` | One record each for Cboe, ICE and FRED, keyed as `CBOE`, `ICE`, `FRED`. ICE covers its OAS data and FRED covers the platform used by the current delivery path. |
+| `decision` | `PENDING`, `DENIED`, `CONDITIONAL`, or `APPROVED`. Record a conditional response as such until the owner verifies all applicable restrictions. |
+| `scopes` | Approval must cover `CURRENT_PRIVATE_RESEARCH`, `AUTOMATED_COLLECTION`, and `PRIVATE_CLOUD_RETENTION` for this exact packet. Pending, denied and conditional records have an empty list. |
+| `effective_at`, `expires_at` | Exact times the reviewed use starts and ends, set only on approved records. The owner may bound the review period more narrowly than the supplier terms. |
+| `evidence_sha256` | Digest of the privately retained correspondence or applicable authorization. Pending records can carry a digest for an acknowledgement or null. |
+| `publication` | Records keyed by `vix`, `hy_oas` and `ig_oas`. Each contains `original_sha256`, `observation_date`, `available_at`, `method` and `evidence_sha256`. Use `PROVIDER_TIMESTAMP` for verified supplier release evidence or `TIMED_CAPTURE` for the actual successful read time. |
+
+The private `supplier_review/objects/<sha256>` directory holds the cited
+evidence. The preparer rechecks the referenced bytes and sources. It binds
+each publication record to the native lineage's original source hash and
+the actual observation date used by the current Native metric. An approved
+supplemental credit request also requires publication records
+`fred:BAMLH0A0HYM2` and `fred:BAMLC0A0CM` for its separate original
+bytes to substantiate the supplemental report clocks. A timed capture
+establishes availability by its receipt time. When the verified evidence
+postdates the Native decision, select an independently eligible alternate
+or wait for a separately timestamped decision. An earlier clock in a
+normalization claim than the proven availability time is an integrity
+failure.
+
+An approved alternate must pass the same full-packet, scope, publication
+and readiness checks. Pending, denied, conditional, inactive, expired or
+late input can select an independently approved alternate. Conflicting
+decisions using the same evidence, changed evidence, wrong original hash,
+and fabricated clocks fail closed. The selected review pin is bound to the
+derived request and preparation receipt. Evidence contents stay in the
+private restore directory. The current normalizer recognizes Cboe VIX and
+FRED-delivered ICE HY/IG. EODHD or direct ICE approval would require a
+separately reviewed original-source adapter and cannot be recorded as the
+Cboe or FRED delivery route.
+
 ## EODHD VIX source check
 
 The Daily Crisis Monitor accepts an exclusive manual `vix_probe_session`
