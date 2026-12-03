@@ -12484,3 +12484,14 @@ The early-cycle gate gave identical positive credit to missing and observed-flat
   The Cboe daily EOD file is distributed after the next trading day's open,
   so it cannot certify the same-day decision cutoff. The Fed's monthly excess
   bond premium has a different meaning and frequency from daily HY and IG OAS.
+
+## 2026-12-03 KST — G45 official vintage replay before price access
+
+- Reuse the original-bound Philadelphia Fed Reader and existing release feature
+  preparation on the G45 close calendar. A separately pinned archive cutoff
+  controls workbook replay. The decision cutoff governs visible vintages.
+  Exclude the first visible snapshot from release counts and preserve missing
+  reference months. A quarterly unemployment archive does not become a
+  monthly release series. Report replay independently of price access,
+  model input rights and the protected finalization receipt. Keep the
+  offline entry point outside the standing Source profile's pinned files.
