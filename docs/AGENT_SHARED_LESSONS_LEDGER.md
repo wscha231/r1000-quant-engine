@@ -12444,6 +12444,10 @@ The early-cycle gate gave identical positive credit to missing and observed-flat
   match cannot certify the earlier cutoff, and an early reply for the right
   date may be provisional. Only a separate reviewed source archive can
   satisfy Native's market-risk input.
+- Fast CI 47063781015 exposed an older dispatch matrix that enumerated
+  request keys by hand. Load typed workflow defaults in the fixture and
+  verify that even partial or conflicting probe inputs suppress the three
+  other jobs. This restores test coverage while preserving runtime guards.
 
 ## 2026-12-03 KST — Record the macro outage before downstream restore
 

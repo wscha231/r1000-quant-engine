@@ -959,9 +959,12 @@ class A1PriceMonitorTests(unittest.TestCase):
             self.assertTrue(all(isinstance(node, allowed) for node in ast.walk(tree)))
             return bool(eval(compile(tree, "workflow condition", "eval"), {"__builtins__": {}}, {}))
 
-        base = dict(a1_price_check_only=False, ohlc_capture_only=True,
-                    **dict.fromkeys(a1_prices.CURRENT_INPUTS, ""))
+        defaults = workflow["on"]["workflow_dispatch"]["inputs"]
+        base = {name: (item["default"] == "true" if item["type"] == "boolean" else item["default"])
+                for name, item in defaults.items()}
+        base["ohlc_capture_only"] = True
         self.assertTrue(enabled("ohlc_forward_capture", base))
+        self.assertFalse(enabled("vix_source_probe", base))
         for name in a1_prices.CURRENT_INPUTS:
             for price_only in (False, True):
                 inputs = dict(base, a1_price_check_only=price_only, **{name: "provided"})
@@ -969,6 +972,13 @@ class A1PriceMonitorTests(unittest.TestCase):
                     self.assertTrue(enabled("a1_price_research", inputs))
                     self.assertFalse(enabled("ohlc_forward_capture", inputs))
                     self.assertFalse(enabled("monitor", inputs))
+        for name in ("vix_probe_session", "vix_probe_reference_close", "expected_vix_probe_head"):
+            with self.subTest(vix_field=name):
+                inputs = dict(base, **{name: "provided", a1_prices.CURRENT_INPUTS[0]: "provided"})
+                self.assertTrue(enabled("vix_source_probe", inputs))
+                self.assertFalse(enabled("a1_price_research", inputs))
+                self.assertFalse(enabled("ohlc_forward_capture", inputs))
+                self.assertFalse(enabled("monitor", inputs))
 
     def test_fixed_cohort_and_benchmark_lag_do_not_change_normal_report(self):
         actual = a1_prices.evaluate(self.bundle, self.source, self.cutoff, verify_lag=True)
