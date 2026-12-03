@@ -2795,6 +2795,7 @@ def main() -> int:
     test_pre_fit_optional_21_labels_absent_remain_unknown()
     test_pre_fit_batch_masks_and_clocks_preserve_rows_with_linear_key_work()
     test_pre_fit_eligibility_diagnostics_preserve_overlap_and_never_fit()
+    test_pre_fit_diagnostics_keep_session_dates_and_reject_temporal_numbers()
     print("run287_expected_return_challenger_smoke: PASS")
     return 0
 
@@ -2857,6 +2858,42 @@ def test_pre_fit_eligibility_diagnostics_preserve_overlap_and_never_fit():
             _pre_fit_check("feature_store_hash" in str(exc), str(exc))
         else:
             raise AssertionError("diagnosis accepted altered store")
+
+
+def test_pre_fit_diagnostics_keep_session_dates_and_reject_temporal_numbers():
+    contract = MOD.read_json(MOD.REPO_ROOT / "docs/run287_expected_return_challenger_contract.json")
+    decision = pd.Timestamp("2026-12-01T22:30:00Z")
+    features = {name for names in contract["features"].values() for name in names}
+    frame = pd.DataFrame([dict.fromkeys(features, .1) for _ in range(3)])
+    frame["ticker"] = ["AAA", "BBB", "CCC"]
+    frame["feature_date"] = pd.to_datetime(["2024-01-31", "2026-12-01", "2026-12-02"], utc=True)
+    frame["fcf_growth_yoy"] = pd.to_datetime(["2024-01-31", None, "2024-02-29"])
+    frame["r_3m"] = pd.to_datetime(["2024-01-31", None, "2024-02-29"])
+    frame["bench_r_3m"] = .02
+    frame["bench_r_3m_label_end_date"] = [0, 20240131, 1]
+    with tempfile.TemporaryDirectory() as temp:
+        store = Path(temp) / "typed.parquet"
+        frame.to_parquet(store, index=False)
+        args = Namespace(pre_fit_diagnostics_only=True,
+            contract=MOD.REPO_ROOT / "docs/run287_expected_return_challenger_contract.json",
+            decision_at=decision.isoformat(), feature_store=store,
+            expected_feature_store_sha256=MOD.sha256_file(store), output_dir=Path(temp) / "audit",
+            input_binding=None, reader_root=None)
+        result = MOD.run(args)
+        h = result["by_horizon"]["63"]
+        coverage = h["value_coverage"]
+        _pre_fit_check(result["denominator_rows"] == 3 and result["distinct_decision_dates"] == 3
+                       and h["rows_by_reason"]["invalid_or_outside_decision_scope"] == 1, "UTC date or cutoff")
+        _pre_fit_check(coverage["complete_feature_rows"] == coverage["numeric_stock_return_rows"] == 0
+                       and coverage["feature_nonmissing_rows"]["fcf_growth_yoy"] == 0
+                       and coverage["numeric_spy_return_rows"] == 3 and coverage["spy_endpoint_rows"] == 0,
+                       "timestamps, durations or integer endpoints counted as evidence")
+    frame["feature_date"] = ["2026-12-01T23:30:00-05:00", "2026-12-02T00:00:00+09:00", "invalid"]
+    frame["fcf_growth_yoy"] = pd.to_timedelta([1, None, 3], unit="D")
+    h = MOD.pre_fit_eligibility_diagnostics(frame, contract, decision=decision)["by_horizon"]["126"]
+    _pre_fit_check(h["rows_by_reason"]["invalid_or_outside_decision_scope"] == 2
+                   and h["value_coverage"]["feature_nonmissing_rows"]["fcf_growth_yoy"] == 0
+                   and sum(group["rows"] for group in h["reason_combinations"]) == 3, "mixed date denominator")
 
 
 if __name__ == "__main__":

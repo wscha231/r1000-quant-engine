@@ -17,7 +17,7 @@ import re
 import subprocess
 import sys
 import zipfile
-from datetime import datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Mapping
 
@@ -3226,11 +3226,30 @@ def blocked_artifacts(
     return summary
 
 
+def _diagnostic_session_dates(values: pd.Series) -> pd.Series:
+    """Read session labels in their recorded calendar, independently of clock offsets."""
+    if pd.api.types.is_datetime64_any_dtype(values.dtype):
+        return values.dt.tz_localize(None).dt.normalize()
+
+    def session_day(value):
+        if isinstance(value, str):
+            try:
+                return datetime.fromisoformat(value).date()
+            except ValueError:
+                return None
+        if isinstance(value, (date, np.datetime64)) and pd.notna(value):
+            return pd.Timestamp(value).date()
+        return None
+
+    return pd.to_datetime(values.map(session_day), errors="coerce")
+
+
 def pre_fit_eligibility_diagnostics(frame, contract, *, decision, binding=None, reader_replay=False):
     """Count overlapping missing evidence on the whole feature-store denominator."""
     index = pd.RangeIndex(len(frame))
     frame = frame.reset_index(drop=True)
-    dates = pd.to_datetime(frame["feature_date"], errors="coerce").dt.normalize()
+    dates = _diagnostic_session_dates(frame["feature_date"])
+    frame["feature_date"] = dates
     tickers = frame["ticker"].astype("string").str.strip().str.upper().str.replace(".", "-", regex=False)
     has_key = (tickers.notna() & tickers.ne("") & dates.notna()).fillna(False)
     as_of = _v2_h1_last_completed_nyse_session(decision)
@@ -3246,32 +3265,47 @@ def pre_fit_eligibility_diagnostics(frame, contract, *, decision, binding=None, 
     universe_rows = bound_rows & bool(binding and binding["universe_completeness_certified"])
     # These are coverage diagnostics. Feature nulls still follow the original
     # model's transform/eligibility rules.
-    def numeric_available(column, *, return_value=False):
-        if column not in frame:
-            return pd.Series(False, index=index)
-        values = pd.to_numeric(frame[column], errors="coerce").replace([np.inf, -np.inf], np.nan)
-        not_boolean = frame[column].map(lambda value: not isinstance(value, (bool, np.bool_)))
-        return values.notna() & not_boolean & (values.ge(-1) if return_value else True)
+    def numeric_values(raw):
+        invalid_types = (bool, np.bool_, date, timedelta, np.datetime64, np.timedelta64)
+        if pd.api.types.is_datetime64_any_dtype(raw.dtype) or pd.api.types.is_timedelta64_dtype(raw.dtype):
+            numeric = pd.Series(np.nan, index=index)
+        elif pd.api.types.is_numeric_dtype(raw.dtype) and not pd.api.types.is_bool_dtype(raw.dtype):
+            numeric = raw
+        else:
+            values = raw.mask(raw.map(lambda value: isinstance(value, invalid_types)))
+            numeric = pd.to_numeric(values, errors="coerce")
+        return numeric.replace([np.inf, -np.inf], np.nan)
+
+    features = {name for group in contract["features"].values() for name in group}
+    returns = {spec[key] for spec in contract["horizons"].values() for key in ("stock_return", "benchmark_return")}
+    endpoints = {spec[key] for spec in contract["horizons"].values() for key in ("stock_label_end", "benchmark_label_end")}
+    for column in (features | returns).intersection(frame.columns):
+        numeric = numeric_values(frame[column])
+        frame[column] = numeric.where(numeric.ge(-1)) if column in returns else numeric
+    for column in endpoints.intersection(frame.columns):
+        frame[column] = _diagnostic_session_dates(frame[column])
+    missing = pd.Series(False, index=index)
+
+    def observed(column):
+        return frame[column].notna() if column in frame else missing
 
     by_horizon = {}
     for horizon in HORIZONS:
         key = str(horizon)
         spec = contract["horizons"][key]
         missing_columns = [column for column in contract["features"][key] if column not in frame]
-        feature_masks = {column: numeric_available(column) for column in contract["features"][key]}
+        feature_masks = {column: observed(column) for column in contract["features"][key]}
         feature_counts = {column: int(mask.sum()) for column, mask in feature_masks.items()}
         features_observed = pd.DataFrame(feature_masks, index=index).all(axis=1)
         mature = {(row["feature_date"], row["ticker"]) for row in (binding or {}).get("labels", [])
                   if row["horizon"] == horizon and row["training_eligible"]}
         mature_rows = pd.Series((key in mature for key in keys), index=index, dtype=bool)
-        stock = numeric_available(spec["stock_return"], return_value=True)
-        benchmark = numeric_available(spec["benchmark_return"], return_value=True)
+        stock = observed(spec["stock_return"])
+        benchmark = observed(spec["benchmark_return"])
         # A number in a research column is never proof of the required total-return basis.
         stock_end_col, spy_end_col = spec["stock_label_end"], spec["benchmark_label_end"]
-        stock_end = (pd.to_datetime(frame[stock_end_col], errors="coerce").notna()
-                     if stock_end_col in frame else pd.Series(False, index=index))
-        spy_end = (pd.to_datetime(frame[spy_end_col], errors="coerce").notna()
-                   if spy_end_col in frame else pd.Series(False, index=index))
+        stock_end = observed(stock_end_col)
+        spy_end = observed(spy_end_col)
         gates = {
             "security_identity_unverified": ~verified_rows,
             "point_in_time_universe_unverified": ~universe_rows,
