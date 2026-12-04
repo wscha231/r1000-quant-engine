@@ -110,6 +110,10 @@ changes. Do not merge a review that applies to an older head.
 
 - Report what was changed, what was validated, what was not run, and any
   remaining blocker.
+- When a blocker prevents a requested result, tell the user promptly in the
+  current conversation, even if other work can continue. Name the affected
+  result, what you checked, and what would allow the work to resume. If the
+  cause is unknown, say so. Keep the result marked as blocked until verified.
 - Add a concise entry to `docs/AGENT_SHARED_LESSONS_LEDGER.md` for every
   non-trivial failure, caveat, security finding, negative result, or reusable
   operational lesson.

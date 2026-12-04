@@ -164,6 +164,17 @@ cash/reserve rules must be recoverable. Otherwise mark the record
 
 ## 7. Incident and SLO Use
 
+Lead the user update with the result the blocker prevents. Give the last
+verified step and its evidence, identify what is still unknown, and name the
+next action and who can take it. Ask for a user decision only when it is
+needed. Carry an unresolved blocker into the final report and any existing
+handoff. Report recovery once the affected step succeeds and is verified.
+
+For example, if the price reader succeeds but A4 cannot produce a risk
+assessment, report the price receipt, the missing risk input, and whether A5
+produced any weights. A successful price read alone cannot establish those
+downstream results.
+
 GitHub issues may be used as a human-visible incident queue. Recommended labels
 are:
 
