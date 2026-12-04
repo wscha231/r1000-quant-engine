@@ -12533,3 +12533,14 @@ skipped. Its workflow name and successful conclusion shadowed the real monitor
 run 46934153809. Check the completed attempt's jobs before excluding a probe.
 Keep the actual producer's price receipt, failed Native status and original
 price session together. A verified older price receipt can still be stale.
+
+### 2026-12-04 KST — Bind A4 price acknowledgement to the published A1 completion
+
+- Source journals use the canonical control hash without the approval comment
+  locator. The receiver also verifies the independent hash of the full control
+  file. Bind the exact managed meter and result to the checkpoint before
+  acknowledging a current 608-symbol close.
+- The evening crisis run precedes the next managed A1 slot. Treat the later
+  price acknowledgement as its own timed research receipt. A successful
+  parent workflow or an older valid bundle cannot replace that day's managed
+  job, full close grid, or original decision cutoff.

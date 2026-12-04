@@ -9,6 +9,7 @@ from pathlib import Path
 import re
 import subprocess
 import tempfile
+from zipfile import BadZipFile
 
 import pandas as pd
 import pandas_market_calendars as mcal
@@ -16,7 +17,8 @@ import pandas_market_calendars as mcal
 from tools import alpaca_sip_private_backfill_v1 as capture
 from tools import build_run287_chameleon_macro_inputs as native
 from tools import run287_etf_rotation as rotation
-from tools.twelve_private_capture import OwnerDrive, decode, digest, encoded, http, require
+from tools import run_run287_daily_research_monitor as monitor
+from tools.twelve_private_capture import OwnerDrive, decode, digest, encoded, require
 
 BASIS = "ALPACA_SIP_SPLIT_ADJUSTED_USD"
 BENCHMARKS = ("SPY", "QQQ")
@@ -71,22 +73,11 @@ def manual_inputs(env, head):
     return {name: inputs[name] for name in CURRENT_INPUTS}
 
 
-def github_client(token):
-    require(isinstance(token, str) and bool(token), "A4_A1_GITHUB")
-
-    def get(path):
-        require(re.fullmatch(r"branches/master|actions/runs/[1-9][0-9]*", path), "A4_A1_GITHUB")
-        return decode(http("https://api.github.com/repos/" + REPOSITORY + "/" + path,
-            headers={"Authorization": "Bearer " + token, "Accept": "application/vnd.github+json"},
-            credentials=(token,)))
-    return get
-
-
-def verify_current_observations(control, get, head, run_id):
+def verify_current_observations(control, client, head, run_id, cutoff):
     """Source and receiver are different real runs and may use different heads."""
-    source = get("actions/runs/" + str(control["source_run_id"]))
-    receiving = get("actions/runs/" + str(run_id))
-    branch = get("branches/master")
+    source = client.json("/actions/runs/" + str(control["source_run_id"]))
+    receiving = client.json("/actions/runs/" + str(run_id))
+    branch = client.json("/branches/master")
     require(branch.get("protected") is True and branch.get("commit", {}).get("sha") == head,
             "A4_A1_HEAD")
     require(source.get("id") == control["source_run_id"]
@@ -96,14 +87,52 @@ def verify_current_observations(control, get, head, run_id):
             and source.get("event") in ("workflow_dispatch", "schedule")
             and source.get("status") == "completed" and source.get("conclusion") == "success"
             and source.get("repository", {}).get("full_name") == REPOSITORY
+            and source.get("head_repository", {}).get("full_name") == REPOSITORY
             and receiving.get("id") == int(run_id) and receiving.get("id") != source["id"]
             and receiving.get("run_attempt") == 1 and receiving.get("head_sha") == head
             and receiving.get("head_branch") == "master"
             and receiving.get("repository", {}).get("full_name") == REPOSITORY
+            and receiving.get("head_repository", {}).get("full_name") == REPOSITORY
             and receiving.get("path") == ".github/workflows/daily_crisis_monitor.yml"
             and receiving.get("event") == "workflow_dispatch"
             and receiving.get("status") == "in_progress", "A4_A1_RUN_BINDING")
+    require(timestamp(source["created_at"]) <= timestamp(source["updated_at"])
+            <= timestamp(control["created_at"]) <= timestamp(receiving["created_at"]) <= cutoff,
+            "A4_A1_RUN_CLOCK")
     return source
+
+
+def verify_source_completion(client, run, control, source_control_sha):
+    """Read the hosted managed job proof for the exact independently pinned checkpoint."""
+    jobs = monitor.forward_a1_jobs(client, run, {"managed_refresh": "Managed A1 private OHLCV refresh"})
+    listing = client.json(f"/actions/runs/{run['id']}/artifacts?per_page=100")
+    artifacts = listing["artifacts"]
+    require(isinstance(artifacts, list) and listing["total_count"] == len(artifacts) <= 100,
+            "A4_A1_SOURCE_ARTIFACT")
+    matches = [a for a in artifacts if a.get("name") == f"a1-managed-ohlcv-{run['id']}"]
+    require(len(matches) == 1, "A4_A1_SOURCE_ARTIFACT")
+    artifact = matches[0]
+    with tempfile.TemporaryDirectory(prefix="a4-a1-managed-proof-") as temp:
+        archive = Path(temp) / "managed.zip"
+        try:
+            monitor.verified_artifact(client, run, artifact, 150_000,
+                                      timestamp(control["created_at"]), True, archive)
+            require(archive.stat().st_size == artifact["size_in_bytes"], "A4_A1_SOURCE_ARTIFACT")
+            data, _ = monitor.read_members(archive, {"result": "managed_result.json",
+                                                    "meter": "managed_meter.json"}, MAX_CONTROL)
+        except (BadZipFile, ValueError):
+            raise ValueError("A4_A1_SOURCE_ARTIFACT") from None
+    managed = monitor.forward_a1_context(dict(run=run, jobs=jobs, data=data,
+        artifact_hash_verified=True), control["source_session"])["managed_generation"]
+    coverage = data.get("result", {}).get("session_coverage", {})
+    required_count = COHORT_SIZE + len(BENCHMARKS)
+    require(managed["status"] == "MANAGED_CHECKPOINT_REPORTED_FOR_SESSION"
+            and managed["checkpoint_sha256"] == control["checkpoint"]["sha256"]
+            and data["meter"].get("managed_control_sha256") == source_control_sha
+            and all(type(coverage.get(k)) is int and coverage[k] == expected
+                    for k, expected in (("execution_scoped", required_count), ("current", required_count),
+                                        ("held", 0), ("pending", 0))), "A4_A1_SOURCE_INCOMPLETE")
+    return artifact
 
 
 def read_current_control(drive, scope, inputs, cutoff):
@@ -134,6 +163,10 @@ def read_current_control(drive, scope, inputs, cutoff):
             and source_control.get("private_root_folder_id") == drive.root_id
             and source_control.get("owner_sha256") == scope["owner_sha256"]
             and source_control.get("private_noncommercial") is True
+            and source_control.get("supplier_rights_verified") is True
+            and isinstance(source_control.get("rights_ref"), dict)
+            and isinstance(source_control["rights_ref"].get("sha256"), str)
+            and SHA.fullmatch(source_control["rights_ref"]["sha256"])
             and source_control.get("source_admission") is False, "A4_A1_SOURCE_CONTROL")
     tickers = source_control.get("execution_tickers")
     require(isinstance(tickers, list) and all(isinstance(t, str) for t in tickers)
@@ -153,29 +186,40 @@ def read_current_control(drive, scope, inputs, cutoff):
     return selected, control, source_control
 
 
-def consume_current(drive, scope, inputs, get, *, cutoff, run_id, attempt, code_sha, clock=None,
+def consume_current(drive, scope, inputs, client, *, cutoff, run_id, attempt, code_sha, clock=None,
                     progress=None):
     require(attempt == "1" and code_sha == inputs["expected_price_head"], "A4_A1_HEAD")
     selected, control, original = read_current_control(drive, scope, inputs, cutoff)
-    source_run = verify_current_observations(control, get, code_sha, run_id)
-    require(timestamp(original["not_before"]) <= timestamp(source_run["created_at"])
-            <= timestamp(control["created_at"]), "A4_A1_RUN_BINDING")
+    require(rotation.session_window(cutoff)[0][-1] == control["source_session"], "A4_A1_NOT_CURRENT")
+    source_run = verify_current_observations(control, client, code_sha, run_id, cutoff)
+    require(timestamp(original["not_before"]) <= timestamp(source_run["created_at"]),
+            "A4_A1_RUN_CLOCK")
+    # The Source approval excludes only its GitHub comment locator. The
+    # independent Drive reference above still checks the entire original file.
+    source_control_sha = digest(encoded({k: v for k, v in original.items() if k != "approval_reference"}))
+    artifact = verify_source_completion(client, source_run, control, source_control_sha)
     clock = clock or (lambda: datetime.now(timezone.utc))
 
     def before_publish():
         now = clock()
         reread = read_current_control(drive, scope, inputs, now)
         require(reread == (selected, control, original), "A4_A1_CONTROL_HASH")
-        verify_current_observations(control, get, code_sha, run_id)
+        checked = verify_current_observations(control, client, code_sha, run_id, now)
+        require(all(checked[k] == source_run[k] for k in ("created_at", "updated_at")),
+                "A4_A1_RUN_CLOCK")
         now = clock()
-        require(now < min(timestamp(control["expires_at"]), timestamp(original["expires_at"])),
+        require(cutoff <= now < min(timestamp(control["expires_at"]), timestamp(original["expires_at"])),
                 "A4_A1_CONTROL_CLOCK")
         require(rotation.session_window(now)[0][-1] == control["source_session"], "A4_A1_NOT_CURRENT")
 
     current = dict(source_run_id=control["source_run_id"], source_head_sha=control["source_head_sha"],
-        source_session=control["source_session"], source_control_sha256=control["source_control"]["sha256"],
+        source_session=control["source_session"], source_control_sha256=source_control_sha,
         source_tickers=original["execution_tickers"], control_sha256=inputs["a1_price_control_sha256"],
-        control_created_at=control["created_at"], source_run_created_at=source_run["created_at"])
+        control_created_at=control["created_at"], source_run_created_at=source_run["created_at"],
+        source_run_updated_at=source_run["updated_at"], source_rights_sha256=original["rights_ref"]["sha256"],
+        source_control_file_sha256=control["source_control"]["sha256"],
+        source_managed_artifact_sha256=artifact["digest"].removeprefix("sha256:"),
+        source_managed_artifact_created_at=artifact["created_at"], source_run_attempt=source_run["run_attempt"])
     return run(drive, selected, control["bundle"]["sha256"], cutoff=cutoff, run_id=run_id,
                attempt=attempt, code_sha=code_sha, verify_lag=True, current=current,
                before_publish=before_publish, progress=progress)
@@ -420,17 +464,22 @@ def run(drive, scope, pin, *, cutoff, run_id, attempt, code_sha, verify_lag=Fals
                 and source.get("held") == {}
                 and set(source["coverage_updates"]) == set(current["source_tickers"])
                 and timestamp(current["source_run_created_at"]) <= timestamp(source["completed_at"])
-                <= timestamp(current["control_created_at"]),
+                <= timestamp(current["source_managed_artifact_created_at"]),
                 "A4_A1_RUN_BINDING")
         pair = report.get("benchmark")
         minimum = decode(native.DEFAULT_CONTRACT.read_bytes())["history"]["minimum_breadth_symbols"]
+        require(all(values[-1] is not None for bars in bundle["prices"].values() for values in bars.values()),
+                "A4_A1_CURRENT_CLOSE_GRID")
         require(bundle["schema"] == PRICE_BUNDLE and report["breadth"]["status"] == "CURRENT"
                 and all(count >= minimum for count in report["breadth"]["valid_symbols"].values())
                 and all(value is not None for value in report["breadth"]["values"].values())
                 and pair is not None and pair["status"] == "CURRENT_COMMON_SESSION"
                 and pair["relative_strength_window_status"] == "COMPLETE", "A4_A1_NOT_CURRENT")
-        report.update(current_control_sha256=current["control_sha256"],
-            source_control_sha256=current["source_control_sha256"], source_code_sha=current["source_head_sha"],
+        lineage = {k: current[k] for k in ("source_control_sha256", "source_control_file_sha256",
+            "source_managed_artifact_sha256", "source_rights_sha256", "source_run_attempt",
+            "source_managed_artifact_created_at", "source_run_updated_at", "control_created_at")}
+        lineage["source_checkpoint_completed_at"] = source["completed_at"]
+        report.update(lineage, current_control_sha256=current["control_sha256"], source_code_sha=current["source_head_sha"],
             source_admission=False, native_risk_admitted=False, historical_pit_certified=False,
             formal_er_approved=False, a5_approved=False, provider_requests=0)
     report.update(bundle_sha256=pin, run_id=run_id, attempt=attempt, code_sha=code_sha)
@@ -457,8 +506,7 @@ def run(drive, scope, pin, *, cutoff, run_id, attempt, code_sha, verify_lag=Fals
                        official_nontrading_count=report["official_nontrading_count"],
                        historical_pit_certified=False, native_risk_admitted=False, economic_authority=False)
     if current is not None:
-        receipt.update(current_control_sha256=current["control_sha256"],
-            source_control_sha256=current["source_control_sha256"], source_run_id=current["source_run_id"],
+        receipt.update(lineage, current_control_sha256=current["control_sha256"], source_run_id=current["source_run_id"],
             source_code_sha=current["source_head_sha"], current_price_consumer_ack=True,
             source_admission=False, native_risk_admitted=False, historical_pit_certified=False,
             formal_er_approved=False, a5_approved=False, provider_requests=0)
@@ -507,7 +555,7 @@ def main():
                 result = run(drive, scope, os.environ["A4_A1_PRICE_BUNDLE_SHA256"],
                              **kwargs, verify_lag=args.verify_lag)
             else:
-                result = consume_current(drive, scope, inputs, github_client(os.environ.get("GH_TOKEN")),
+                result = consume_current(drive, scope, inputs, monitor.GitHub(REPOSITORY, os.environ.get("GH_TOKEN")),
                                          **kwargs, progress=progress)
         args.receipt.write_bytes(encoded(result))
         print(encoded(result).decode().strip())

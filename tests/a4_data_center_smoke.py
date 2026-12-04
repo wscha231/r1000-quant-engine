@@ -698,9 +698,12 @@ class A1PriceMonitorTests(unittest.TestCase):
             owner_sha256=fixture["scope"]["owner_sha256"], private_noncommercial=True,
             source_admission=False, execution_tickers=sorted(fixture["bundle"]["prices"]),
             journal_folder_id=ids["journal"], not_before="2026-11-17T00:00:00Z",
-            expires_at="2026-11-20T00:00:00Z", notes="PRIVATE_SOURCE_MARKER")
+            expires_at="2026-11-20T00:00:00Z", notes="PRIVATE_SOURCE_MARKER",
+            supplier_rights_verified=True, rights_ref={"sha256": "e"*64},
+            approval_reference="https://github.com/wscha231/r1000-quant-engine/issues/448#issuecomment-1")
         fixture["source"].update(schema="a1-managed-run-checkpoint-v1", held={},
-            control_sha256=digest(encoded(original)), source_sha=fixture["source_head"])
+            control_sha256=digest(encoded({k: v for k, v in original.items() if k != "approval_reference"})),
+            source_sha=fixture["source_head"])
         fixture["control"] = dict(schema=a1_prices.CURRENT_CONTROL, purpose="PRIVATE_RESEARCH_ONLY",
             created_at="2026-11-18T09:50:00Z", expires_at="2026-11-18T10:50:00Z",
             source_control={}, bundle={}, checkpoint={}, source_run_id=1,
@@ -712,19 +715,33 @@ class A1PriceMonitorTests(unittest.TestCase):
         fixture["parents"].update({ids[name]: ids["analysis"] for name in
                                   ("control", "source_control", "bundle")})
         fixture["parents"][ids["checkpoint"]] = ids["journal"]
-        self.seal_current_fixture(fixture)
-        repository = dict(full_name=a1_prices.REPOSITORY)
+        repository = dict(full_name=a1_prices.REPOSITORY, id=333)
         fixture["observations"] = {
-            "branches/master": dict(protected=True, commit=dict(sha=fixture["head"])),
-            "actions/runs/1": dict(id=1, run_attempt=1, head_sha=fixture["source_head"],
-                head_branch="master", repository=repository,
+            "/branches/master": dict(protected=True, commit=dict(sha=fixture["head"])),
+            "/actions/runs/1": dict(id=1, run_attempt=1, head_sha=fixture["source_head"],
+                head_branch="master", repository=repository, head_repository=repository,
                 path=".github/workflows/free_data_daily_update.yml", event="workflow_dispatch",
-                status="completed", conclusion="success", created_at="2026-11-18T01:00:00Z"),
-            "actions/runs/12": dict(id=12, run_attempt=1, head_sha=fixture["head"],
-                head_branch="master", repository=repository,
+                status="completed", conclusion="success", created_at="2026-11-18T01:00:00Z",
+                updated_at="2026-11-18T02:05:00Z"),
+            "/actions/runs/12": dict(id=12, run_attempt=1, head_sha=fixture["head"],
+                head_branch="master", repository=repository, head_repository=repository,
                 path=".github/workflows/daily_crisis_monitor.yml", event="workflow_dispatch",
-                status="in_progress")}
-        fixture["get"] = Mock(side_effect=lambda path: fixture["observations"][path])
+                status="in_progress", created_at="2026-11-18T09:58:00Z"),
+            "/actions/runs/1/attempts/1/jobs?per_page=100": dict(total_count=1, jobs=[
+                dict(id=4, name="Managed A1 private OHLCV refresh", run_id=1, run_attempt=1,
+                     head_sha=fixture["source_head"], status="completed", conclusion="success")])}
+        client = fixture["client"] = Mock()
+        client.json.side_effect = lambda path: fixture["observations"][path]
+
+        def archive(artifact_id, destination, limit):
+            self.assertEqual(artifact_id, 9)
+            raw = fixture["archive"]
+            self.assertLessEqual(len(raw), limit)
+            destination.write_bytes(raw)
+            return "sha256:" + digest(raw)
+
+        client.archive.side_effect = archive
+        self.seal_current_fixture(fixture)
         drive = fixture["drive"] = Mock(owner="fixture-owner", root_id=ids["root"])
 
         def check(name, parent, folder=True):
@@ -757,6 +774,30 @@ class A1PriceMonitorTests(unittest.TestCase):
             fixture["control"][key] = dict(file_id=ids[key], bytes=len(raw), sha256=digest(raw))
         files[ids["control"]] = encoded(fixture["control"])
         fixture["inputs"]["a1_price_control_sha256"] = digest(files[ids["control"]])
+        self.seal_current_hosted_proof(fixture)
+
+    def seal_current_hosted_proof(self, fixture, *, result_changes=None, meter_changes=None):
+        checkpoint = fixture["control"]["checkpoint"]["sha256"]
+        flags = dict(source_admission=False, pit_verified=False, economic_authority=False)
+        result = dict(flags, status="REFRESH_CHECKPOINT_VERIFIED", checkpoint_sha256=checkpoint,
+            session=fixture["source"]["session"],
+            session_coverage=dict(execution_scoped=608, current=608, held=0, pending=0))
+        meter = dict(flags, schema="a1-sip-campaign-meter-v1", run_id=1, run_attempt=1,
+            source_sha=fixture["source_head"], managed_control_sha256=fixture["source"]["control_sha256"],
+            managed_checkpoint_sha256=checkpoint, finalized=True, status="COMPLETE")
+        result.update(result_changes or {})
+        meter.update(meter_changes or {})
+        stream = BytesIO()
+        with ZipFile(stream, "w") as archive:
+            archive.writestr("managed_result.json", encoded(result))
+            archive.writestr("managed_meter.json", encoded(meter))
+        raw = fixture["archive"] = stream.getvalue()
+        metadata = dict(id=9, name="a1-managed-ohlcv-1", expired=False, size_in_bytes=len(raw),
+            digest="sha256:" + digest(raw), created_at=fixture.get("artifact_at", "2026-11-18T02:01:00Z"),
+            workflow_run=dict(id=1, head_sha=fixture["source_head"], head_branch="master",
+                              repository_id=333, head_repository_id=333))
+        fixture["observations"]["/actions/runs/1/artifacts?per_page=100"] = dict(total_count=1, artifacts=[metadata])
+        return metadata
 
     def consume_current_fixture(self, fixture, *, cutoff=None, clock=None):
         ids = fixture["ids"]
@@ -771,7 +812,7 @@ class A1PriceMonitorTests(unittest.TestCase):
 
         with patch.object(a1_prices.capture, "persist_object", side_effect=persist):
             return a1_prices.consume_current(fixture["drive"], fixture["scope"], fixture["inputs"],
-                fixture["get"], cutoff=cutoff or self.cutoff, run_id="12", attempt="1",
+                fixture["client"], cutoff=cutoff or self.cutoff, run_id="12", attempt="1",
                 code_sha=fixture["head"], clock=clock or (lambda: self.cutoff))
 
     def test_current_manual_event_is_complete_and_bound_to_the_real_runner(self):
@@ -810,6 +851,8 @@ class A1PriceMonitorTests(unittest.TestCase):
             ("source_control", "private_root_folder_id", "different-root"),
             ("source_control", "owner_sha256", "0"*64),
             ("source_control", "private_noncommercial", False),
+            ("source_control", "supplier_rights_verified", False),
+            ("source_control", "rights_ref", {"sha256": "bad"}),
             ("source_control", "source_admission", True),
             ("source_control", "expires_at", "2026-11-18T10:00:00Z"),
             ("source_control", "journal_folder_id", "arbitrary-journal"),
@@ -845,8 +888,15 @@ class A1PriceMonitorTests(unittest.TestCase):
         self.assertNotIn(fixture["ids"]["legacy_journal"],
                          [call.args[0] for call in fixture["drive"].check.call_args_list])
         self.assertEqual(fixture["scope"]["source_journal"], fixture["ids"]["legacy_journal"])
-        self.assertTrue(all(fixture["get"].call_args_list.count(call) == 2
-                            for call in fixture["get"].call_args_list))
+        for path in ("/branches/master", "/actions/runs/1", "/actions/runs/12"):
+            self.assertEqual(sum(c.args == (path,) for c in fixture["client"].json.call_args_list), 2)
+        fixture["client"].archive.assert_called_once()
+        self.assertEqual(result["source_managed_artifact_sha256"], digest(fixture["archive"]))
+        self.assertEqual(result["source_rights_sha256"], "e"*64)
+        self.assertEqual(result["source_control_sha256"], fixture["source"]["control_sha256"])
+        self.assertEqual(result["source_control_file_sha256"], fixture["control"]["source_control"]["sha256"])
+        self.assertNotEqual(result["source_control_sha256"], result["source_control_file_sha256"])
+        self.assertEqual(result["source_checkpoint_completed_at"], fixture["source"]["completed_at"])
         public = json.dumps(result)
         for private in (*fixture["ids"].values(), "fixture-owner", "PRIVATE_SOURCE_MARKER",
                         "relative_strength_qqq_vs_spy", '"values"', '"prices"'):
@@ -867,22 +917,55 @@ class A1PriceMonitorTests(unittest.TestCase):
             ("actions/runs/1", "run_attempt", 2),
             ("actions/runs/1", "path", ".github/workflows/other.yml"),
             ("actions/runs/1", "created_at", "2026-11-16T23:00:00Z"),
+            ("actions/runs/1", "updated_at", "2026-11-18T09:51:00Z"),
+            ("actions/runs/1", "head_repository", {"full_name": "unrelated/repo"}),
             ("actions/runs/12", "head_sha", "d"*40),
+            ("actions/runs/12", "created_at", "2026-11-18T09:49:00Z"),
             ("actions/runs/12", "event", "schedule"),
             ("actions/runs/12", "status", "completed"),
         ):
             fixture = self.current_fixture()
-            fixture["observations"][path][key] = value
+            fixture["observations"]["/" + path][key] = value
             with self.subTest(path=path, key=key), self.assertRaises(ValueError):
                 self.consume_current_fixture(fixture)
             self.assertEqual(fixture["writes"], [])
+
+    def test_current_requires_one_verified_complete_managed_artifact(self):
+        for mutation in ("skipped", "meter_skip", "partial", "stale", "future", "wrong_hash",
+                         "wrong_control", "artifact_hash", "duplicate", "late_artifact"):
+            with self.subTest(mutation=mutation):
+                patch_result = {
+                    "partial": {"session_coverage": dict(execution_scoped=608, current=607, held=1, pending=0)},
+                    "stale": {"session": "2026-11-16"},
+                    "future": {"session": "2026-11-18"},
+                    "wrong_hash": {"checkpoint_sha256": "0"*64},
+                }.get(mutation)
+                patch_meter = {
+                    "meter_skip": {"status": "SKIP_MARKET_WINDOW"},
+                    "wrong_control": {"managed_control_sha256": "0"*64},
+                }.get(mutation)
+                fixture = self.current_fixture()
+                artifact = self.seal_current_hosted_proof(
+                    fixture, result_changes=patch_result, meter_changes=patch_meter)
+                if mutation == "skipped":
+                    fixture["observations"]["/actions/runs/1/attempts/1/jobs?per_page=100"]["jobs"][0]["conclusion"] = "skipped"
+                elif mutation == "artifact_hash":
+                    artifact["digest"] = "sha256:" + "0"*64
+                elif mutation == "duplicate":
+                    listing = fixture["observations"]["/actions/runs/1/artifacts?per_page=100"]
+                    listing.update(total_count=2, artifacts=[artifact, artifact])
+                elif mutation == "late_artifact":
+                    artifact["created_at"] = "2026-11-18T02:06:00Z"
+                with self.assertRaisesRegex(ValueError, "A4_A1_SOURCE_(ARTIFACT|INCOMPLETE)"):
+                    self.consume_current_fixture(fixture)
+                self.assertEqual(fixture["writes"], [])
 
     def test_current_checkpoint_must_bind_the_source_run_control_and_cohort(self):
         for key, value in (("schema", "unrelated"), ("control_sha256", "0"*64),
                            ("source_sha", "d"*40), ("run_id", 2),
                            ("held", {"S0": "not_current"}),
                            ("completed_at", "2026-11-18T00:59:00Z"),
-                           ("completed_at", "2026-11-18T09:55:00Z")):
+                           ("completed_at", "2026-11-18T02:06:00Z")):
             fixture = self.current_fixture()
             fixture["source"][key] = value
             self.seal_current_fixture(fixture)
@@ -926,9 +1009,9 @@ class A1PriceMonitorTests(unittest.TestCase):
                 if change == "expired":
                     return datetime.fromisoformat("2026-11-18T10:50:00+00:00")
                 if change == "branch":
-                    fixture["observations"]["branches/master"]["commit"] = {"sha": "d"*40}
+                    fixture["observations"]["/branches/master"]["commit"] = {"sha": "d"*40}
                 elif change == "source_run":
-                    fixture["observations"]["actions/runs/1"]["conclusion"] = "failure"
+                    fixture["observations"]["/actions/runs/1"]["conclusion"] = "failure"
                 elif change in ("control", "source_control"):
                     fixture["files"][fixture["ids"][change]] += b" "
                 return self.cutoff
@@ -940,6 +1023,7 @@ class A1PriceMonitorTests(unittest.TestCase):
         fixture = self.current_fixture()
         fixture["control"].update(created_at="2026-11-18T22:00:00Z",
                                   expires_at="2026-11-18T22:59:00Z")
+        fixture["observations"]["/actions/runs/12"]["created_at"] = "2026-11-18T22:01:00Z"
         self.seal_current_fixture(fixture)
         with self.assertRaisesRegex(ValueError, "A4_A1_NOT_CURRENT"):
             self.consume_current_fixture(fixture,
@@ -981,7 +1065,7 @@ class A1PriceMonitorTests(unittest.TestCase):
                     patch.object(a1_prices.subprocess, "run", side_effect=[
                         Mock(stdout=fixture["head"]+"\n"), Mock(stdout="")]), \
                     patch.object(a1_prices, "OwnerDrive", return_value=fixture["drive"]), \
-                    patch.object(a1_prices, "github_client", return_value=fixture["get"]), \
+                    patch.object(a1_prices.monitor, "GitHub", return_value=fixture["client"]), \
                     patch.object(a1_prices, "datetime", FixedTime), \
                     patch.object(a1_prices.capture, "persist_object", side_effect=uncertain_write), \
                     self.assertRaises(SystemExit):
@@ -1004,6 +1088,23 @@ class A1PriceMonitorTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.consume_current_fixture(fixture)
         self.assertEqual(fixture["writes"], [])
+
+    def test_current_scope_rejects_one_missing_benchmark_or_equity_close(self):
+        for ticker, field in (("QQQ", "raw_close"), ("SPY", "volume"), ("S0", "close")):
+            fixture = self.current_fixture()
+            fixture["bundle"]["prices"][ticker][field][-1] = None
+            self.seal_current_fixture(fixture)
+            with self.subTest(ticker=ticker, field=field), self.assertRaisesRegex(ValueError, "A4_A1_CURRENT_CLOSE_GRID"):
+                self.consume_current_fixture(fixture)
+            self.assertEqual(fixture["writes"], [])
+
+    def test_current_session_uses_early_close_and_skips_holiday(self):
+        for instant, expected in (("2026-11-26T22:30:00Z", "2026-11-25"),
+                                  ("2026-11-27T19:29:59Z", "2026-11-25"),
+                                  ("2026-11-27T19:30:00Z", "2026-11-27"),
+                                  ("2026-11-28T00:30:00Z", "2026-11-27")):
+            with self.subTest(instant=instant):
+                self.assertEqual(a1_prices.rotation.session_window(a1_prices.timestamp(instant))[0][-1], expected)
 
     def test_current_workflow_controls_suppress_both_collectors_even_when_conflicting(self):
         import ast
