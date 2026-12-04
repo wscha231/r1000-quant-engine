@@ -1,5 +1,13 @@
 # Agent Shared Lessons Ledger
 
+### 2026-12-04 — Preserve the reviewed session after a delayed reservation
+
+- A later scheduled market gate can see a newer close than the next session
+  named by the retained baseline and suspension proof. Bind that one NYSE
+  session in the OWNER control and preserve it through reservation, request
+  and checkpoint readback. Both benchmarks and every other price-bearing
+  member are still required to complete the session.
+
 ### 2026-12-04 — Carry official nontrading across a reviewed A1 close
 
 - The December 2 archived close had 606 price pairs and two official

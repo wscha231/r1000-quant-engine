@@ -208,7 +208,7 @@ class ManagedCloseTests(unittest.TestCase):
         debit = dict(original["per_run_allowance"], active_seconds=5400, dispatches=1)
         control = dict(original, not_before="2026-12-04T00:00:00Z", expires_at="2026-12-04T12:00:00Z",
                        opening_usage={key: original["opening_usage"][key] + debit[key] for key in debit})
-        control["reviewed_close_continuation"] = dict(artifact_id=902, request=request_ref,
+        control["reviewed_close_continuation"] = dict(artifact_id=902, target_session=session, request=request_ref,
                                                      completion=completion_ref, target_lifecycle=put(966, target))
         meta = dict(id=902, name="a1-close-reconciliation-901-1", expired=artifact_expired,
                     size_in_bytes=len(artifact), digest="sha256:" + close.digest(artifact),

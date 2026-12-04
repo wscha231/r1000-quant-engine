@@ -663,8 +663,10 @@ separate completion schema and verifies the actual hosted receipt.
 ### Continue from a reviewed close
 
 A new exact OWNER control for the retained 608 route can bind
-`reviewed_close_continuation` with `artifact_id`, `request`, `completion` and
-`target_lifecycle`. The three object references use the existing byte length
+`reviewed_close_continuation` with `artifact_id`, `target_session`,
+`request`, `completion` and `target_lifecycle`. The control allows one run
+and binds the target to the next NYSE session after the archived completion.
+The three object references use the existing byte length
 and SHA-256 format. Include `tools/reconcile_a1_managed_close.py` among the
 deployment pins for this option. The existing opening evidence, budget ceiling
 and run history checks still apply. Carry forward every old reservation.
@@ -676,7 +678,9 @@ the 606 observed members. Supply a separately reviewed
 `observed_at`, `expires_at` and the two official suspension entries under
 `lifecycle`. The entries retain the same issuer, venue and symbols and have
 null closing prices. The witness must remain valid through control expiry.
-No other session can use this control to omit these members.
+If the scheduled run sees a newer completed session, it still requests only
+the bound session. The scheduled market window and supplier availability delay
+must pass. A future session or session without its own lifecycle proof blocks.
 
 The collector revalidates the archived baseline and requires 1,212 raw/split
 rows for the 606 observed members, including SPY and QQQ. Its checkpoint keeps

@@ -316,9 +316,12 @@ def validate_control(control, inventory_sha, policy_sha, now):
     benchmark_gap_recovery(control, scope)
     retained_start = retained_qqq_start(control, scope)
     if "reviewed_close_continuation" in control:
-        require(retained_start is not None, "MANAGED_REVIEWED_CLOSE_SCOPE")
+        require(retained_start is not None and runs == 1, "MANAGED_REVIEWED_CLOSE_SCOPE")
         from tools.reconcile_a1_managed_close import continuation_spec
-        continuation_spec(control["reviewed_close_continuation"])
+        target = continuation_spec(control["reviewed_close_continuation"])
+        through = (date.fromisoformat(target) + timedelta(days=1)).isoformat()
+        require(target >= retained_start and expected_sessions(target, through) == {target},
+                "MANAGED_REVIEWED_CLOSE_SESSION")
     first_capture_profile(control, now)
     benchmark_sessions(control)
     if "cadence" in control:
@@ -447,6 +450,23 @@ def provider_endpoint_gate(session, now):
                 earliest_request_at_utc=earliest.isoformat(),
                 delay_minutes=PROVIDER_END_DELAY_MINUTES,
                 checked_at_utc=now.isoformat())
+
+
+def capture_market_gate(control, now):
+    if control.get("benchmark_gap_recovery") is True:
+        return benchmark_gap_market_gate(now)
+    gate = managed.cadence_market_gate(now_utc=now, cadence=control.get("cadence"))
+    continuation = control.get("reviewed_close_continuation")
+    if continuation is None or not gate["ready"]:
+        return gate
+    latest = gate["session_date"]
+    target = continuation["target_session"]
+    require(target <= latest, "MANAGED_REVIEWED_CLOSE_UNSETTLED")
+    if target == latest:
+        return gate
+    # The schedule and clock remain current. The OWNER-bound, next NYSE
+    # session is still the only date this continuation can request.
+    return dict(gate, session_date=target, latest_completed_session=latest)
 
 
 def verify_final_meter(value, run, checkpoint_sha, control_sha, allowance, *, cadence=None):
@@ -1050,8 +1070,7 @@ def execute(control, control_sha, policy, bootstrap, history, drive, meter, cont
         observed = clock()
         require(observed >= campaign.utc(market_preflight["checked_at_utc"]),
                 "MANAGED_MARKET_CLOCK_REGRESSION")
-        gate = (benchmark_gap_market_gate(observed) if gap
-                else managed.cadence_market_gate(now_utc=observed, cadence=cadence))
+        gate = capture_market_gate(control, observed)
         require(gate["ready"], "MANAGED_MARKET_WINDOW")
         require(market_preflight["ready"] is True
                 and gate["session_date"] == market_preflight["session_date"],
@@ -1177,8 +1196,7 @@ def run(args, *, gh=campaign.gh_json, drive_factory=OwnerDrive, clock=campaign.u
     source_history_fence(control, gh)
     observed = clock()  # metadata validation must not freeze the provider clock
     require(observed >= now, "MANAGED_MARKET_CLOCK_REGRESSION")
-    gate = (benchmark_gap_market_gate(observed) if gap
-            else managed.cadence_market_gate(now_utc=observed, cadence=control.get("cadence")))
+    gate = capture_market_gate(control, observed)
     target_sessions = benchmark_sessions(control)
     if target_sessions:
         require(gate.get("session_date") == target_sessions[-1], "MANAGED_BENCHMARK_SESSION_CHANGED")

@@ -232,11 +232,20 @@ def fetch_artifact(artifact_id):
 
 
 def continuation_spec(spec):
-    fields = {"artifact_id", "request", "completion", "target_lifecycle"}
+    refs = ("request", "completion", "target_lifecycle")
+    fields = {"artifact_id", "target_session", *refs}
     require(isinstance(spec, dict) and set(spec) == fields, "MANAGED_REVIEWED_CLOSE_SCOPE")
     managed.integer(spec["artifact_id"], 1, 2**53 - 1, "MANAGED_REVIEWED_CLOSE_ARTIFACT")
-    for key in fields - {"artifact_id"}:
+    target = spec["target_session"]
+    require(isinstance(target, str) and re.fullmatch(r"\d{4}-\d{2}-\d{2}", target),
+            "MANAGED_REVIEWED_CLOSE_SESSION")
+    try:
+        date.fromisoformat(target)
+    except ValueError:
+        raise Refused("MANAGED_REVIEWED_CLOSE_SESSION") from None
+    for key in refs:
         managed.reference(spec[key], 65_536)
+    return target
 
 
 def hosted_completion(gh, spec, evidence, read_artifact):
@@ -274,7 +283,7 @@ def hosted_completion(gh, spec, evidence, read_artifact):
 def reviewed_continuation(drive, gh, control, bootstrap, session, clock, read_artifact=fetch_artifact):
     """Rebind a published close and a separately approved next-session suspension witness."""
     spec = control["reviewed_close_continuation"]
-    continuation_spec(spec)
+    require(continuation_spec(spec) == session, "MANAGED_REVIEWED_CLOSE_SESSION")
     folder = control["evidence_folder_id"]
     evidence, request, target = [
         decode(managed.private_bytes(drive, folder, spec[key], 65_536))
