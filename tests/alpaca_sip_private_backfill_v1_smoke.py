@@ -3,15 +3,18 @@ import io
 import contextlib
 import gzip
 import re
+from collections import deque
 from pathlib import Path
-from urllib.parse import parse_qs, urlparse
+from tempfile import TemporaryDirectory
+from urllib.parse import parse_qs, urlencode, urlparse
 import json
 import unittest
 from unittest.mock import patch
 import zipfile
 
 from tools import alpaca_sip_private_backfill_v1 as cap
-from tools.twelve_private_capture import Refused
+from tools import alpaca_sip_campaign as campaign
+from tools.twelve_private_capture import OwnerDrive, Refused, credential_safe_json
 
 
 def fixture_collect(args):
@@ -1114,6 +1117,215 @@ class FixedSpyScopeFixtureTests(unittest.TestCase):
         self.assertEqual(saved["fixed_profile"], cap.FIXED_SPY_PROFILE)
         self.assertFalse(saved["source_admission"])
         self.assertFalse(saved["economic_authority"])
+
+
+class SeptemberEtfManualPreparationTests(unittest.TestCase):
+    """Offline fixture for a fixed profile in the existing private worker."""
+
+    symbols = ("SPY", "QQQ", "IWM", "XLC")
+    sessions = {f"2026-09-{day:02}" for day in (14, 15, 16, 17, 18, 21, 22, 23, 24, 25)}
+    origin = "https://data.alpaca.markets"
+    bars_path = "/v2/stocks/bars"
+    actions_path = "/v1/corporate-actions"
+    actions = {
+        "cash_dividends": ("cash_dividend", "symbol"),
+        "stock_dividends": ("stock_dividend", "symbol"),
+        "capital_gains_distributions": ("capital_gains_distribution", "symbol"),
+        "forward_splits": ("forward_split", "symbol"),
+        "reverse_splits": ("reverse_split", "symbol"),
+        "unit_splits": ("unit_split", "old_symbol"),
+        "spin_offs": ("spin_off", "source_symbol"),
+    }
+
+    class Drive(FakePrivateDrive):
+        owner = "fixture-owner"
+        shared = False
+
+        def check(self, file_id, parent=None, folder=False):
+            return OwnerDrive.check(self, file_id, parent, folder)
+
+        def get(self, path, query):
+            file_id = path.removeprefix("files/")
+            is_folder = file_id in (self.root_id, self.folder)
+            cap.require(is_folder or file_id in self.objects, "MISSING_OBJECT")
+            parent = self.root_id if file_id == self.folder else self.folder
+            return dict(id=file_id, shared=self.shared and file_id == self.folder,
+                        trashed=False, parents=[parent], permissions=[
+                            dict(id=self.owner, type="user", role="owner")],
+                        mimeType="application/vnd.google-apps.folder" if is_folder else "application/json")
+
+    def setUp(self):
+        temp = self.enterContext(TemporaryDirectory())
+        self.journal = Path(temp) / "meter.json"
+        clock = lambda: campaign.utc("2026-12-04T01:00:00Z")
+        self.meter = campaign.RuntimeMeter(
+            dict.fromkeys(campaign.LIMITS, 0) | {"provider_gets": 5},
+            self.journal, "2026-12-04T01:01:00Z",
+            dict(parent_checkpoint_sha256=None, examined_before=0),
+            clock=clock, opener=object(),
+        )
+        self.drive = self.Drive()
+        self.calls, self.refs = [], []
+
+    def simulate(self, reply):
+        # Fixture only. A deployed profile must bind exact OWNER terms, local
+        # rights and account checks before using the protected transport.
+        cap.require(not self.meter.live_transport, "ETF_FIXTURE_ONLY")
+        price = dict(timeframe="1Day", currency="USD", feed="sip", limit=1000,
+                     start="2026-09-14T00:00:00Z", end="2026-09-25T23:59:59Z",
+                     asof="2026-09-25")
+        raw_symbols = ("IWM", "XLC")
+        pending = deque([
+            ("raw", self.bars_path, raw_symbols, dict(price, adjustment="raw")),
+            ("all", self.bars_path, self.symbols, dict(price, adjustment="all")),
+            ("actions", self.actions_path, self.symbols,
+             dict(start="2026-09-01", end="2026-09-30", region="us", limit=100,
+                  data_quality="complete", types=",".join(t for t, _ in self.actions.values()))),
+        ])
+        seen_tokens = {mode: set() for mode, *_ in pending}
+        seen_sessions = {(mode, symbol): set() for mode, _, symbols, _ in pending
+                         if mode != "actions" for symbol in symbols}
+        try:
+            self.drive.check(self.drive.root_id, folder=True)
+            self.drive.check(self.drive.folder, self.drive.root_id, folder=True)
+            while pending:
+                mode, path, symbols, query = pending.popleft()
+                self.meter.debit({"provider_gets": 1})
+                url = self.origin + path + "?" + urlencode(dict(query, symbols=",".join(symbols)))
+                self.calls.append(url)
+                body = reply(mode, query.get("page_token"))
+                payload = credential_safe_json(body, ("fixture-secret",))
+                cap.require(isinstance(payload, dict), "ETF_REPLY")
+                if mode == "actions":
+                    rows = payload.get("corporate_actions")
+                    cap.require(isinstance(rows, dict) and rows.keys() <= self.actions.keys(),
+                                "ETF_ACTION_TYPE")
+                    for category, events in rows.items():
+                        cap.require(isinstance(events, list), "ETF_ACTION_TYPE")
+                        action_type, ticker_field = self.actions[category]
+                        for event in events:
+                            cap.require(isinstance(event, dict)
+                                        and event.get("corporate_action_type") == action_type
+                                        and event.get(ticker_field) in symbols
+                                        and isinstance(event.get("process_date"), str)
+                                        and re.fullmatch(r"2026-09-(?:0[1-9]|[12][0-9]|30)", event["process_date"]),
+                                        "ETF_ACTION_SCOPE")
+                else:
+                    rows = payload.get("bars")
+                    cap.require(isinstance(rows, dict) and rows.keys() <= set(symbols), "ETF_SYMBOL_SCOPE")
+                    for ticker, bars in rows.items():
+                        normalized = cap.normalize(bars, ticker, mode, "2026-09-14", "2026-09-26")
+                        dates = {row["date"] for row in normalized}
+                        seen = seen_sessions[mode, ticker]
+                        cap.require(dates <= self.sessions and not dates.intersection(seen),
+                                    "ETF_SESSION_SCOPE")
+                        seen.update(dates)
+
+                cap.require("next_page_token" in payload, "ETF_PAGE_TOKEN")
+                token = payload["next_page_token"]
+                if token is not None:
+                    cap.require(isinstance(token, str) and 0 < len(token) <= 4096
+                                and token not in seen_tokens[mode], "ETF_PAGE_TOKEN")
+                    seen_tokens[mode].add(token)
+                    pending.append((mode, path, symbols, dict(query, page_token=token)))
+                ref = cap.persist_object(self.drive, self.drive.folder, body, ".json")
+                self.drive.check(ref["file_id"], self.drive.folder, folder=False)
+                cap.require(cap.digest(self.drive.read(ref["file_id"])) == ref["sha256"], "ETF_READBACK")
+                self.refs.append(ref)
+            cap.require(all(days == self.sessions for days in seen_sessions.values()), "ETF_COVERAGE")
+        except Refused as exc:
+            self.meter.finish("BLOCKED", str(exc))
+        else:
+            self.meter.finish("COMPLETE")
+        return cap.decode(self.journal.read_bytes())
+
+    def complete_reply(self, mode, token):
+        if mode == "actions":
+            events = [dict(symbol="SPY", corporate_action_type="cash_dividend", process_date="2026-09-21")]
+            return cap.encoded(dict(corporate_actions={"cash_dividends": events}, next_page_token=None))
+        symbols = ("IWM", "XLC") if mode == "raw" else self.symbols
+        days = sorted(self.sessions)
+        if mode == "all":
+            days = days[:5] if token is None else days[5:]
+        return cap.encoded(dict(bars={ticker: [bar(day + "T04:00:00Z") for day in days] for ticker in symbols},
+                                next_page_token="adjusted-page" if mode == "all" and token is None else None))
+
+    def test_existing_allowlist_refuses_corporate_actions_before_debit(self):
+        with self.assertRaisesRegex(Refused, "CAMPAIGN_ENDPOINT"):
+            self.meter.perform(self.origin + self.actions_path)
+        self.assertEqual(self.meter.used["provider_gets"], 0)
+
+    def test_existing_bars_reject_dividend_adjustment_before_transport(self):
+        def never_get(*args, **kwargs):
+            self.fail("Production bars attempted transport before the scope check")
+
+        with self.assertRaisesRegex(Refused, "REQUEST_SCOPE"):
+            cap.request_pages(list(self.symbols), "all", "2026-09-14", "2026-09-26",
+                              "fixture-key", "fixture-secret", get=never_get)
+
+    def test_exact_scope_and_owner_readback(self):
+        final = self.simulate(self.complete_reply)
+        self.assertEqual((final["status"], final["usage"]["provider_gets"], len(self.refs)),
+                         ("COMPLETE", 4, 4))
+        queries = [parse_qs(urlparse(url).query) for url in self.calls]
+        self.assertEqual(queries[0]["symbols"], ["IWM,XLC"])
+        self.assertEqual(queries[0]["currency"], ["USD"])
+        self.assertEqual(queries[0]["feed"], ["sip"])
+        self.assertEqual(queries[0]["start"], ["2026-09-14T00:00:00Z"])
+        self.assertEqual(queries[0]["end"], ["2026-09-25T23:59:59Z"])
+        self.assertEqual(queries[1]["symbols"], ["SPY,QQQ,IWM,XLC"])
+        self.assertEqual(queries[1]["adjustment"], ["all"])
+        self.assertEqual(queries[2]["start"], ["2026-09-01"])
+        self.assertEqual(queries[2]["end"], ["2026-09-30"])
+        self.assertEqual(queries[3]["page_token"], ["adjusted-page"])
+        self.assertTrue(final["finalized"])
+        self.assertFalse(final["pit_verified"])
+
+    def test_five_debits_include_pages_and_no_sixth_request(self):
+        final = self.simulate(lambda mode, token: (
+            cap.encoded(dict(corporate_actions={}, next_page_token=(token or "") + "x"))
+            if mode == "actions" else self.complete_reply(mode, token)))
+        self.assertEqual((final["status"], final["reason"], len(self.calls), len(self.refs)),
+                         ("BLOCKED", "CAMPAIGN_BUDGET_PROVIDER_GETS", 5, 5))
+        self.assertEqual(final["usage"]["provider_gets"], 5)
+
+    def test_transport_failure_is_counted_and_never_retried(self):
+        def fail(mode, token):
+            raise Refused("NETWORK")
+
+        final = self.simulate(fail)
+        self.assertEqual((final["reason"], final["usage"]["provider_gets"], len(self.calls)),
+                         ("NETWORK", 1, 1))
+
+    def test_shared_storage_blocks_before_any_provider_debit(self):
+        self.drive.shared = True
+        final = self.simulate(self.complete_reply)
+        self.assertEqual((final["reason"], final["usage"]["provider_gets"], len(self.calls)),
+                         ("DRIVE_NOT_OWNER_ONLY", 0, 0))
+
+    def test_out_of_scope_bar_is_not_retained(self):
+        final = self.simulate(lambda mode, token: cap.encoded(dict(
+            bars={"IWM": [bar("2026-09-11T04:00:00Z")]}, next_page_token=None)))
+        self.assertEqual((final["reason"], final["usage"]["provider_gets"], len(self.refs)),
+                         ("BAR_RANGE", 1, 0))
+
+    def test_out_of_scope_action_is_not_retained(self):
+        def reply(mode, token):
+            if mode != "actions":
+                return self.complete_reply(mode, token)
+            event = dict(symbol="DIA", corporate_action_type="cash_dividend", process_date="2026-09-21")
+            return cap.encoded(dict(corporate_actions={"cash_dividends": [event]}, next_page_token=None))
+
+        final = self.simulate(reply)
+        self.assertEqual((final["reason"], final["usage"]["provider_gets"], len(self.refs)),
+                         ("ETF_ACTION_SCOPE", 3, 2))
+
+    def test_repeated_page_token_blocks_without_retry(self):
+        final = self.simulate(lambda mode, token: (
+            self.complete_reply(mode, token) if mode == "actions"
+            else cap.encoded(dict(bars={}, next_page_token="duplicate"))))
+        self.assertEqual((final["reason"], final["usage"]["provider_gets"], len(self.refs)),
+                         ("ETF_PAGE_TOKEN", 4, 3))
 
 
 def load_tests(loader, standard_tests, pattern):

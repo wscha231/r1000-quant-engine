@@ -1854,3 +1854,40 @@ no private input is written to GITHUB_ENV. Legacy/non-R2 projection, source/hash
 budget/clock/history contracts and the original payload remain unchanged. Public
 sentinels cover valid/malformed input, wrong nonce, event/control mismatch and
 actual prepare-script output; no actual account values or capture are involved.
+
+## September 2026 ETF pilot preparation
+
+The deployed manual capture accepts only raw and split-adjusted bars. Its
+metered transport refuses the corporate-actions route before any debit.
+The offline fixture exercises a fixed profile under the existing manual
+worker's single-writer boundary. The profile has no dispatch entry point.
+
+| Request | Symbols | Scope |
+| --- | --- | --- |
+| Raw SIP USD daily bars | IWM, XLC | 2026-09-14 through 2026-09-25 inclusive, 10 NYSE sessions |
+| Alpaca `adjustment=all` SIP USD daily bars | SPY, QQQ, IWM, XLC | The same 10 sessions and a symbol mapping date of 2026-09-25 |
+| Corporate actions | SPY, QQQ, IWM, XLC | September 2026 inclusive, using the provider's processing date |
+
+Existing private research closes cover 10/10 sessions each for SPY and QQQ.
+The retained ZIP SHA256 is
+`44c162dbef6334e647ee916fc95e0b94f48247ffb6102a4327b36145609a191b`.
+Preserve their existing source lineage. These closes support retrospective
+comparison. Same-feed raw OHLCV and first dissemination remain unverified.
+The adjusted bars would carry the vendor adjustment label. Corporate-action
+processing dates and the bars symbol mapping date provide no publication clock.
+
+The first three calls are separate from up to two continuation calls. Debit
+the shared provider counter before each attempt. Exhaustion, errors, a
+repeated page token or an out-of-scope response block the fixture. It checks the
+owner-only parent before any provider attempt and verifies each retained page's
+scope and readback hash. The test receipts use synthetic payloads and a local
+meter journal. They establish no real market coverage or training entitlement.
+
+A deployable change would add a dedicated control profile in the existing
+manual capture job. Bind the exact protected revision, matching account,
+rights for both routes and private retention, retained ZIP hash, one attempt
+without retry, and the shared ceiling of five to the normal #448 OWNER check.
+Use the same no-redirect transport and deadline, and give the corporate-actions
+route only to the bound profile. Store private evidence and the finalized meter
+through the existing verified Drive path. Supplier rights and account binding
+require evidence at real execution time.
