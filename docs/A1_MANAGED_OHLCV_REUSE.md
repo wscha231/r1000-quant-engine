@@ -659,3 +659,28 @@ PIT, valuation, portfolio or A4 Native admission authority. A consumer of the
 old managed price checkpoint still applies its own exact-close and original-run
 tests. Connect a consumer only when its reviewed contract understands the
 separate completion schema and verifies the actual hosted receipt.
+
+### Continue from a reviewed close
+
+A new exact OWNER control for the retained 608 route can bind
+`reviewed_close_continuation` with `artifact_id`, `request`, `completion` and
+`target_lifecycle`. The three object references use the existing byte length
+and SHA-256 format. Include `tools/reconcile_a1_managed_close.py` among the
+deployment pins for this option. The existing opening evidence, budget ceiling
+and run history checks still apply. Carry forward every old reservation.
+
+Use the published close completion and its original request as archived
+evidence. The bootstrap must list the exact original raw/split receipts for
+the 606 observed members. Supply a separately reviewed
+`a1-managed-close-continuation-lifecycle-v1` with the next exchange session,
+`observed_at`, `expires_at` and the two official suspension entries under
+`lifecycle`. The entries retain the same issuer, venue and symbols and have
+null closing prices. The witness must remain valid through control expiry.
+No other session can use this control to omit these members.
+
+The collector revalidates the archived baseline and requires 1,212 raw/split
+rows for the 606 observed members, including SPY and QQQ. Its checkpoint keeps
+the full 608-member scope and records the two nontrading dispositions outside
+price coverage. The rebind uses a fresh OWNER-reviewed journal and opening
+accounting under the unchanged ceiling. The original BLOCKED journal, meter
+and archived completion remain immutable.

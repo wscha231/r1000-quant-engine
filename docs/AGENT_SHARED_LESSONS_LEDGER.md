@@ -1,5 +1,13 @@
 # Agent Shared Lessons Ledger
 
+### 2026-12-04 — Carry official nontrading across a reviewed A1 close
+
+- The December 2 archived close had 606 price pairs and two official
+  suspensions. The retained 608 bootstrap refused the two price gaps.
+  Bind the hosted close to the next session's reviewed lifecycle record
+  and carry forward prior reservations. Appending two old bootstrap
+  groups duplicated six live symbols.
+
 ### 2026-12-03 — Compare voluntary switches with feasible retention
 
 - The saved R5 case forced a 15% holding with a 30% forecast into a 4%

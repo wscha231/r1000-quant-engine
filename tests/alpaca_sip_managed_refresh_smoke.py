@@ -328,6 +328,36 @@ class ComponentHoldTests(unittest.TestCase):
         self.assertEqual(states["BLOCKED"]["reason"], "MANAGED_RETAINED_QQQ_INCOMPLETE")
         self.assertEqual(states["BLOCKED"]["held"], {"QQQ": "NO_DATA"})
 
+    def test_reviewed_close_keeps_full_roster_and_two_nontrading_members(self):
+        from tools import reconcile_a1_managed_close as close
+
+        roster, scope = self.retained_qqq_control()
+        session = self.control["retained_qqq_from_session"]
+        self.control["reviewed_close_continuation"] = {}
+        nontrading = {"T000": {"closing_bar": None}, "T001": {"closing_bar": None}}
+        eligible = set(scope) - nontrading.keys()
+        gate = dict(ready=True, session_date=session, checked_at_utc=self.now.isoformat())
+        proof = dict(nontrading=nontrading, expires_at=(self.now + timedelta(hours=1)).isoformat())
+        with patch.object(close, "reviewed_continuation", return_value=proof), \
+                patch.object(runtime.managed, "cadence_market_gate", return_value=gate), \
+                patch.object(runtime, "provider_endpoint_gate", return_value={"ready": True}), \
+                patch.object(runtime, "collect_groups",
+                             return_value=(dict.fromkeys(eligible, session), {}, [], [], 1212)) as collect:
+            result = runtime.execute(
+                self.control, "b" * 64, dict(active_tickers=roster, watch_tickers=[]), {},
+                [dict(id=1, head_sha="2" * 40)], self.drive, self.meter,
+                dict(run_id=1, head="2" * 40), "fixture-key", "fixture-secret",
+                lambda: self.now, market_preflight=gate,
+            )
+        self.assertEqual(collect.call_args.args[4], eligible)
+        coverage = result["session_coverage"]
+        self.assertEqual((coverage["execution_scoped"], coverage["current"], coverage["official_nontrading"],
+                          coverage["pending"], result["rows"]), (608, 606, 2, 0, 1212))
+        terminal = next(row for _, row in runtime.journal_rows(self.drive, self.control)
+                        if row["state"] == "COMPLETE")
+        self.assertEqual(terminal["reviewed_close_continuation"], proof)
+        self.assertEqual(set(terminal["coverage_updates"]), eligible)
+
     def test_retained_qqq_same_session_cannot_collect_or_write_twice(self):
         roster, scope = self.retained_qqq_control()
         session = self.control["retained_qqq_from_session"]
