@@ -1854,3 +1854,49 @@ no private input is written to GITHUB_ENV. Legacy/non-R2 projection, source/hash
 budget/clock/history contracts and the original payload remain unchanged. Public
 sentinels cover valid/malformed input, wrong nonce, event/control mismatch and
 actual prepare-script output; no actual account values or capture are involved.
+
+## September 2026 ETF pilot preparation
+
+Ordinary manual capture accepts raw and split-adjusted bars. Its metered
+transport refuses the corporate-actions route before any debit. The
+`a1-sip-september-etf-pilot-v1` profile uses the existing manual capture job
+and its shared single-writer lock. Its fixed nonce is `a1-etf-sept-202609-v1`.
+
+| Request | Symbols | Scope |
+| --- | --- | --- |
+| Raw SIP USD daily bars | IWM, XLC | 2026-09-14 through 2026-09-25 inclusive, 10 NYSE sessions |
+| Alpaca `adjustment=all` SIP USD daily bars | SPY, QQQ, IWM, XLC | The same 10 sessions and a symbol mapping date of 2026-09-25 |
+| Corporate actions | SPY, QQQ, IWM, XLC | September 2026 inclusive, using the provider's processing date |
+
+Existing private research closes cover 10/10 sessions each for SPY and QQQ.
+The retained ZIP SHA256 is
+`44c162dbef6334e647ee916fc95e0b94f48247ffb6102a4327b36145609a191b`.
+Preserve their existing source lineage. These closes support retrospective
+comparison. Same-feed raw OHLCV and first dissemination remain unverified.
+The adjusted bars would carry the vendor adjustment label. Corporate-action
+processing dates and the bars symbol mapping date provide no publication clock.
+
+The first three calls are separate from up to two continuation calls. The
+shared provider counter is debited before each attempt. Exhaustion, errors, a
+repeated page token or an out-of-scope response stop collection. Corporate
+actions use the existing no-redirect, no-retry transport under the same
+meter and deadline as prices. Retained pages and the normalized price object
+use the existing owner-only file checks and content readback. The completion
+manifest links the originals, normalized prices and retained archive. The
+existing Actions meter contains the completion hash, counters and run identity.
+
+The control is read from the private event file. The legacy root/data inputs
+carry the literal `PRIVATE_CONTROL`. The other fixed inputs are end date
+`2026-09-26`, max new symbols `4`, both private research flags true and both
+resume fields empty. The control binds the protected merge SHA, exact reviewed
+head and deployed file hashes, root and evidence folder, owner, archive, rights
+and expiry. An unedited #448 OWNER record tagged `A1_SIP_SEPTEMBER_ETF_GRANT`
+must bind that authorization hash after deployment and before dispatch.
+
+The account-bound private rights receipt must cover historical SIP, corporate
+actions, private retention, available quota of at least five and zero
+incremental cost through expiry, with the supporting source documents
+hashed and reread. The meter caps are five provider GETs, 64 Drive requests,
+64 MiB Drive transfer and 8 MiB storage. A prior dispatch under this nonce
+consumes the only slot. This code and its synthetic receipts confer no run
+authority, market coverage or training entitlement.
