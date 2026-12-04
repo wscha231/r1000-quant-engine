@@ -2,11 +2,11 @@
 import io
 import contextlib
 import gzip
+import os
 import re
-from collections import deque
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from urllib.parse import parse_qs, urlencode, urlparse
+from urllib.parse import parse_qs, urlparse
 import json
 import unittest
 from unittest.mock import patch
@@ -14,7 +14,8 @@ import zipfile
 
 from tools import alpaca_sip_private_backfill_v1 as cap
 from tools import alpaca_sip_campaign as campaign
-from tools.twelve_private_capture import OwnerDrive, Refused, credential_safe_json
+from tools import alpaca_sip_manual_etf as etf
+from tools.twelve_private_capture import OwnerDrive, Refused
 
 
 def fixture_collect(args):
@@ -1123,19 +1124,9 @@ class SeptemberEtfManualPreparationTests(unittest.TestCase):
     """Offline fixture for a fixed profile in the existing private worker."""
 
     symbols = ("SPY", "QQQ", "IWM", "XLC")
-    sessions = {f"2026-09-{day:02}" for day in (14, 15, 16, 17, 18, 21, 22, 23, 24, 25)}
-    origin = "https://data.alpaca.markets"
-    bars_path = "/v2/stocks/bars"
-    actions_path = "/v1/corporate-actions"
-    actions = {
-        "cash_dividends": ("cash_dividend", "symbol"),
-        "stock_dividends": ("stock_dividend", "symbol"),
-        "capital_gains_distributions": ("capital_gains_distribution", "symbol"),
-        "forward_splits": ("forward_split", "symbol"),
-        "reverse_splits": ("reverse_split", "symbol"),
-        "unit_splits": ("unit_split", "old_symbol"),
-        "spin_offs": ("spin_off", "source_symbol"),
-    }
+    sessions = set(etf.SESSIONS)
+    origin = etf.ORIGIN
+    actions_path = etf.ACTIONS
 
     class Drive(FakePrivateDrive):
         owner = "fixture-owner"
@@ -1168,71 +1159,36 @@ class SeptemberEtfManualPreparationTests(unittest.TestCase):
         self.calls, self.refs = [], []
 
     def simulate(self, reply):
-        # Fixture only. A deployed profile must bind exact OWNER terms, local
-        # rights and account checks before using the protected transport.
-        cap.require(not self.meter.live_transport, "ETF_FIXTURE_ONLY")
-        price = dict(timeframe="1Day", currency="USD", feed="sip", limit=1000,
-                     start="2026-09-14T00:00:00Z", end="2026-09-25T23:59:59Z",
-                     asof="2026-09-25")
-        raw_symbols = ("IWM", "XLC")
-        pending = deque([
-            ("raw", self.bars_path, raw_symbols, dict(price, adjustment="raw")),
-            ("all", self.bars_path, self.symbols, dict(price, adjustment="all")),
-            ("actions", self.actions_path, self.symbols,
-             dict(start="2026-09-01", end="2026-09-30", region="us", limit=100,
-                  data_quality="complete", types=",".join(t for t, _ in self.actions.values()))),
-        ])
-        seen_tokens = {mode: set() for mode, *_ in pending}
-        seen_sessions = {(mode, symbol): set() for mode, _, symbols, _ in pending
-                         if mode != "actions" for symbol in symbols}
+        def receive(url, **kwargs):
+            self.calls.append(url)
+            parsed = urlparse(url)
+            query = parse_qs(parsed.query)
+            mode = "actions" if parsed.path == etf.ACTIONS else query["adjustment"][0]
+            return reply(mode, query.get("page_token", [None])[0])
+
+        def get_bars(url, **kwargs):
+            self.meter.debit({"provider_gets": 1})
+            return receive(url, **kwargs)
+
+        persist = cap.persist_object
+
+        def retain(drive, folder, body, extension):
+            ref = persist(drive, folder, body, extension)
+            drive.check(ref["file_id"], folder, folder=False)
+            self.assertEqual(drive.read(ref["file_id"]), body)
+            if isinstance(cap.decode(body), dict):
+                self.refs.append(ref)
+            return ref
+
         try:
             self.drive.check(self.drive.root_id, folder=True)
             self.drive.check(self.drive.folder, self.drive.root_id, folder=True)
-            while pending:
-                mode, path, symbols, query = pending.popleft()
-                self.meter.debit({"provider_gets": 1})
-                url = self.origin + path + "?" + urlencode(dict(query, symbols=",".join(symbols)))
-                self.calls.append(url)
-                body = reply(mode, query.get("page_token"))
-                payload = credential_safe_json(body, ("fixture-secret",))
-                cap.require(isinstance(payload, dict), "ETF_REPLY")
-                if mode == "actions":
-                    rows = payload.get("corporate_actions")
-                    cap.require(isinstance(rows, dict) and rows.keys() <= self.actions.keys(),
-                                "ETF_ACTION_TYPE")
-                    for category, events in rows.items():
-                        cap.require(isinstance(events, list), "ETF_ACTION_TYPE")
-                        action_type, ticker_field = self.actions[category]
-                        for event in events:
-                            cap.require(isinstance(event, dict)
-                                        and event.get("corporate_action_type") == action_type
-                                        and event.get(ticker_field) in symbols
-                                        and isinstance(event.get("process_date"), str)
-                                        and re.fullmatch(r"2026-09-(?:0[1-9]|[12][0-9]|30)", event["process_date"]),
-                                        "ETF_ACTION_SCOPE")
-                else:
-                    rows = payload.get("bars")
-                    cap.require(isinstance(rows, dict) and rows.keys() <= set(symbols), "ETF_SYMBOL_SCOPE")
-                    for ticker, bars in rows.items():
-                        normalized = cap.normalize(bars, ticker, mode, "2026-09-14", "2026-09-26")
-                        dates = {row["date"] for row in normalized}
-                        seen = seen_sessions[mode, ticker]
-                        cap.require(dates <= self.sessions and not dates.intersection(seen),
-                                    "ETF_SESSION_SCOPE")
-                        seen.update(dates)
-
-                cap.require("next_page_token" in payload, "ETF_PAGE_TOKEN")
-                token = payload["next_page_token"]
-                if token is not None:
-                    cap.require(isinstance(token, str) and 0 < len(token) <= 4096
-                                and token not in seen_tokens[mode], "ETF_PAGE_TOKEN")
-                    seen_tokens[mode].add(token)
-                    pending.append((mode, path, symbols, dict(query, page_token=token)))
-                ref = cap.persist_object(self.drive, self.drive.folder, body, ".json")
-                self.drive.check(ref["file_id"], self.drive.folder, folder=False)
-                cap.require(cap.digest(self.drive.read(ref["file_id"])) == ref["sha256"], "ETF_READBACK")
-                self.refs.append(ref)
-            cap.require(all(days == self.sessions for days in seen_sessions.values()), "ETF_COVERAGE")
+            with patch.object(self.meter, "perform", side_effect=get_bars), patch.object(
+                etf, "http", side_effect=receive
+            ), patch.object(cap, "persist_object", side_effect=retain):
+                result = etf.collect(self.drive, self.drive.folder, self.meter, ("fixture-key", "fixture-secret"))
+            self.assertEqual((result["price_rows"], result["action_rows"]), (60, 1))
+            self.assertEqual(len(cap.decode(self.drive.read(result["normalized"]["file_id"]))), 60)
         except Refused as exc:
             self.meter.finish("BLOCKED", str(exc))
         else:
@@ -1241,8 +1197,8 @@ class SeptemberEtfManualPreparationTests(unittest.TestCase):
 
     def complete_reply(self, mode, token):
         if mode == "actions":
-            events = [dict(symbol="SPY", corporate_action_type="cash_dividend", process_date="2026-09-21")]
-            return cap.encoded(dict(corporate_actions={"cash_dividends": events}, next_page_token=None))
+            events = [dict(symbol="SPY", process_date="2026-09-21")]
+            return cap.encoded(dict(corporate_actions={"cash_dividends": events}))
         symbols = ("IWM", "XLC") if mode == "raw" else self.symbols
         days = sorted(self.sessions)
         if mode == "all":
@@ -1326,6 +1282,123 @@ class SeptemberEtfManualPreparationTests(unittest.TestCase):
             else cap.encoded(dict(bars={}, next_page_token="duplicate"))))
         self.assertEqual((final["reason"], final["usage"]["provider_gets"], len(self.refs)),
                          ("ETF_PAGE_TOKEN", 4, 3))
+
+    def control_fixture(self):
+        auth = dict(expected_master="a" * 40, deployment=dict(pull_request=854, reviewed_head="b" * 40),
+                    code_pins=dict.fromkeys(etf.PINS, "c" * 64), not_before_utc="2026-12-04T00:45:00Z",
+                    expires_at_utc="2026-12-04T01:45:00Z", root_folder=self.Drive.root_id,
+                    evidence_folder=self.Drive.folder, archive_folder=self.Drive.folder,
+                    archive_ref=dict(file_id="private_archive_0123", sha256=etf.ARCHIVE_SHA, bytes=531431),
+                    rights_ref=dict(file_id="private_rights_0123", sha256="d" * 64, bytes=123),
+                    owner_sha256=cap.digest(self.Drive.owner.encode()), meter_caps=dict(etf.CAPS))
+        control = dict(schema=etf.SCHEMA, nonce=etf.NONCE, authorization=auth,
+                       grant_reference="https://github.com/wscha231/r1000-quant-engine/issues/448#issuecomment-1")
+        return control, auth
+
+    def test_real_workflow_prepares_private_control_and_legacy_worker_branch(self):
+        import textwrap
+
+        control, _ = self.control_fixture()
+        event_path = self.journal.with_name("event.json")
+        campaign.atomic_json(event_path, dict(inputs=dict(
+            campaign_control=cap.encoded(control).decode(), campaign_nonce=etf.NONCE,
+            private_root_folder_id="PRIVATE_CONTROL", private_data_folder_id="PRIVATE_CONTROL",
+            end_date="2026-09-26", max_new_symbols="4", private_research_authorized="true",
+            noncommercial_terms_acknowledged="true",
+        )))
+        workflow = Path(".github/workflows/alpaca_sip_private_backfill_v1.yml").read_text(encoding="utf-8")
+        self.assertIn("github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/master'", workflow)
+        self.assertIn("group: a1-private-research-single-writer", workflow)
+        self.assertIn('python -m tools.alpaca_sip_manual_etf "$RUNNER_TEMP/campaign_control.json"', workflow)
+        prep = workflow.split("- name: Prepare bounded control metadata before credentials", 1)[1]
+        script = textwrap.dedent(prep.split("python - <<'PY'\n", 1)[1].split("\n          PY", 1)[0])
+        env = dict(INPUT_CAMPAIGN_CONTROL="", INPUT_ETF_PILOT="true", INPUT_NATIVE_READ_ONLY="false",
+                   GITHUB_EVENT_PATH=str(event_path), GITHUB_EVENT_NAME="workflow_dispatch",
+                   RUNNER_TEMP=str(event_path.parent))
+        with patch.dict(os.environ, env, clear=True):
+            exec(compile(script, "manual-workflow", "exec"), {})
+            self.assertEqual(campaign.bounded_json(event_path.with_name("campaign_control.json"), 16384), control)
+        with patch.dict(os.environ, dict(env, INPUT_PRIVATE_ROOT_FOLDER_ID="EXPOSED"), clear=True):
+            with self.assertRaisesRegex(Refused, "ETF_PRIVATE_EVENT"):
+                etf.event_control()
+
+    def test_fixed_control_rejects_changed_budget_or_archive_hash(self):
+        control, auth = self.control_fixture()
+        self.assertEqual(etf.validate(control), auth)
+        auth["meter_caps"]["provider_gets"] = 6
+        with self.assertRaisesRegex(Refused, "ETF_BOUNDS"):
+            etf.validate(control)
+        auth["meter_caps"]["provider_gets"] = 5
+        auth["archive_ref"]["sha256"] = "e" * 64
+        with self.assertRaisesRegex(Refused, "ETF_ARCHIVE_PIN"):
+            etf.validate(control)
+
+    def test_approved_start_rejects_prior_dispatch_and_changed_grant(self):
+        control, auth = self.control_fixture()
+        run = dict(id=10, display_title="a1-sip " + etf.NONCE, run_attempt=1, head_sha=auth["expected_master"],
+                   head_branch="master", event="workflow_dispatch", status="in_progress",
+                   created_at="2026-12-04T00:55:00Z")
+        now = campaign.utc("2026-12-04T01:00:00Z")
+        parse = campaign.utc
+        env = dict(GITHUB_REPOSITORY=campaign.REPO, GITHUB_REF="refs/heads/master",
+                   GITHUB_SHA=auth["expected_master"], GITHUB_RUN_ATTEMPT="1", INPUT_CAMPAIGN_NONCE=etf.NONCE)
+        with patch.dict(os.environ, env, clear=True), patch.object(
+            campaign, "utc", side_effect=lambda value=None: now if value is None else parse(value)
+        ), patch.object(campaign, "campaign_run_pages", return_value=[run]) as history, patch.object(
+            campaign, "worker_deadline", return_value=parse(auth["expires_at_utc"])
+        ), patch.object(
+            campaign, "gh_json", return_value=dict(merged_at="2026-12-04T00:40:00Z")
+        ), patch.object(cap, "_new3_source") as deployment, patch.object(
+            cap, "_fixed_spy_owner_record", return_value=etf.grant_terms(auth)
+        ) as owner:
+            self.assertEqual(etf.approve_run(control, auth, 10), parse(auth["expires_at_utc"]))
+            self.assertEqual(owner.call_args.kwargs["window"],
+                             (auth["not_before_utc"], parse(run["created_at"]).isoformat()))
+            deployment.assert_called_once()
+            owner.return_value = dict(etf.grant_terms(auth), retries=1)
+            with self.assertRaisesRegex(Refused, "ETF_OWNER_GRANT"):
+                etf.approve_run(control, auth, 10)
+            history.return_value = [run, dict(run, id=9, status="completed")]
+            with self.assertRaisesRegex(Refused, "ETF_SLOT_ALREADY_USED_OR_UNKNOWN"):
+                etf.approve_run(control, auth, 10)
+
+    def test_rights_must_cover_corporate_actions_and_bind_the_actual_account(self):
+        _, auth = self.control_fixture()
+        rights = dict(schema="a1-reviewed-account-rights-v1", provider="alpaca",
+                      purpose="PRIVATE_NONCOMMERCIAL_RESEARCH", historical_sip_allowed=True,
+                      private_retention_allowed=True, corporate_actions_allowed=False,
+                      zero_incremental_cost=True, credential_binding=cap.digest(b"fixture-key\0fixture-secret"),
+                      provider_gets_available=5, supplier_expiry=auth["expires_at_utc"],
+                      source_documents=[auth["rights_ref"]])
+        with patch.object(cap, "_private_object", side_effect=lambda *args: cap.encoded(rights)), patch.object(
+            etf, "check_archive"
+        ) as archive:
+            with self.assertRaisesRegex(Refused, "ETF_RIGHTS_OR_ACCOUNT"):
+                etf.verify_private_inputs(self.drive, auth, "fixture-key", "fixture-secret")
+            rights["corporate_actions_allowed"] = True
+            with self.assertRaisesRegex(Refused, "ETF_RIGHTS_OR_ACCOUNT"):
+                etf.verify_private_inputs(self.drive, auth, "other-account", "fixture-secret")
+            archive.assert_not_called()
+            etf.verify_private_inputs(self.drive, auth, "fixture-key", "fixture-secret")
+            archive.assert_called_once()
+
+    def test_retained_archive_requires_both_prices_on_all_ten_sessions(self):
+        def archive(rows):
+            out = io.BytesIO()
+            with zipfile.ZipFile(out, "w") as pack:
+                pack.writestr("benchmark_replay.private.csv", "session,SPY_CLOSE,QQQ_CLOSE\n" + "\n".join(rows))
+            return out.getvalue()
+
+        rows = [f"{day},10,20" for day in sorted(self.sessions)]
+        full = archive(rows)
+        with patch.object(etf, "ARCHIVE_SHA", cap.digest(full)):
+            etf.check_archive(full)
+            with self.assertRaisesRegex(Refused, "ETF_ARCHIVE_PIN"):
+                etf.check_archive(archive(rows[:-1]))
+        incomplete = archive(rows[:-1])
+        with patch.object(etf, "ARCHIVE_SHA", cap.digest(incomplete)):
+            with self.assertRaisesRegex(Refused, "ETF_ARCHIVE_COVERAGE"):
+                etf.check_archive(incomplete)
 
 
 def load_tests(loader, standard_tests, pattern):

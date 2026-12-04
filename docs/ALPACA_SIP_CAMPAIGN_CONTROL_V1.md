@@ -1857,10 +1857,10 @@ actual prepare-script output; no actual account values or capture are involved.
 
 ## September 2026 ETF pilot preparation
 
-The deployed manual capture accepts only raw and split-adjusted bars. Its
-metered transport refuses the corporate-actions route before any debit.
-The offline fixture exercises a fixed profile under the existing manual
-worker's single-writer boundary. The profile has no dispatch entry point.
+Ordinary manual capture accepts raw and split-adjusted bars. Its metered
+transport refuses the corporate-actions route before any debit. The
+`a1-sip-september-etf-pilot-v1` profile uses the existing manual capture job
+and its shared single-writer lock. Its fixed nonce is `a1-etf-sept-202609-v1`.
 
 | Request | Symbols | Scope |
 | --- | --- | --- |
@@ -1876,18 +1876,27 @@ comparison. Same-feed raw OHLCV and first dissemination remain unverified.
 The adjusted bars would carry the vendor adjustment label. Corporate-action
 processing dates and the bars symbol mapping date provide no publication clock.
 
-The first three calls are separate from up to two continuation calls. Debit
-the shared provider counter before each attempt. Exhaustion, errors, a
-repeated page token or an out-of-scope response block the fixture. It checks the
-owner-only parent before any provider attempt and verifies each retained page's
-scope and readback hash. The test receipts use synthetic payloads and a local
-meter journal. They establish no real market coverage or training entitlement.
+The first three calls are separate from up to two continuation calls. The
+shared provider counter is debited before each attempt. Exhaustion, errors, a
+repeated page token or an out-of-scope response stop collection. Corporate
+actions use the existing no-redirect, no-retry transport under the same
+meter and deadline as prices. Retained pages and the normalized price object
+use the existing owner-only file checks and content readback. The completion
+manifest links the originals, normalized prices and retained archive. The
+existing Actions meter contains the completion hash, counters and run identity.
 
-A deployable change would add a dedicated control profile in the existing
-manual capture job. Bind the exact protected revision, matching account,
-rights for both routes and private retention, retained ZIP hash, one attempt
-without retry, and the shared ceiling of five to the normal #448 OWNER check.
-Use the same no-redirect transport and deadline, and give the corporate-actions
-route only to the bound profile. Store private evidence and the finalized meter
-through the existing verified Drive path. Supplier rights and account binding
-require evidence at real execution time.
+The control is read from the private event file. The legacy root/data inputs
+carry the literal `PRIVATE_CONTROL`. The other fixed inputs are end date
+`2026-09-26`, max new symbols `4`, both private research flags true and both
+resume fields empty. The control binds the protected merge SHA, exact reviewed
+head and deployed file hashes, root and evidence folder, owner, archive, rights
+and expiry. An unedited #448 OWNER record tagged `A1_SIP_SEPTEMBER_ETF_GRANT`
+must bind that authorization hash after deployment and before dispatch.
+
+The account-bound private rights receipt must cover historical SIP, corporate
+actions, private retention, available quota of at least five and zero
+incremental cost through expiry, with the supporting source documents
+hashed and reread. The meter caps are five provider GETs, 64 Drive requests,
+64 MiB Drive transfer and 8 MiB storage. A prior dispatch under this nonce
+consumes the only slot. This code and its synthetic receipts confer no run
+authority, market coverage or training entitlement.
