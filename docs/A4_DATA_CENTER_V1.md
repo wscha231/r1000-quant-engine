@@ -308,12 +308,25 @@ private usage-rights evidence that the managed job checked.
 
 The receiver verifies the successful managed job in the exact Source attempt
 and downloads its digest-bound meter and result from GitHub. Both must name
-the same COMPLETE checkpoint, and the result must account for all 608 current
-symbols with no held or pending member. Each symbol needs the session's split
-close, raw close and volume in the hash-bound 252-session bundle. The receipt
+the same COMPLETE checkpoint, and the result must account for all 608 members
+with no held or pending member. Ordinarily all 608 need the session's split
+close, raw close and volume in the hash-bound 252-session bundle. A Source
+`reviewed_close_continuation` may instead bind exactly 606 observed members and
+two officially nontrading equities for that same session. Both SPY and QQQ
+must remain observed. Reuse the Source owner, rights, hosted completion,
+reservation and lifecycle verifiers; counts alone cannot establish this case.
+Preserve nulls for both nontrading equities in every last-row price/volume
+column and verify the 606 observed rows against the original RAW/SPLIT
+archives. The resulting equity breadth denominator is 604. The receipt
 records the Source attempt, both control hashes, rights hash, managed artifact
 hash, checkpoint and bundle, with the checkpoint, artifact, run and control
 clocks. A skipped managed job cannot produce a current price acknowledgement.
+
+The Source run's completion clock bounds evidence that existed for that run.
+The receiver's actual clock independently bounds control and lifecycle expiry.
+Recheck the original Source approval and lifecycle before publication, and
+refuse changed evidence or expiry during that recheck. Offline transport tests
+do not certify production Drive latency, request budgets or a new OWNER grant.
 
 Keep the morning price follow-up separate from the prior evening's crisis
 diagnosis. For the December 3 NYSE session the Native cutoff was 22:00 UTC.

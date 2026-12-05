@@ -608,6 +608,277 @@ class A1PriceMonitorTests(unittest.TestCase):
             session="2026-11-17", coverage_updates=dict.fromkeys(prices, "2026-11-17"))
         cls.cutoff = datetime.fromisoformat("2026-11-18T10:00:00+00:00")
 
+    def reviewed_current_fixture(self):
+        """Real Source review/replay helpers; replace only private I/O boundaries."""
+        import gzip
+        from urllib.parse import urlencode
+        from tools import alpaca_sip_managed_refresh as managed
+        from tools import reconcile_a1_managed_close as reconciliation
+
+        f = self.current_fixture()
+        ids, files, parents = f["ids"], f["files"], f["parents"]
+        ids.update(data="private-source-data", evidence="private-source-evidence",
+                   previous_journal="private-previous-journal")
+        folders = {ids[key] for key in ("analysis", "legacy_journal", "journal",
+                                       "data", "evidence", "previous_journal")}
+        parents.update(dict.fromkeys(folders, ids["root"]))
+
+        def check(name, parent, folder=True):
+            if parents.get(name) != parent or folder != (name in folders):
+                raise ValueError("DRIVE_PARENT")
+
+        f["drive"].check.side_effect = check
+
+        def put(value, parent=None):
+            raw = value if isinstance(value, bytes) else encoded(value)
+            fid = "private-proof-" + str(len(files))
+            files[fid] = raw
+            parents[fid] = parent or ids["evidence"]
+            return dict(file_id=fid, bytes=len(raw), sha256=digest(raw))
+
+        names = sorted(f["bundle"]["prices"])
+        held, observed = {"S0", "S1"}, set(names) - {"S0", "S1"}
+        control = f["source_control"]
+        quota = dict.fromkeys(managed.KEYS, 100)
+        control.update(authorized_tickers=names, max_symbols_per_run=608, max_runs=1,
+            private_data_folder_id=ids["data"], evidence_folder_id=ids["evidence"],
+            credential_binding="2"*64, inventory_sha256="3"*64,
+            per_run_allowance=quota, opening_usage=dict.fromkeys(managed.TOTAL_KEYS, 10),
+            cumulative_ceiling=dict.fromkeys(managed.TOTAL_KEYS, 10_000))
+        rights = dict(schema="a1-reviewed-account-rights-v1", credential_binding=control["credential_binding"],
+            purpose="PRIVATE_NONCOMMERCIAL_RESEARCH", provider="alpaca", historical_sip_allowed=True,
+            private_retention_allowed=True, source_documents=[put(b"fixture supplier source")])
+        control["rights_ref"] = put(rights)
+        f["supplier_document"] = rights["source_documents"][0]
+        original = {key:value for key,value in control.items() if key != "approval_reference"}
+        original.update(journal_folder_id=ids["previous_journal"],
+                        not_before="2026-11-17T00:00:00Z", expires_at="2026-11-17T12:00:00Z")
+        control.update(not_before="2026-11-18T00:00:00Z", expires_at="2026-11-18T12:00:00Z")
+        debit = dict(quota, active_seconds=managed.JOB_RESERVATION_SECONDS, dispatches=1)
+        control["opening_usage"] = {key:original["opening_usage"][key]+debit[key] for key in debit}
+
+        def groups(day, head, stamp, index):
+            cap, result = a1_prices.capture, []
+            end = (datetime.fromisoformat(day)+timedelta(days=1)).date().isoformat()
+            for offset in range(0, len(observed), cap.GROUP_SIZE):
+                members = sorted(observed)[offset:offset+cap.GROUP_SIZE]
+                bars = {}
+                for name in members:
+                    price = f["bundle"]["prices"][name]["close"][index]
+                    bars[name] = [dict(t=day+"T05:00:00Z", o=price, h=price, l=price,
+                                       c=price, v=f["bundle"]["prices"][name]["volume"][index])]
+                response = encoded(dict(bars=bars, next_page_token=None))
+                member = digest(response)+".json"
+                assets = []
+                for name in members:
+                    identity = encoded(dict(symbol=name, **{"class":"us_equity"},
+                        id="00000000-0000-0000-0000-000000000001", exchange="NYSE", status="active"))
+                    assets.append(dict(symbol=name, url="https://paper-api.alpaca.markets/v2/assets/"+name,
+                        collected_at_utc=stamp, http_status=200, response_utf8=identity.decode(),
+                        sha256=digest(identity)))
+                manifest = dict(schema=cap.SCHEMA, source=cap.SOURCE, symbols=members,
+                    collected=members, no_bars=[], seed_sha256=control["inventory_sha256"],
+                    source_sha=head, start=day, end=end, asof=day, raw_adjustments=["raw","split"],
+                    pit_verified=False, historical_identity_verified=False, commercial_use_authorized=False,
+                    source_admission=False, asset_precheck=assets,
+                    cohort_scope=dict(task_key="R1000-REVIEWED-CURRENT-TEST", namespace="managed-refresh-v1",
+                                      input_sha256=control["inventory_sha256"]),
+                    pages=[dict(member=member, sha256=digest(response), bytes=len(response), page=0,
+                                symbols=members, adjustment=basis) for basis in ("raw","split")])
+                raw = cap.zip_bytes({member:response, "capture.json":encoded(manifest)})
+                rows = [row for name in members for basis in ("raw","split")
+                        for row in cap.normalize(bars[name], name, basis, day, end)]
+                normalized = gzip.compress(b"".join(encoded(row) for row in rows), mtime=0)
+                raw_ref, norm_ref = put(raw, ids["data"]), put(normalized, ids["data"])
+                receipt = dict(manifest, pages=2, rows=len(rows), raw_object=raw_ref, normalized_object=norm_ref)
+                receipt_ref = put(receipt, ids["data"])
+                result.append(dict(objects=[raw_ref,norm_ref,receipt_ref], collection_started_at=stamp,
+                    collection_finished_at=stamp, capture_membership_hint={"symbols":members}))
+            return result
+
+        original_head, old_day = "a"*40, "2026-11-16"
+        reserve = dict(schema="a1-managed-run-checkpoint-v1", run_id=900, source_sha=original_head,
+                       control_sha256=managed.sha(original), state="RESERVED", slot=1,
+                       reserved_allowance=quota, created_at="2026-11-17T00:01:00Z")
+        reserve_ref = put(reserve, ids["previous_journal"])
+        terminal = dict(schema="a1-managed-run-checkpoint-v1", run_id=900, source_sha=original_head,
+            control_sha256=managed.sha(original), state="BLOCKED", slot=1, parent_sha256=reserve_ref["sha256"],
+            session=old_day, completed_at="2026-11-17T00:05:00Z", rows=1212, reused=[],
+            held=dict.fromkeys(held,"INACTIVE_OR_UNSUPPORTED_ASSET"),
+            coverage_updates=dict.fromkeys(observed,old_day),
+            receipts=groups(old_day, original_head, "2026-11-17T00:02:00Z", -2))
+        terminal_ref = put(terminal, ids["previous_journal"])
+        lifecycle = {name:dict(state="OFFICIAL_SUSPENSION_BEFORE_REGULAR_OPEN", session=old_day,
+            closing_bar=None, issuer_cik="0000000001", venue="NYSE", evidence=[
+                "https://www.sec.gov/Archives/edgar/data/1/000000000000000001/fixture.htm"])
+                     for name in held}
+        usage = dict.fromkeys(managed.KEYS, 9)
+        audit = dict(schema="a1-close-coverage-lifecycle-audit-v1",
+            status="RESEARCH_RECONCILED_PENDING_PRODUCTION_ADMISSION",
+            source_checkpoint_sha256=terminal_ref["sha256"], source_reservation_sha256=reserve_ref["sha256"],
+            meter_artifact_sha256="4"*64, meter_usage=usage, source_run_id=900, source_head_sha=original_head,
+            session=old_day, lifecycle=lifecycle)
+        request = dict(schema=reconciliation.REQUEST, session=old_day, expires_at="2026-11-17T12:00:00Z",
+            original_control=put(original), original_owner_comment=18, original_artifact_id=899,
+            original_artifact_sha256="4"*64, reservation=reserve_ref, terminal=terminal_ref,
+            lifecycle_audit=put(audit))
+        request_ref = put(request)
+        evidence = dict(schema="a1-managed-close-completion-v1", status="COMPLETE_RESEARCH_ONLY",
+            session=old_day, request_sha256=request_ref["sha256"],
+            original_checkpoint_sha256=terminal_ref["sha256"], original_reservation_sha256=reserve_ref["sha256"],
+            lifecycle_audit_sha256=request["lifecycle_audit"]["sha256"],
+            original_meter_artifact_sha256="4"*64, source_admission=False, pit_verified=False,
+            economic_authority=False, code_sha=original_head, review_comment_id=19,
+            original_reserved_allowance=quota, original_state="BLOCKED", original_run_id=900,
+            original_head_sha=original_head, original_usage=usage, roster_count=608, observed_close_count=606,
+            official_nontrading_count=2, official_nontrading_symbols=sorted(held), rows=1212,
+            original_groups=len(terminal["receipts"]))
+        completion_ref = put(evidence)
+        target = dict(schema="a1-managed-close-continuation-lifecycle-v1", session=self.source["session"],
+            observed_at="2026-11-17T12:00:00Z", expires_at="2026-11-18T12:00:00Z",
+            lifecycle={name:dict(row,session=self.source["session"]) for name,row in lifecycle.items()})
+        f["target_lifecycle"] = target
+        control["reviewed_close_continuation"] = dict(artifact_id=902, target_session=self.source["session"],
+            request=request_ref, completion=completion_ref, target_lifecycle=put(target))
+        control["source_history_sha256"] = "5"*64
+        opening = dict(schema="a1-managed-opening-accounting-v1", opening_usage=control["opening_usage"],
+            credential_binding=control["credential_binding"], source_history_sha256=control["source_history_sha256"],
+            original_campaigns_unchanged=True, unresolved_costs_reserved=True,
+            source_documents=[put(b"fixture opening accounting source")])
+        control["opening_evidence_ref"] = put(opening)
+        control["opening_evidence_sha256"] = control["opening_evidence_ref"]["sha256"]
+        bootstrap = dict(schema="a1-managed-reuse-bootstrap-v1", inventory_sha256=control["inventory_sha256"],
+            opening_usage=control["opening_usage"], opening_evidence_sha256=control["opening_evidence_sha256"],
+            groups=[dict(provider="alpaca_sip", symbols=group["capture_membership_hint"]["symbols"],
+                         receipt=group["objects"][-1]) for group in terminal["receipts"]])
+        control["bootstrap_ref"] = put(bootstrap)
+        control["approval_reference"] = managed.managed.A0+"#issuecomment-20"
+        previous_run = dict(id=900, run_attempt=1, event="workflow_dispatch", head_branch="master",
+                            status="completed", created_at="2026-11-17T00:00:20Z")
+        history_path = "/actions/workflows/"+managed.WORKFLOW+"/runs?"+urlencode(
+            dict(created=">="+original["not_before"],per_page=100))
+        f["observations"][history_path] = dict(total_count=1, workflow_runs=[previous_run])
+        run = dict(id=901, head_sha=original_head, head_branch="master", path=reconciliation.WORKFLOW,
+            repository={"full_name":a1_prices.REPOSITORY}, head_repository={"full_name":a1_prices.REPOSITORY},
+            event="workflow_dispatch", run_attempt=1, status="completed", conclusion="success",
+            updated_at="2026-11-17T02:00:00Z")
+        f["observations"]["/actions/runs/901"] = run
+        hosted = dict(evidence, completion_sha256=completion_ref["sha256"], receiving_run_id=901,
+                      private_readback_verified=True)
+        stream = BytesIO()
+        with ZipFile(stream,"w") as z:
+            z.writestr("receipt.json", encoded(hosted))
+        reviewed_archive = stream.getvalue()
+        f["observations"]["/actions/artifacts/902"] = dict(id=902, expired=False,
+            size_in_bytes=len(reviewed_archive), digest="sha256:"+digest(reviewed_archive),
+            name="a1-close-reconciliation-901-1", workflow_run=dict(id=901,head_sha=original_head))
+        review_record = dict(request_sha256=request_ref["sha256"], head_sha=original_head, session=old_day,
+            expires_at=request["expires_at"], regular_session_suspensions_reviewed=True,
+            private_archival_reuse_reviewed=True)
+        comment = dict(id=19, author_association="OWNER", user={"type":"User"},
+            issue_url="https://api.github.com/"+reconciliation.REPO+"/issues/448",
+            created_at="2026-11-17T01:00:00Z", updated_at="2026-11-17T01:00:00Z",
+            body=reconciliation.TAG+encoded(review_record).decode())
+        f["observations"]["/issues/comments/19"] = comment
+
+        def archive(artifact_id,destination,limit):
+            self.assertIn(artifact_id,(9,902))
+            raw = f["archive"] if artifact_id==9 else reviewed_archive
+            self.assertLessEqual(len(raw),limit)
+            destination.write_bytes(raw)
+            return "sha256:"+digest(raw)
+
+        f["client"].archive.side_effect = archive
+        # Real JSON responses are independent snapshots, not mutable aliases.
+        f["client"].json.side_effect = lambda path:copy.deepcopy(f["observations"][path])
+        f["source"].update(reused=[], rows=1212,
+            receipts=groups(self.source["session"], f["source_head"], "2026-11-18T01:15:00Z", -1),
+            coverage_updates=dict.fromkeys(observed,self.source["session"]))
+        for name in held:
+            for values in f["bundle"]["prices"][name].values():
+                values[-1] = None
+        # The Source checkpoint itself contains the actual helper's witness.
+        f["source"]["reviewed_close_continuation"] = reconciliation.reviewed_continuation(
+            f["drive"], lambda path:f["client"].json(path[len(reconciliation.REPO):]),
+            control,bootstrap,self.source["session"],lambda:a1_prices.timestamp(run["updated_at"])+timedelta(days=1),
+            read_artifact=lambda _aid:reviewed_archive)
+        f["put_reviewed"] = put
+        self.seal_reviewed_current_fixture(f)
+        f["reads"].clear()
+        f["client"].reset_mock()
+        return f
+
+    def seal_reviewed_current_fixture(self, f):
+        from tools import alpaca_sip_managed_refresh as managed
+        control = f["source_control"]
+        control_sha = digest(encoded({k:v for k,v in control.items() if k!="approval_reference"}))
+        f["source"]["control_sha256"] = control_sha
+        grant = dict(control_sha256=control_sha, rights_sha256=control["rights_ref"]["sha256"],
+            opening_evidence_sha256=control["opening_evidence_sha256"], expires_at=control["expires_at"],
+            private_retention_reviewed=True, historical_sip_reviewed=True, standing_budget_approved=True)
+        f["observations"]["/issues/comments/20"] = dict(id=20, author_association="OWNER", user={"type":"User"},
+            issue_url="https://api.github.com/repos/"+a1_prices.REPOSITORY+"/issues/448",
+            created_at="2026-11-18T00:01:00Z", updated_at="2026-11-18T00:01:00Z",
+            body=managed.TAG+encoded(grant).decode())
+        self.seal_current_fixture(f)
+        self.seal_current_hosted_proof(f,result_changes={"session_coverage":dict(
+            execution_scoped=608,current=606,held=0,pending=0,official_nontrading=2)})
+
+    def test_reviewed_current_uses_real_source_review_archives_and_native_prices(self):
+        f = self.reviewed_current_fixture()
+        result = self.consume_current_fixture(f)
+        self.assertTrue(result["current_price_consumer_ack"])
+        self.assertEqual(len(f["writes"]),1)
+        self.assertEqual(set(result["breadth_symbols"].values()),{604})
+        self.assertEqual(result["source_reviewed_nontrading_count"],2)
+        self.assertEqual(sum(c.args==("/issues/comments/20",) for c in f["client"].json.call_args_list),2)
+        self.assertEqual([c.args[0] for c in f["client"].archive.call_args_list],[902,9,902])
+        for field in ("source_admission","native_risk_admitted","historical_pit_certified",
+                      "formal_er_approved","a5_approved"):
+            self.assertIs(result[field],False)
+        self.assertEqual(result["provider_requests"],0)
+        public = json.dumps(result)
+        for private in (*f["ids"].values(), "fixture-owner", "PRIVATE_SOURCE_MARKER", '"prices"'):
+            self.assertNotIn(private,public)
+
+    def test_reviewed_current_actual_helper_failures_publish_nothing(self):
+        reasons = {"supplier_tamper":"MANAGED_OBJECT_HASH", "late_lifecycle":"MANAGED_REVIEWED_CLOSE_EXPIRY",
+                   "expired_before_publish":"A4_A1_CONTROL_CLOCK", "close_tamper":"A4_A1_REVIEW_GROUP_PRICE_MISMATCH",
+                   "supplier_changed_before_publish":"MANAGED_OBJECT_HASH",
+                   "source_updated_changed":"A4_A1_RUN_CLOCK", "expired_after_review":"A4_A1_REVIEW_CLOCK"}
+        for change in reasons:
+            with self.subTest(change=change):
+                f = self.reviewed_current_fixture()
+                clock = lambda:self.cutoff
+                if change=="supplier_tamper":
+                    fid=f["supplier_document"]["file_id"]
+                    f["files"][fid] = b"X"*len(f["files"][fid])
+                elif change=="late_lifecycle":
+                    f["target_lifecycle"]["observed_at"] = "2026-11-18T02:05:01Z"
+                    f["source_control"]["reviewed_close_continuation"]["target_lifecycle"] = f["put_reviewed"](f["target_lifecycle"])
+                    self.seal_reviewed_current_fixture(f)
+                elif change=="expired_before_publish":
+                    clock = lambda:a1_prices.timestamp(f["control"]["expires_at"])
+                elif change=="supplier_changed_before_publish":
+                    def clock():
+                        fid=f["supplier_document"]["file_id"]
+                        f["files"][fid] = b"X"*len(f["files"][fid])
+                        return self.cutoff
+                elif change=="source_updated_changed":
+                    def clock():
+                        f["observations"]["/actions/runs/1"]["updated_at"] = "2026-11-18T02:06:00Z"
+                        return self.cutoff
+                elif change=="expired_after_review":
+                    times=[self.cutoff,self.cutoff,a1_prices.timestamp(f["control"]["expires_at"])]
+                    clock = lambda:times.pop(0)
+                else:
+                    f["bundle"]["prices"]["SPY"]["raw_close"][-1] += 1
+                    self.seal_reviewed_current_fixture(f)
+                with self.assertRaisesRegex(ValueError,reasons[change]):
+                    self.consume_current_fixture(f,clock=clock)
+                self.assertEqual(f["writes"],[])
+
+
     def test_manual_current_control_ignores_scheduled_reconciliation_scope(self):
         fixture = self.current_fixture()
         fixture["scope"]["reconciled_close"] = {"artifact_id": 123}

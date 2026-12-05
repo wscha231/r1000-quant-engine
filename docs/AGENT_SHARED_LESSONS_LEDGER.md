@@ -1,5 +1,18 @@
 # Agent Shared Lessons Ledger
 
+### 2026-12-05 — Test the complete reviewed Source-to-A4 price path
+
+- Account for the complete 608-member roster as 606 observed members and two
+  independently reviewed, same-session nontrading equities. Preserve null
+  prices and both actual benchmark closes; never lower the denominator alone.
+- Reuse the actual Source owner, rights, lifecycle and archive verifiers in
+  native consumer tests. Keep only GitHub/Drive transport at the fixture
+  boundary and exercise publication-time mutation and expiry refusals.
+- Source completion and current publication are separate clocks. A later
+  lifecycle observation cannot replace evidence that existed at completion.
+  Count real replay I/O; an offline passing receipt is not an operating budget,
+  current production input, Native risk assessment or A5 approval.
+
 ### 2026-12-05 — Preserve a verified refusal without inventing completion
 
 - A managed Source precheck can publish its original BLOCKED result before a

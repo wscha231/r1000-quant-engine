@@ -102,7 +102,112 @@ def verify_current_observations(control, client, head, run_id, cutoff):
     return source
 
 
-def verify_source_completion(client, run, control, source_control_sha):
+def verify_reviewed_current(drive, source_control, source_run, control, client, cutoff, source_control_sha):
+    """Re-use Source's independently reviewed continuation; never trust a reported count."""
+    if "reviewed_close_continuation" not in source_control:
+        return None
+    from tools import alpaca_sip_managed_refresh as managed
+    from tools import reconcile_a1_managed_close as reconciliation
+
+    prefix = "repos/" + REPOSITORY
+
+    def gh(path):
+        require(path.startswith(prefix + "/"), "A4_A1_REVIEW_REPOSITORY")
+        return client.json(path[len(prefix):])
+
+    def read_artifact(artifact_id):
+        with tempfile.TemporaryDirectory(prefix="a4-a1-review-proof-") as temp:
+            archive = Path(temp) / "completion.zip"
+            client.archive(artifact_id, archive, MAX_CONTROL)
+            return archive.read_bytes()
+
+    source_done = timestamp(source_run["updated_at"])
+    require(source_done <= cutoff, "A4_A1_REVIEW_CLOCK")
+    drive.check(source_control["evidence_folder_id"], drive.root_id)
+    managed.owner_grant(source_control, source_control_sha, gh, source_done)
+    bootstrap = managed.rights_and_bootstrap(source_control, drive)
+    review = reconciliation.reviewed_continuation(
+        drive, gh, source_control, bootstrap, control["source_session"],
+        lambda: source_done, read_artifact=read_artifact)
+    require(cutoff < timestamp(review["expires_at"]), "A4_A1_REVIEW_EXPIRED")
+    return review
+
+
+def current_partition(tickers, review, session):
+    require(isinstance(tickers, list) and all(isinstance(t, str) for t in tickers),
+            "A4_A1_REVIEW_ROSTER")
+    roster = set(tickers)
+    require(len(tickers) == len(roster) == COHORT_SIZE + len(BENCHMARKS)
+            and set(BENCHMARKS) <= roster, "A4_A1_REVIEW_ROSTER")
+    if review is None:
+        return roster, set()
+    require(isinstance(review, dict) and review.get("target_session") == session
+            and isinstance(review.get("nontrading"), dict), "A4_A1_REVIEW_BINDING")
+    nontrading = set(review["nontrading"])
+    require(len(nontrading) == 2 and nontrading <= roster - set(BENCHMARKS)
+            and all(isinstance(review["nontrading"][t], dict)
+                    and review["nontrading"][t].get("session") == session
+                    and review["nontrading"][t].get("closing_bar", False) is None
+                    for t in nontrading)
+            and all(isinstance(review.get(k), str) and SHA.fullmatch(review[k])
+                    for k in ("completion_sha256", "target_lifecycle_sha256")),
+            "A4_A1_REVIEW_ROSTER")
+    return roster - nontrading, nontrading
+
+
+def verify_reviewed_group_values(drive, original, source, bundle, current, observed):
+    """Re-use the bounded Source archive verifier and bind the projected close row."""
+    import gzip
+    import io
+    from tools import alpaca_sip_managed_refresh as managed
+    from tools import reconcile_a1_managed_close as reconciliation
+
+    folder = original["private_data_folder_id"]
+    drive.check(folder, drive.root_id)
+    groups = source["receipts"]
+    require(isinstance(groups, list) and 1 <= len(groups) <= len(observed)
+            and source.get("reused") == [] and type(source.get("rows")) is int
+            and source["rows"] == 2 * len(observed), "A4_A1_REVIEW_GROUPS")
+    refs = []
+    for group in groups:
+        require(isinstance(group, dict) and isinstance(group.get("objects"), list)
+                and len(group["objects"]) == 3
+                and timestamp(current["source_run_created_at"]) <= timestamp(group["collection_started_at"])
+                <= timestamp(group["collection_finished_at"]) <= timestamp(source["completed_at"]),
+                "A4_A1_REVIEW_GROUP_CLOCK")
+        refs.append(group["objects"][1])
+    pins = {ref["sha256"] for ref in refs}
+    require(len(pins) == len(refs), "A4_A1_REVIEW_GROUPS")
+    normalized = {}
+
+    def read(ref):
+        raw = managed.private_bytes(drive, folder, ref, 2_000_000)
+        if ref["sha256"] in pins:
+            normalized[ref["sha256"]] = raw
+        return raw
+
+    require(reconciliation.replay_groups(source, original, read) == 2 * len(observed)
+            and set(normalized) == pins, "A4_A1_REVIEW_GROUPS")
+    values = {}
+    for ref in refs:
+        with gzip.GzipFile(fileobj=io.BytesIO(normalized[ref["sha256"]])) as stream:
+            body = stream.read(2_000_001)
+        require(len(body) <= 2_000_000, "A4_A1_REVIEW_GROUP_SIZE")
+        for line in body.splitlines():
+            row = decode(line)
+            key = (row["ticker"], row["adjustment"])
+            require(row["date"] == source["session"] and row["currency"] == "USD"
+                    and key not in values, "A4_A1_REVIEW_GROUP_GRID")
+            values[key] = row
+    require(set(values) == {(ticker, basis) for ticker in observed for basis in ("raw", "split")},
+            "A4_A1_REVIEW_GROUP_GRID")
+    require(all(bundle["prices"][ticker][field][-1] == float(values[ticker, basis][name])
+                for ticker in observed for field, basis, name in
+                (("close", "split", "close"), ("raw_close", "raw", "close"), ("volume", "raw", "volume"))),
+            "A4_A1_REVIEW_GROUP_PRICE_MISMATCH")
+
+
+def verify_source_completion(client, run, control, source_control_sha, nontrading_count=0):
     """Read the hosted managed job proof for the exact independently pinned checkpoint."""
     jobs = monitor.forward_a1_jobs(client, run, {"managed_refresh": "Managed A1 private OHLCV refresh"})
     listing = client.json(f"/actions/runs/{run['id']}/artifacts?per_page=100")
@@ -126,11 +231,15 @@ def verify_source_completion(client, run, control, source_control_sha):
         artifact_hash_verified=True), control["source_session"])["managed_generation"]
     coverage = data.get("result", {}).get("session_coverage", {})
     required_count = COHORT_SIZE + len(BENCHMARKS)
+    require(type(nontrading_count) is int and nontrading_count in (0, 2)
+            and type(coverage.get("official_nontrading", 0)) is int
+            and coverage.get("official_nontrading", 0) == nontrading_count,
+            "A4_A1_SOURCE_INCOMPLETE")
     require(managed["status"] == "MANAGED_CHECKPOINT_REPORTED_FOR_SESSION"
             and managed["checkpoint_sha256"] == control["checkpoint"]["sha256"]
             and data["meter"].get("managed_control_sha256") == source_control_sha
             and all(type(coverage.get(k)) is int and coverage[k] == expected
-                    for k, expected in (("execution_scoped", required_count), ("current", required_count),
+                    for k, expected in (("execution_scoped", required_count), ("current", required_count - nontrading_count),
                                         ("held", 0), ("pending", 0))), "A4_A1_SOURCE_INCOMPLETE")
     return artifact
 
@@ -197,7 +306,9 @@ def consume_current(drive, scope, inputs, client, *, cutoff, run_id, attempt, co
     # The Source approval excludes only its GitHub comment locator. The
     # independent Drive reference above still checks the entire original file.
     source_control_sha = digest(encoded({k: v for k, v in original.items() if k != "approval_reference"}))
-    artifact = verify_source_completion(client, source_run, control, source_control_sha)
+    review = verify_reviewed_current(drive, original, source_run, control, client, cutoff, source_control_sha)
+    _, nontrading = current_partition(original["execution_tickers"], review, control["source_session"])
+    artifact = verify_source_completion(client, source_run, control, source_control_sha, len(nontrading))
     clock = clock or (lambda: datetime.now(timezone.utc))
 
     def before_publish():
@@ -211,6 +322,14 @@ def consume_current(drive, scope, inputs, client, *, cutoff, run_id, attempt, co
         require(cutoff <= now < min(timestamp(control["expires_at"]), timestamp(original["expires_at"])),
                 "A4_A1_CONTROL_CLOCK")
         require(rotation.session_window(now)[0][-1] == control["source_session"], "A4_A1_NOT_CURRENT")
+        if review is not None:
+            require(verify_reviewed_current(drive, original, checked, control, client, now,
+                                            source_control_sha) == review, "A4_A1_REVIEW_CHANGED")
+            now = clock()
+            require(cutoff <= now < min(timestamp(control["expires_at"]), timestamp(original["expires_at"]),
+                                        timestamp(review["expires_at"]))
+                    and rotation.session_window(now)[0][-1] == control["source_session"],
+                    "A4_A1_REVIEW_CLOCK")
 
     current = dict(source_run_id=control["source_run_id"], source_head_sha=control["source_head_sha"],
         source_session=control["source_session"], source_control_sha256=source_control_sha,
@@ -220,6 +339,8 @@ def consume_current(drive, scope, inputs, client, *, cutoff, run_id, attempt, co
         source_control_file_sha256=control["source_control"]["sha256"],
         source_managed_artifact_sha256=artifact["digest"].removeprefix("sha256:"),
         source_managed_artifact_created_at=artifact["created_at"], source_run_attempt=source_run["run_attempt"])
+    if review is not None:
+        current.update(source_review=review, source_original=original)
     return run(drive, selected, control["bundle"]["sha256"], cutoff=cutoff, run_id=run_id,
                attempt=attempt, code_sha=code_sha, verify_lag=True, current=current,
                before_publish=before_publish, progress=progress)
@@ -377,17 +498,23 @@ def read_reconciled_report(drive, scope, bundle, source, cutoff, verify_lag):
     return report
 
 
-def evaluate(bundle, source, cutoff, *, verify_lag=False):
+def evaluate(bundle, source, cutoff, *, verify_lag=False, nontrading=()):
     require(cutoff.utcoffset() is not None, "A4_A1_CUTOFF")
     data = frames(bundle)
     close = data["close"]
     source_day = close.index[-1]
     cutoff = cutoff.astimezone(timezone.utc)
+    held = set(nontrading)
+    observed = set(close.columns) - held
+    if held:
+        require(held <= set(close.columns) - set(BENCHMARKS)
+                and all(set(frame.columns[frame.iloc[-1].notna()]) == observed for frame in data.values()),
+                "A4_A1_CURRENT_CLOSE_GRID")
     available = datetime.fromisoformat(source["completed_at"].replace("Z", "+00:00"))
     require(available.utcoffset() is not None and available <= cutoff and source["state"] == "COMPLETE"
             and source["session"] == source_day.date().isoformat()
             and source["run_id"] == bundle["a1_run_id"]
-            and source["coverage_updates"] == dict.fromkeys(close.columns, source["session"]),
+            and source["coverage_updates"] == dict.fromkeys(observed, source["session"]),
             "A4_A1_CHECKPOINT_SCOPE")
     return price_report(bundle, source, cutoff, data, verify_lag)
 
@@ -448,12 +575,19 @@ def run(drive, scope, pin, *, cutoff, run_id, attempt, code_sha, verify_lag=Fals
     drive.check(scope["source_journal"], drive.root_id)
     bundle = decode(read_ref(drive, scope["analysis_folder"], scope["bundle"], MAX_BUNDLE))
     source = decode(read_ref(drive, scope["source_journal"], scope["checkpoint"], 1_000_000))
+    review = current.get("source_review") if current is not None else None
+    observed, nontrading = set(), set()
+    if current is not None:
+        observed, nontrading = current_partition(current["source_tickers"], review, current["source_session"])
+        require(set(bundle["prices"]) == observed | nontrading
+                and (source.get("reviewed_close_continuation") == review if review is not None
+                     else "reviewed_close_continuation" not in source), "A4_A1_REVIEW_BINDING")
     if "reconciled_close" in scope:
         require(current is None, "A4_A1_RECONCILED_SCHEDULED_ONLY")
         report = read_reconciled_report(drive, scope, bundle, source, cutoff, verify_lag)
     else:
         require(bundle["a1_checkpoint_sha256"] == scope["checkpoint"]["sha256"], "A4_A1_CHECKPOINT_PIN")
-        report = evaluate(bundle, source, cutoff, verify_lag=verify_lag)
+        report = evaluate(bundle, source, cutoff, verify_lag=verify_lag, nontrading=nontrading)
     if current is not None:
         require(before_publish is not None
                 and source.get("schema") == "a1-managed-run-checkpoint-v1"
@@ -462,14 +596,17 @@ def run(drive, scope, pin, *, cutoff, run_id, attempt, code_sha, verify_lag=Fals
                 and source.get("run_id") == current["source_run_id"]
                 and source.get("session") == current["source_session"]
                 and source.get("held") == {}
-                and set(source["coverage_updates"]) == set(current["source_tickers"])
+                and set(source["coverage_updates"]) == observed
                 and timestamp(current["source_run_created_at"]) <= timestamp(source["completed_at"])
                 <= timestamp(current["source_managed_artifact_created_at"]),
                 "A4_A1_RUN_BINDING")
         pair = report.get("benchmark")
         minimum = decode(native.DEFAULT_CONTRACT.read_bytes())["history"]["minimum_breadth_symbols"]
-        require(all(values[-1] is not None for bars in bundle["prices"].values() for values in bars.values()),
+        require(all((values[-1] is None) == (ticker in nontrading)
+                    for ticker, bars in bundle["prices"].items() for values in bars.values()),
                 "A4_A1_CURRENT_CLOSE_GRID")
+        if review is not None:
+            verify_reviewed_group_values(drive, current["source_original"], source, bundle, current, observed)
         require(bundle["schema"] == PRICE_BUNDLE and report["breadth"]["status"] == "CURRENT"
                 and all(count >= minimum for count in report["breadth"]["valid_symbols"].values())
                 and all(value is not None for value in report["breadth"]["values"].values())
@@ -479,6 +616,10 @@ def run(drive, scope, pin, *, cutoff, run_id, attempt, code_sha, verify_lag=Fals
             "source_managed_artifact_sha256", "source_rights_sha256", "source_run_attempt",
             "source_managed_artifact_created_at", "source_run_updated_at", "control_created_at")}
         lineage["source_checkpoint_completed_at"] = source["completed_at"]
+        if review is not None:
+            lineage.update(source_reviewed_completion_sha256=review["completion_sha256"],
+                           source_reviewed_lifecycle_sha256=review["target_lifecycle_sha256"],
+                           source_reviewed_nontrading_count=len(nontrading))
         report.update(lineage, current_control_sha256=current["control_sha256"], source_code_sha=current["source_head_sha"],
             source_admission=False, native_risk_admitted=False, historical_pit_certified=False,
             formal_er_approved=False, a5_approved=False, provider_requests=0)
