@@ -172,13 +172,19 @@ def verify_suspension_evidence(names, session):
                 "A1_CLOSE_SUSPENSION_EVIDENCE")
 
 
-def replay_groups(terminal, control, read):
+def replay_groups(terminal, control, read, *, baseline_session=None):
     groups = terminal["receipts"]
     require(1 <= len(groups) <= 608, "A1_CLOSE_GROUP_COUNT")
     session = terminal["session"]
     end = (date.fromisoformat(session) + timedelta(days=1)).isoformat()
     expected = managed.expected_sessions(session, end)
     require(expected == {session}, "A1_CLOSE_SESSION")
+    allowed_starts = {session}
+    if baseline_session is not None:
+        require(baseline_session < session and managed.expected_sessions(baseline_session, end)
+                == {baseline_session, session}, "A1_CLOSE_ADJACENT_BASELINE")
+        # The provider request starts on the calendar day after the previous close.
+        allowed_starts.add((date.fromisoformat(baseline_session) + timedelta(days=1)).isoformat())
     seen, rows, bytes_read = set(), 0, 0
     for group in groups:
         refs = group["objects"]
@@ -191,7 +197,7 @@ def replay_groups(terminal, control, read):
         require(names and not (seen & names) and names <= set(terminal["coverage_updates"])
                 and receipt["raw_object"] == refs[0] and receipt["normalized_object"] == refs[1]
                 and receipt["source_sha"] == terminal["source_sha"] and receipt["seed_sha256"] == control["inventory_sha256"]
-                and receipt["start"] == session and receipt["end"] == end and not receipt["no_bars"]
+                and receipt["start"] in allowed_starts and receipt["end"] == end and not receipt["no_bars"]
                 and names == set(receipt["collected"]), "A1_CLOSE_GROUP_SCOPE")
         verify_archived_group(raw, normalized, receipt)
         # The existing archive verifier proves each normalized row against the original response.

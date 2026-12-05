@@ -112,6 +112,39 @@ class ManagedCloseTests(unittest.TestCase):
         with self.assertRaisesRegex(close.Refused, "A1_CLOSE_UNEXPLAINED_MEMBER"):
             self.evaluate()
 
+    def test_reviewed_replay_accepts_calendar_start_after_the_previous_close(self):
+        cases = [
+            ("2026-12-04", "2026-12-07", "2026-12-05", "2026-12-08"),
+            ("2026-11-25", "2026-11-27", "2026-11-26", "2026-11-28"),
+        ]
+        for baseline, session, start, end in cases:
+            with self.subTest(session=session):
+                windows, _, _ = close.managed.missing_windows(
+                    ["SPY"], {"SPY": baseline}, session, set())
+                self.assertEqual(windows, {(start, end): ["SPY"]})
+                terminal = dict(session=session, source_sha=HEAD, rows=2,
+                                coverage_updates={"SPY": session})
+                normalized = gzip.compress(b"".join(
+                    close.encoded(dict(ticker="SPY", date=session, adjustment=basis))
+                    for basis in ("raw", "split")))
+                raw_ref, norm_ref = ref(0, b"raw"), ref(1, normalized)
+                receipt = close.encoded(dict(symbols=["SPY"], collected=["SPY"], no_bars=[],
+                    raw_object=raw_ref, normalized_object=norm_ref, source_sha=HEAD,
+                    seed_sha256=INVENTORY, start=start, end=end))
+                receipt_ref = ref(2, receipt)
+                terminal["receipts"] = [{"objects": [raw_ref, norm_ref, receipt_ref]}]
+                bodies = {item["file_id"]: data for item, data in
+                          ((raw_ref, b"raw"), (norm_ref, normalized), (receipt_ref, receipt))}
+                read = lambda item: bodies[item["file_id"]]
+                with patch.object(close, "verify_archived_group") as verify:
+                    self.assertEqual(close.replay_groups(terminal, self.control, read,
+                                                         baseline_session=baseline), 2)
+                    verify.assert_called_once()
+                    with self.assertRaisesRegex(close.Refused, "A1_CLOSE_GROUP_SCOPE"):
+                        close.replay_groups(terminal, self.control, read)
+                    with self.assertRaisesRegex(close.Refused, "A1_CLOSE_ADJACENT_BASELINE"):
+                        close.replay_groups(terminal, self.control, read, baseline_session="2026-11-24")
+
     def test_price_cannot_be_fabricated_for_suspended_member(self):
         self.audit["lifecycle"]["AES"]["closing_bar"] = 15
         with self.assertRaisesRegex(close.Refused, "A1_CLOSE_SUSPENSION_EVIDENCE"):

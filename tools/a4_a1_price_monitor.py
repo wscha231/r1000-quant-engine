@@ -201,7 +201,8 @@ def verify_reviewed_group_values(drive, original, source, bundle, current, obser
             normalized[ref["sha256"]] = raw
         return raw
 
-    require(reconciliation.replay_groups(source, original, read) == 2 * len(observed)
+    baseline = current["source_review"]["baseline_session"]
+    require(reconciliation.replay_groups(source, original, read, baseline_session=baseline) == 2 * len(observed)
             and set(normalized) == pins, "A4_A1_REVIEW_GROUPS")
     values = {}
     for ref in refs:

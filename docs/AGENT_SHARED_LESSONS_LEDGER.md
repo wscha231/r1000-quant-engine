@@ -12609,3 +12609,6 @@ price grid and cannot establish future suspensions.
 - The reconciliation archive and control files stay at 65,536 bytes.
   Exercise the archive boundary and fail-before-write behavior with the
   existing price-reader transport.
+- An adjacent close can follow a weekend or market holiday. Replay the
+  provider window from the day after the verified parent close and still
+  require exactly the target session's raw and split rows.
