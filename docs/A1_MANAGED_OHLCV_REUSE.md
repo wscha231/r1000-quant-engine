@@ -697,11 +697,51 @@ BLOCKED reconciliation. The alternative continuation binds the hosted
 grant, successful managed job, final meter and exact parent receipt groups.
 Use a distinct journal and carry each prior reservation at full allowance.
 The next run must still fit every original cumulative ceiling after that
-carry-forward. If the parent used the last available reservation, this
-continuation remains blocked.
+carry-forward. If the parent used the last available reservation, the ordinary
+continuation remains blocked. A separately reviewed one-slot renewal is the
+only optional exception described below; an old grant never authorizes it.
 
 This branch carries the same two officially nontrading members from the
 previous COMPLETE. A change in membership or a gap between exchange sessions
 blocks. Validate a separate official witness for the next date. The A4 proof
 keeps its existing fields. In this branch `completion_sha256` is the hash of
 the accepted prior COMPLETE checkpoint.
+
+### Explicit one-slot budget renewal after an exhausted COMPLETE
+
+This is a new OWNER decision for one adjacent session, not a refund or an
+automatic renewal. It requires a new immutable post-deployment
+`A1_MANAGED_SIP_EXECUTION_V1` comment. In addition to the existing exact
+control, rights, opening, expiry and review fields, that comment must include
+`budget_renewal_sha256`, the canonical JSON hash of the control's optional
+`budget_renewal` object. A legacy grant without that extra exact digest is
+rejected. Do not generate a grant, raise a configured budget or activate a
+control as a side effect of preparing or merging code.
+
+The object's exact fields are:
+
+| Field | Required binding |
+| --- | --- |
+| `schema` | `a1-managed-single-slot-budget-renewal-v1` |
+| `parent_control_sha256` | Canonical verified parent control hash, excluding only its approval locator |
+| `parent_checkpoint_sha256` | Exact COMPLETE checkpoint reference in the existing continuation specification |
+| `parent_reservations_sha256` | Canonical list of all prior workflow records since the parent's opening, sorted by ID; each retains `id`, `run_attempt`, `head_sha`, `status`, `conclusion`, `created_at`, `updated_at` |
+| `carried_opening_usage` | The full original opening plus every prior slot reservation, exactly equal to the exhausted parent ceiling and the child's opening |
+| `additional_allowance` | Exactly the unchanged parent per-run allowance plus one 5,400-second job reservation and one dispatch |
+
+The parent must be the last completed run in its full bounded history, with
+all its slots consumed. Added, active, rerun or incompletely enumerated records
+remain blocking. The child starts after every carried run has finished, has
+one run in a window no longer than 24 hours, uses a distinct journal and grant,
+and retains the 608-member scope, account, rights and adjacent-session contract.
+Its ceiling is exactly its carried opening plus that one reservation. Neither
+the per-run allowance nor the worker duration may increase. The old parent,
+reservations and actual final meter remain unchanged. Missing provenance,
+lifecycle evidence, deployment pins or source-history verification still block.
+
+The existing 18-hour market freshness gate, close buffer, provider endpoint
+delay and chronological session rules are unchanged. `force_run` affects only
+the older daily job; it cannot open the private managed job's stale market
+window. A weekend preparation is therefore not evidence that collection can
+run immediately. A later eligible run may recover the explicitly bound older
+adjacent session, while A4's current expected session remains a separate check.

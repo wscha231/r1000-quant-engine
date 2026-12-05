@@ -394,6 +394,338 @@ class ManagedCloseTests(unittest.TestCase):
         with self.assertRaisesRegex(close.Refused, "^MANAGED_REVIEWED_CLOSE_EXPIRY$"):
             f.verify()
 
+    def renewal_fixture(self):
+        runtime = close.managed
+        original = dict(self.control, schema=runtime.SCHEMA, repository=runtime.REPO,
+            task_key="R1000-FIXTURE-OLD-MANAGED-GRANT", policy_sha256="f" * 64,
+            private_root_folder_id="private-fixture-root", private_data_folder_id="private-fixture-data",
+            evidence_folder_id="private-fixture-evidence", journal_folder_id="private-fixture-old-journal",
+            owner_sha256="1" * 64, credential_binding="2" * 64, source_history_sha256="3" * 64,
+            rights_ref=ref(981, b"rights"), private_noncommercial=True,
+            supplier_rights_verified=True, source_admission=False, max_active_seconds_per_run=300,
+            opening_usage=dict.fromkeys(runtime.TOTAL_KEYS, 10),
+            approval_reference=runtime.managed.A0 + "#issuecomment-19")
+        reserve = dict(original["per_run_allowance"], active_seconds=runtime.JOB_RESERVATION_SECONDS, dispatches=1)
+        original["cumulative_ceiling"] = {key: original["opening_usage"][key] + reserve[key]
+                                         for key in runtime.TOTAL_KEYS}
+        run = dict(self.original, status="completed", conclusion="success", run_attempt=1,
+                   event="schedule", head_branch="master")
+        history = dict(total_count=1, workflow_runs=[run])
+        proof = [{key: run[key] for key in
+                  ("id", "run_attempt", "head_sha", "status", "conclusion", "created_at", "updated_at")}]
+        child = deepcopy(original)
+        child.update(task_key="R1000-FIXTURE-EXPLICIT-SINGLE-SLOT-RENEWAL",
+            not_before="2026-12-04T00:00:00Z", expires_at="2026-12-04T12:00:00Z",
+            journal_folder_id="private-fixture-new-journal", approval_reference=runtime.managed.A0 + "#issuecomment-20",
+            opening_usage=deepcopy(original["cumulative_ceiling"]),
+            reviewed_close_continuation=dict(artifact_id=920, artifact_sha256=METER,
+                target_session="2026-12-03", target_lifecycle=ref(982, b"new lifecycle"),
+                parent_control=ref(983, close.encoded(original)), parent_reservation=ref(984, b"reserved"),
+                parent_checkpoint=ref(985, b"complete")))
+        child["cumulative_ceiling"] = {key: child["opening_usage"][key] + reserve[key]
+                                      for key in runtime.TOTAL_KEYS}
+        child["opening_evidence_ref"] = ref(986, close.encoded(child["opening_usage"]))
+        child["opening_evidence_sha256"] = child["opening_evidence_ref"]["sha256"]
+        child["bootstrap_ref"] = ref(987, b"bootstrap")
+        child["deployment"] = dict(pull_request=1, merge_sha=HEAD, reviewed_head=HEAD)
+        child["code_pins"] = dict.fromkeys(runtime.required_code_pins(child), "4" * 64)
+        child["budget_renewal"] = dict(schema="a1-managed-single-slot-budget-renewal-v1",
+            parent_control_sha256=runtime.sha({k: v for k, v in original.items() if k != "approval_reference"}),
+            parent_checkpoint_sha256=child["reviewed_close_continuation"]["parent_checkpoint"]["sha256"],
+            parent_reservations_sha256=runtime.sha(proof),
+            carried_opening_usage=deepcopy(child["opening_usage"]), additional_allowance=reserve)
+        now = datetime(2026, 12, 4, 1, tzinfo=timezone.utc)
+        record = dict(control_sha256=runtime.sha({k: v for k, v in child.items() if k != "approval_reference"}),
+            rights_sha256=child["rights_ref"]["sha256"], opening_evidence_sha256=child["opening_evidence_sha256"],
+            expires_at=child["expires_at"], private_retention_reviewed=True,
+            historical_sip_reviewed=True, standing_budget_approved=True,
+            budget_renewal_sha256=runtime.sha(child["budget_renewal"]))
+        comment = dict(id=20, author_association="OWNER", user={"type": "User"},
+            issue_url=f"https://api.github.com/{close.REPO}/issues/448",
+            created_at="2026-12-04T00:01:00Z", updated_at="2026-12-04T00:01:00Z",
+            body=runtime.TAG + close.encoded(record).decode())
+        query = close.urlencode(dict(created=">=" + original["not_before"], per_page=100))
+        history_path = f"{close.REPO}/actions/workflows/{runtime.WORKFLOW}/runs?{query}"
+        objects = {history_path: history, f"{close.REPO}/issues/comments/20": comment}
+        return SimpleNamespace(original=original, child=child, history=history, comment=comment,
+            record=record, now=now, objects=objects, run=run,
+            validate=lambda: runtime.validate_control(child, INVENTORY, "f" * 64, now),
+            account=lambda: close.continuation_accounting(child, original, objects.__getitem__, 900, now=now))
+
+    def renewal_complete_fixture(self):
+        """Real parent/meter/grant/lifecycle verifiers; only transport is in memory."""
+        f = self.renewal_fixture()
+        runtime, original, child = close.managed, f.original, f.child
+        parents, checked = {}, []
+
+        def put(number, value, folder=None):
+            raw = close.encoded(value)
+            item = ref(number, raw)
+            self.files[item["file_id"]] = raw
+            parents[item["file_id"]] = folder or original["evidence_folder_id"]
+            return item
+
+        names = {ticker: dict(row, venue=venue)
+                 for (ticker, row), venue in zip(self.audit["lifecycle"].items(), ("NYSE", "Nasdaq"))}
+        previous = dict(schema="a1-managed-close-continuation-lifecycle-v1", session=DAY,
+            lifecycle=names, observed_at="2026-12-02T22:00:00Z", expires_at="2026-12-03T16:00:00Z")
+        previous_ref = put(1000, previous)
+        original["reviewed_close_continuation"] = dict(artifact_id=899, target_session=DAY,
+            target_lifecycle=previous_ref, request=ref(999, b"request"), completion=ref(998, b"completion"))
+        original["opening_evidence_sha256"] = close.digest(close.encoded(original["opening_usage"]))
+        parent_hash = runtime.sha({k: v for k, v in original.items() if k != "approval_reference"})
+        reserve = dict(self.reserve, control_sha256=parent_hash)
+        reserve_ref = put(1001, reserve, original["journal_folder_id"])
+        terminal = deepcopy(self.terminal)
+        terminal.update(control_sha256=parent_hash, parent_sha256=reserve_ref["sha256"],
+            state="COMPLETE", reason=None, held={},
+            reviewed_close_continuation=dict(target_session=DAY, nontrading=names,
+                target_lifecycle_sha256=previous_ref["sha256"]))
+        groups = []
+        for item in terminal["receipts"]:
+            receipt = close.decode(self.read(item["objects"][-1]))
+            item["capture_membership_hint"] = dict(symbols=receipt["symbols"], collected=receipt["symbols"],
+                no_bars=[], start=DAY, end="2026-12-03", capture_receipt_sha256=item["objects"][-1]["sha256"])
+            groups.append(dict(provider="alpaca_sip", symbols=receipt["symbols"], receipt=item["objects"][-1]))
+        terminal_ref = put(1002, terminal, original["journal_folder_id"])
+        target = dict(previous, session="2026-12-03", observed_at="2026-12-03T22:00:00Z",
+            expires_at="2026-12-04T14:00:00Z", lifecycle={k: dict(v, session="2026-12-03") for k, v in names.items()})
+        spec = child["reviewed_close_continuation"]
+        spec.update(parent_control=put(1003, original), parent_reservation=reserve_ref,
+                    parent_checkpoint=terminal_ref, target_lifecycle=put(1004, target))
+        meter = dict(self.meter, status="COMPLETE", managed_control_sha256=parent_hash,
+                     managed_checkpoint_sha256=terminal_ref["sha256"])
+        outcome = dict(status="REFRESH_CHECKPOINT_VERIFIED", session=DAY, rows=1212,
+            checkpoint_sha256=terminal_ref["sha256"],
+            session_coverage=dict(execution_scoped=608, current=606, held=0, pending=0, official_nontrading=2))
+        with io.BytesIO() as stream:
+            with zipfile.ZipFile(stream, "w", zipfile.ZIP_DEFLATED) as zipped:
+                zipped.writestr("managed_meter.json", close.encoded(meter))
+                zipped.writestr("managed_result.json", close.encoded(outcome))
+            archive = stream.getvalue()
+        spec["artifact_sha256"] = close.digest(archive)
+        f.run.update(repository=dict(full_name=runtime.REPO), head_repository=dict(full_name=runtime.REPO),
+                     path=".github/workflows/free_data_daily_update.yml")
+        old_record = dict(control_sha256=parent_hash, rights_sha256=original["rights_ref"]["sha256"],
+            opening_evidence_sha256=original["opening_evidence_sha256"], expires_at=original["expires_at"],
+            private_retention_reviewed=True, historical_sip_reviewed=True, standing_budget_approved=True)
+        old_comment = dict(f.comment, id=19, created_at="2026-12-03T00:00:10Z", updated_at="2026-12-03T00:00:10Z",
+                           body=runtime.TAG + close.encoded(old_record).decode())
+        f.objects.update({f"{close.REPO}/actions/runs/900": f.run,
+            f"{close.REPO}/actions/runs/900/jobs?per_page=100": dict(total_count=1, jobs=[
+                dict(name=runtime.JOB, status="completed", conclusion="success")]),
+            f"{close.REPO}/actions/runs/900/artifacts?per_page=100": dict(total_count=1, artifacts=[
+                dict(id=920, name="a1-managed-ohlcv-900", expired=False, size_in_bytes=len(archive),
+                     digest="sha256:" + close.digest(archive))]),
+            f"{close.REPO}/issues/comments/19": old_comment})
+        child["budget_renewal"].update(parent_control_sha256=parent_hash,
+                                      parent_checkpoint_sha256=terminal_ref["sha256"])
+        f.record.update(control_sha256=runtime.sha({k: v for k, v in child.items() if k != "approval_reference"}),
+                        budget_renewal_sha256=runtime.sha(child["budget_renewal"]))
+        f.comment["body"] = runtime.TAG + close.encoded(f.record).decode()
+
+        def check(fid, parent=None, folder=False):
+            checked.append(fid)
+            if fid == original["journal_folder_id"] and parent == original["private_root_folder_id"]:
+                return
+            close.require(parents.get(fid) == parent, "FIXTURE_PRIVATE_PARENT")
+
+        drive = SimpleNamespace(root_id=original["private_root_folder_id"], check=check,
+                                read=lambda fid, limit: self.files[fid])
+        f.verify = lambda: close.reviewed_continuation(drive, f.objects.__getitem__, child, {"groups": groups},
+            "2026-12-03", lambda: f.now, lambda aid: archive if aid == 920 else None)
+        f.checked = checked
+        return f
+
+    def test_explicit_single_slot_renewal_preserves_parent_and_full_reservations(self):
+        f = self.renewal_fixture()
+        before = deepcopy(f.original)
+        f.validate()
+        f.account()
+        self.assertEqual(f.original, before)
+        for key in close.managed.TOTAL_KEYS:
+            self.assertEqual(f.child["opening_usage"][key], f.original["cumulative_ceiling"][key])
+            self.assertEqual(f.child["cumulative_ceiling"][key] - f.child["opening_usage"][key],
+                             f.child["budget_renewal"]["additional_allowance"][key])
+
+    def test_renewal_through_native_complete_parent_owner_meter_and_lifecycle(self):
+        f = self.renewal_complete_fixture()
+        f.validate()
+        result = f.verify()
+        self.assertEqual((result["baseline_session"], result["target_session"]), (DAY, "2026-12-03"))
+        self.assertEqual(set(result["nontrading"]), {"AES", "TECH"})
+        f.record.pop("budget_renewal_sha256")
+        f.comment["body"] = close.managed.TAG + close.encoded(f.record).decode()
+        f.checked.clear()
+        with self.assertRaisesRegex(close.Refused, "^MANAGED_OWNER_SCOPE$"):
+            f.verify()
+        self.assertNotIn(f.child["reviewed_close_continuation"]["target_lifecycle"]["file_id"], f.checked)
+
+    def test_missing_renewal_owner_digest_stops_runtime_before_private_transport(self):
+        f = self.renewal_fixture()
+        f.record.pop("budget_renewal_sha256")
+        f.comment["body"] = close.managed.TAG + close.encoded(f.record).decode()
+        import tempfile
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            args = SimpleNamespace(policy=root / "policy.json", inventory=root / "inventory.json",
+                                   output=root / "result.json", meter=root / "meter.json")
+            runtime = close.managed
+            with (patch.object(runtime.managed, "load", side_effect=[
+                      ({"automatic_capture_enabled": True}, "f" * 64), ({}, INVENTORY)]),
+                  patch.object(runtime.managed, "inventory_rows"),
+                  patch.object(runtime.managed, "policy_rows"),
+                  patch.object(runtime.managed, "transition"),
+                  patch.object(runtime, "deployed_source", return_value=close.utc("2026-12-04T00:00:00Z")),
+                  patch.object(runtime.campaign, "RuntimeMeter") as meter,
+                  patch.dict("os.environ", {"A1_MANAGED_OHLCV_CONTROL": close.encoded(f.child).decode()}, clear=True)):
+                with self.assertRaisesRegex(close.Refused, "^MANAGED_OWNER_SCOPE$"):
+                    runtime.run(args, gh=f.objects.__getitem__, clock=lambda: f.now,
+                                drive_factory=lambda *a, **kw: self.fail("private transport reached"))
+                meter.assert_not_called()
+                self.assertFalse(args.output.exists())
+                self.assertFalse(args.meter.exists())
+
+    def test_completed_renewal_does_not_fund_a_second_child_from_the_same_parent(self):
+        f = self.renewal_complete_fixture()
+        f.verify()
+        first_child = dict(f.run, id=901, created_at="2026-12-04T00:10:00Z", updated_at="2026-12-04T00:20:00Z")
+        f.history["workflow_runs"].append(first_child)
+        f.history["total_count"] = 2
+        f.child.update(not_before="2026-12-04T00:30:00Z", approval_reference=close.managed.managed.A0 + "#issuecomment-21")
+        fields = ("id", "run_attempt", "head_sha", "status", "conclusion", "created_at", "updated_at")
+        f.child["budget_renewal"]["parent_reservations_sha256"] = close.managed.sha([
+            {k: run[k] for k in fields} for run in f.history["workflow_runs"]])
+        f.record.update(control_sha256=close.managed.sha({k: v for k, v in f.child.items() if k != "approval_reference"}),
+                        budget_renewal_sha256=close.managed.sha(f.child["budget_renewal"]))
+        f.objects[f"{close.REPO}/issues/comments/21"] = dict(f.comment, id=21,
+            created_at="2026-12-04T00:31:00Z", updated_at="2026-12-04T00:31:00Z",
+            body=close.managed.TAG + close.encoded(f.record).decode())
+        with self.assertRaisesRegex(close.Refused, "^MANAGED_BUDGET_RENEWAL_ACCOUNTING$"):
+            f.verify()
+
+    def test_renewal_needs_explicit_hash_in_a_new_immutable_owner_grant(self):
+        for change, reason in (
+            ("missing_renewal", "MANAGED_OWNER_SCOPE"), ("different_renewal", "MANAGED_OWNER_SCOPE"),
+            ("edited", "MANAGED_IMMUTABLE_OWNER_GRANT"), ("nonowner", "MANAGED_IMMUTABLE_OWNER_GRANT"),
+            ("bot", "MANAGED_IMMUTABLE_OWNER_GRANT"), ("future", "MANAGED_OWNER_CLOCK"),
+            ("prior_reference", "MANAGED_BUDGET_RENEWAL_ACCOUNTING"),
+        ):
+            with self.subTest(change=change):
+                f = self.renewal_fixture()
+                if change == "missing_renewal":
+                    f.record.pop("budget_renewal_sha256")
+                elif change == "different_renewal":
+                    f.record["budget_renewal_sha256"] = "0" * 64
+                elif change == "edited":
+                    f.comment["updated_at"] = "2026-12-04T00:02:00Z"
+                elif change == "nonowner":
+                    f.comment["author_association"] = "MEMBER"
+                elif change == "bot":
+                    f.comment["user"]["type"] = "Bot"
+                elif change == "future":
+                    f.comment["created_at"] = f.comment["updated_at"] = "2026-12-04T02:00:00Z"
+                else:
+                    f.child["approval_reference"] = f.original["approval_reference"]
+                f.comment["body"] = close.managed.TAG + close.encoded(f.record).decode()
+                with self.assertRaisesRegex(close.Refused, "^" + reason + "$"):
+                    f.account()
+
+    def test_absent_renewal_keeps_original_no_increase_and_no_refund_contract(self):
+        f = self.renewal_fixture()
+        f.child.pop("budget_renewal")
+        with self.assertRaisesRegex(close.Refused, "^MANAGED_REVIEWED_CLOSE_ACCOUNTING$"):
+            f.account()
+        f.child["cumulative_ceiling"] = deepcopy(f.original["cumulative_ceiling"])
+        f.account()
+        with self.assertRaisesRegex(close.Refused, "^MANAGED_CUMULATIVE_RESERVATION$"):
+            f.validate()
+
+    def test_renewal_binds_exact_parent_history_and_terminal(self):
+        for key in ("parent_control_sha256", "parent_checkpoint_sha256", "parent_reservations_sha256"):
+            with self.subTest(key=key):
+                f = self.renewal_fixture()
+                f.child["budget_renewal"][key] = "0" * 64
+                with self.assertRaises(close.Refused):
+                    f.account()
+
+    def test_renewal_cannot_refund_expand_per_run_or_add_more_slots(self):
+        for change in ("refund", "per_run", "seconds", "slots", "window", "max_runs", "extra_field", "bool_slot", "float_slot"):
+            with self.subTest(change=change):
+                f = self.renewal_fixture()
+                value = f.child["budget_renewal"]
+                if change == "refund":
+                    f.child["opening_usage"]["provider_gets"] -= 1
+                    value["carried_opening_usage"]["provider_gets"] -= 1
+                    f.child["cumulative_ceiling"]["provider_gets"] -= 1
+                elif change == "per_run":
+                    f.child["per_run_allowance"]["provider_gets"] += 1
+                    value["additional_allowance"]["provider_gets"] += 1
+                    f.child["cumulative_ceiling"]["provider_gets"] += 1
+                elif change in {"seconds", "slots"}:
+                    value["additional_allowance"]["active_seconds" if change == "seconds" else "dispatches"] += 1
+                elif change == "window":
+                    f.child["expires_at"] = "2026-12-05T00:00:01Z"
+                elif change == "max_runs":
+                    f.child["max_runs"] = 2
+                elif change == "extra_field":
+                    value["approved"] = True
+                elif change == "bool_slot":
+                    value["additional_allowance"]["dispatches"] = True
+                else:
+                    value["additional_allowance"]["dispatches"] = 1.0
+                with self.assertRaises(close.Refused):
+                    f.account()
+
+    def test_renewal_refuses_added_rerun_active_or_partial_history(self):
+        for change in ("added", "rerun", "active", "missing_page", "late_finish"):
+            with self.subTest(change=change):
+                f = self.renewal_fixture()
+                run = f.history["workflow_runs"][0]
+                if change == "added":
+                    f.history["workflow_runs"].append(dict(run, id=901, created_at="2026-12-03T01:00:00Z"))
+                    f.history["total_count"] = 2
+                elif change == "rerun":
+                    run["run_attempt"] = 2
+                elif change == "active":
+                    run["status"] = "in_progress"
+                elif change == "missing_page":
+                    f.history["total_count"] = 2
+                else:
+                    run["updated_at"] = "2026-12-04T00:00:01Z"
+                    fields = ("id", "run_attempt", "head_sha", "status", "conclusion", "created_at", "updated_at")
+                    f.child["budget_renewal"]["parent_reservations_sha256"] = close.managed.sha([
+                        {k: run[k] for k in fields}])
+                with self.assertRaises(close.Refused):
+                    f.account()
+
+    def test_renewal_requires_exhausted_parent_and_same_worker_limit(self):
+        for change in ("unused_slot", "unused_ceiling", "longer_worker"):
+            with self.subTest(change=change):
+                f = self.renewal_fixture()
+                if change == "unused_slot":
+                    f.original["max_runs"] = 2
+                elif change == "unused_ceiling":
+                    f.original["cumulative_ceiling"]["drive_requests"] += 1
+                else:
+                    f.child["max_active_seconds_per_run"] += 1
+                f.child["budget_renewal"]["parent_control_sha256"] = close.managed.sha({
+                    k: v for k, v in f.original.items() if k != "approval_reference"})
+                with self.assertRaisesRegex(close.Refused, "^MANAGED_BUDGET_RENEWAL_ACCOUNTING$"):
+                    f.account()
+
+    def test_renewal_never_opens_a_legacy_reconciliation_or_stale_market_window(self):
+        f = self.renewal_fixture()
+        gate = close.managed.capture_market_gate(f.child, close.utc("2026-12-05T23:00:00Z"))
+        self.assertFalse(gate["ready"])
+        self.assertEqual(gate["status"], "SKIP_STALE_SESSION")
+        spec = f.child["reviewed_close_continuation"]
+        for key in ("parent_control", "parent_reservation", "parent_checkpoint", "artifact_sha256"):
+            spec.pop(key)
+        spec.update(request=ref(990, b"request"), completion=ref(991, b"completion"))
+        with self.assertRaisesRegex(close.Refused, "^MANAGED_BUDGET_RENEWAL_SCOPE$"):
+            close.managed.budget_renewal(f.child)
+
 
 if __name__ == "__main__":
     unittest.main()

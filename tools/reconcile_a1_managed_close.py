@@ -305,7 +305,7 @@ def hosted_completion(gh, spec, evidence, read_artifact):
     return utc(run["updated_at"])
 
 
-def continuation_accounting(control, original, gh, parent_run_id):
+def continuation_accounting(control, original, gh, parent_run_id, *, now=None):
     allowance = original["per_run_allowance"]
     reserve = dict(allowance, active_seconds=managed.JOB_RESERVATION_SECONDS, dispatches=1)
     query = urlencode(dict(created=">=" + original["not_before"], per_page=100))
@@ -318,11 +318,33 @@ def continuation_accounting(control, original, gh, parent_run_id):
             and all(run["status"] == "completed" and run["run_attempt"] == 1
                     and run["head_branch"] == "master" and run["event"] in {"schedule", "workflow_dispatch"}
                     for run in prior), "MANAGED_REVIEWED_CLOSE_ACCOUNTING")
-    require(all(control["opening_usage"][key] >= original["opening_usage"][key] + len(prior) * reserve[key]
-                and control["cumulative_ceiling"][key] <= original["cumulative_ceiling"][key]
-                for key in managed.TOTAL_KEYS)
-            and all(control["per_run_allowance"][key] <= allowance[key] for key in managed.KEYS),
-            "MANAGED_REVIEWED_CLOSE_ACCOUNTING")
+    renewal = managed.budget_renewal(control)
+    if renewal is None:
+        require(all(control["opening_usage"][key] >= original["opening_usage"][key] + len(prior) * reserve[key]
+                    and control["cumulative_ceiling"][key] <= original["cumulative_ceiling"][key]
+                    for key in managed.TOTAL_KEYS)
+                and all(control["per_run_allowance"][key] <= allowance[key] for key in managed.KEYS),
+                "MANAGED_REVIEWED_CLOSE_ACCOUNTING")
+        return
+    # An exhausted parent cannot donate a slot. A distinct immutable OWNER
+    # grant must name this exact one-slot increase and every carried reservation.
+    fields = ("id", "run_attempt", "head_sha", "status", "conclusion", "created_at", "updated_at")
+    proof = [{key: run.get(key) for key in fields} for run in sorted(prior, key=lambda run: run["id"])]
+    carried = {key: original["opening_usage"][key] + len(prior) * reserve[key]
+               for key in managed.TOTAL_KEYS}
+    parent_sha = managed.sha({key: value for key, value in original.items() if key != "approval_reference"})
+    require(now is not None and len(prior) == original["max_runs"]
+            and max(prior, key=lambda run: (run["created_at"], run["id"]))["id"] == parent_run_id
+            and renewal["parent_control_sha256"] == parent_sha
+            and renewal["parent_reservations_sha256"] == managed.sha(proof)
+            and carried == original["cumulative_ceiling"] == control["opening_usage"]
+            and control["per_run_allowance"] == allowance
+            and control["max_active_seconds_per_run"] <= original["max_active_seconds_per_run"]
+            and control.get("approval_reference") != original.get("approval_reference")
+            and all(utc(run["updated_at"]) <= utc(control["not_before"]) for run in prior),
+            "MANAGED_BUDGET_RENEWAL_ACCOUNTING")
+    managed.owner_grant(control, managed.sha({key: value for key, value in control.items()
+                                            if key != "approval_reference"}), gh, now)
 
 
 def complete_parent_groups(terminal, observed):
@@ -412,7 +434,7 @@ def reviewed_complete_continuation(drive, gh, control, bootstrap, session, clock
     end = (date.fromisoformat(session) + timedelta(days=1)).isoformat()
     require(day < session and managed.expected_sessions(day, end) == {day, session}, "MANAGED_REVIEWED_CLOSE_SESSION")
     groups, absent, available = complete_parent(gh, original, reserve, terminal, spec, read_artifact)
-    continuation_accounting(control, original, gh, terminal["run_id"])
+    continuation_accounting(control, original, gh, terminal["run_id"], now=clock())
     require(bootstrap["groups"] == groups, "MANAGED_REVIEWED_CLOSE_BOOTSTRAP")
     # Same suspended securities can continue only with a separate official witness for each date.
     # A changed partition needs its own admission path.

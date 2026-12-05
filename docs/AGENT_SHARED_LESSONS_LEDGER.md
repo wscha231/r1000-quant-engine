@@ -12619,3 +12619,19 @@ price grid and cannot establish future suspensions.
 - An adjacent close can follow a weekend or market holiday. Replay the
   provider window from the day after the verified parent close and still
   require exactly the target session's raw and split rows.
+
+### 2026-12-06 KST — Separate a spent Source grant from a reviewed renewal
+
+- The retained December 3 COMPLETE and final meter passed the current parent
+  verifier. Its last slot left no existing allowance. Keeping the old ceiling
+  failed cumulative reservation validation; increasing it failed continuation
+  accounting. A new control alone cannot resolve both conditions.
+- A separate one-slot renewal requires a new immutable OWNER grant naming the
+  exact renewal digest, verified parent and history, full carried reservations
+  and exactly one unchanged allowance. Preserve the old no-increase branch
+  for controls without this explicit binding. Preparation and code review do
+  not issue the grant or change runtime secrets.
+- GitHub-hosted collection can run without the user's PC. A cloud session or
+  available dispatch button still does not establish a fresh market window.
+  The December 6 weekend check remained stale under the existing 18-hour gate;
+  preserve it and distinguish an older recovered session from current A4 ACK.
