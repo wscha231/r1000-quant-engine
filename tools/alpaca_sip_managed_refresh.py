@@ -139,6 +139,40 @@ def required_code_pins(control):
     return PIN_PATHS
 
 
+def budget_renewal(control):
+    """A separate one-slot OWNER proposal, never an inferred budget refund."""
+    if "budget_renewal" not in control:
+        return None
+    value = control["budget_renewal"]
+    fields = {"schema", "parent_control_sha256", "parent_checkpoint_sha256",
+              "parent_reservations_sha256", "carried_opening_usage", "additional_allowance"}
+    require(isinstance(value, dict) and set(value) == fields
+            and value["schema"] == "a1-managed-single-slot-budget-renewal-v1",
+            "MANAGED_BUDGET_RENEWAL")
+    for key in ("parent_control_sha256", "parent_checkpoint_sha256", "parent_reservations_sha256"):
+        require(isinstance(value[key], str) and managed.SHA.fullmatch(value[key]),
+                "MANAGED_BUDGET_RENEWAL")
+    spec = control.get("reviewed_close_continuation")
+    from tools.reconcile_a1_managed_close import continuation_spec
+    continuation_spec(spec)
+    require("parent_control" in spec and value["parent_checkpoint_sha256"] == spec["parent_checkpoint"]["sha256"]
+            and type(control.get("max_runs")) is int and control["max_runs"] == 1
+            and timedelta(0) < campaign.utc(control["expires_at"]) - campaign.utc(control["not_before"])
+                <= timedelta(hours=24), "MANAGED_BUDGET_RENEWAL_SCOPE")
+    scope = execution_scope(control)
+    require(retained_qqq_start(control, scope) is not None, "MANAGED_BUDGET_RENEWAL_SCOPE")
+    for key in ("carried_opening_usage", "additional_allowance"):
+        require(isinstance(value[key], dict) and set(value[key]) == set(TOTAL_KEYS)
+                and all(type(n) is int and 0 <= n < 2**53 for n in value[key].values()),
+                "MANAGED_BUDGET_RENEWAL")
+    reserve = dict(control["per_run_allowance"], active_seconds=JOB_RESERVATION_SECONDS, dispatches=1)
+    require(value["carried_opening_usage"] == control["opening_usage"]
+            and value["additional_allowance"] == reserve
+            and all(control["cumulative_ceiling"][key] == control["opening_usage"][key] + reserve[key]
+                    for key in TOTAL_KEYS), "MANAGED_BUDGET_RENEWAL_LIMIT")
+    return value
+
+
 def benchmark_gap_recovery(control, scope):
     if "benchmark_gap_recovery" not in control:
         return False
@@ -339,6 +373,7 @@ def validate_control(control, inventory_sha, policy_sha, now):
             and set(control.get("code_pins", {})) == set(required_code_pins(control))
             and all(isinstance(h, str) and managed.SHA.fullmatch(h)
                     for h in control["code_pins"].values()), "MANAGED_DEPLOYMENT")
+    budget_renewal(control)
     # The actual comment ID is returned by GitHub after posting. Excluding only
     # that locator avoids predicting an ID or editing an immutable approval.
     return sha({k: v for k, v in control.items() if k != "approval_reference"})
@@ -358,12 +393,16 @@ def owner_grant(control, control_sha, gh, now):
     lines = [line[len(TAG):] for line in c.get("body", "").splitlines() if line.startswith(TAG)]
     require(len(lines) == 1 and len(lines[0]) <= 4096, "MANAGED_OWNER_GRANT")
     record = decode(lines[0].encode())
-    require(record == dict(control_sha256=control_sha,
-                           rights_sha256=control["rights_ref"]["sha256"],
-                           opening_evidence_sha256=control["opening_evidence_sha256"],
-                           expires_at=control["expires_at"],
-                           private_retention_reviewed=True, historical_sip_reviewed=True,
-                           standing_budget_approved=True), "MANAGED_OWNER_SCOPE")
+    expected = dict(control_sha256=control_sha,
+                    rights_sha256=control["rights_ref"]["sha256"],
+                    opening_evidence_sha256=control["opening_evidence_sha256"],
+                    expires_at=control["expires_at"],
+                    private_retention_reviewed=True, historical_sip_reviewed=True,
+                    standing_budget_approved=True)
+    renewal = budget_renewal(control)
+    if renewal is not None:
+        expected["budget_renewal_sha256"] = sha(renewal)
+    require(record == expected, "MANAGED_OWNER_SCOPE")
     return created
 
 
