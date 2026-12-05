@@ -525,6 +525,11 @@ def compare_model_replay_reports(export, reports, bindings, *, expected_export_s
         return dict(empty,reason="A5_PAIR_ORIGINAL_E2_OR_MATCHED_INPUTS_NOT_VERIFIED")
 
 
+def require_current_a3_graph(payload):
+    require(payload.get("requested_security_ids") and payload.get("a3_reference_entries") is not None
+            and payload.get("current_a3_review") is not None, "A5_CURRENT_A3_GRAPH_REQUIRED")
+
+
 def build_model_proposal(payload, registry, policy, report, *, artifact_resolver=None,
                          review_root=None,code_sha=None,previous=None):
     cutoff=payload.get("as_of")
@@ -538,8 +543,7 @@ def build_model_proposal(payload, registry, policy, report, *, artifact_resolver
                     "A5_MODEL_ONLY_NO_ACCOUNT_BOOK")
         else:
             require(not payload.get("positions") and not payload.get("position_book_kind"),"A5_MODEL_ONLY_NO_ACCOUNT_BOOK")
-        require(payload.get("requested_security_ids") and payload.get("a3_reference_entries") is not None
-                and payload.get("current_a3_review") is not None,"A5_CURRENT_A3_GRAPH_REQUIRED")
+        require_current_a3_graph(payload)
         require(not payload.get("evaluations"),"A5_UNCOVERED_LEGACY_EVALUATIONS")
         _,assets=registry_rows(registry)
         if not stock:
@@ -668,14 +672,19 @@ def main(argv=None):
         selected=a5_context_profile(policy)
         report=None
         if selected!=A5_STOCK_BASELINE:
+            require_current_a3_graph(payload)
             graph=json_ref(args.artifact_root,payload["current_a3_review"]["review_graph"],4*1024**2)
             a5_request=next(r for r in graph["state"]["requests"] if r["agent"]=="A5")
-            report=json_ref(args.artifact_root,a5_request["inputs"]["regime"],8*1024**2)
+            inputs=a5_request["inputs"]
+            require(type(inputs) is dict, "A5_INVALID_REQUEST_INPUTS")
+            regime_ref=inputs.get("regime")
+            require(regime_ref is not None, "A5_A4_V2_REQUIRED")
+            report=json_ref(args.artifact_root,regime_ref,8*1024**2)
         result=load_and_build(args.artifact_root,request,report,
             expected_policy_sha256=args.expected_policy_sha256,code_sha=args.code_sha,
             execution_at=datetime.now(timezone.utc).isoformat())
-    except (ValueError,KeyError,TypeError,OSError,OverflowError,RecursionError,StopIteration):
-        result=blocked(cutoff,["MODEL_REQUEST_OR_ORIGINAL_INPUTS_NOT_VERIFIED"],profile=selected)
+    except (ValueError,KeyError,TypeError,OSError,OverflowError,RecursionError,StopIteration) as exc:
+        result=blocked(cutoff,["MODEL_REQUEST_OR_ORIGINAL_INPUTS_NOT_VERIFIED"],profile=selected,error=exc)
     print(encoded(result).decode("utf-8"),end="")
     return 0 if result["status"]=="RESEARCH_PROPOSAL" else 2
 
