@@ -225,6 +225,51 @@ class ModelTests(unittest.TestCase):
             self.assertFalse(value['orders_generated'])
             self.assertEqual(list(Path(folder).iterdir()),[])
 
+    def test_model_cli_reports_missing_review_or_report_only_for_pinned_inputs(self):
+        import hashlib
+        import io
+        import json
+        from contextlib import redirect_stdout
+
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+
+            def write_ref(name, value):
+                raw = json.dumps(value).encode()
+                (root / name).write_bytes(raw)
+                return {"path": name, "sha256": hashlib.sha256(raw).hexdigest()}
+
+            request = {"schema": "a5-model-proposal-request-v1",
+                       "policy": write_ref("policy.json", {}),
+                       "registry": write_ref("registry.json", {})}
+            payload = {"as_of": CUTOFF, "requested_security_ids": ["US:FTI"], "a3_reference_entries": []}
+            def check_cli(expected_code, expected_stage):
+                request["inputs"] = write_ref("payload.json", payload)
+                write_ref("request.json", request)
+                output = io.StringIO()
+                with redirect_stdout(output):
+                    status = a5.main(["--artifact-root", folder, "--request", str(root / "request.json"),
+                                      "--expected-policy-sha256", request["policy"]["sha256"],
+                                      "--code-sha", "a"*40])
+                result = json.loads(output.getvalue())
+                self.assertEqual(status, 2)
+                self.assertEqual(result["status"], "BLOCKED")
+                self.assertEqual((result.get("blocker_code"), result.get("blocker_stage")),
+                                 (expected_code, expected_stage))
+                self.assertIsNone(result["cash"])
+                self.assertIsNone(result["proposed_weights"])
+                self.assertFalse(result["orders_generated"])
+
+            check_cli("A5_CURRENT_A3_GRAPH_REQUIRED", "CURRENT_A3_REVIEW")
+            graph = {"state": {"requests": [{"agent": "A5", "inputs": {}}]}}
+            payload["current_a3_review"] = {"review_graph": write_ref("graph.json", graph)}
+            check_cli("A5_A4_V2_REQUIRED", "A4_REPORT")
+            graph["state"]["requests"][0]["inputs"] = []
+            payload["current_a3_review"]["review_graph"] = write_ref("graph.json", graph)
+            check_cli(None, None)
+            (root / "graph.json").write_text("{}")
+            check_cli(None, None)
+
     def test_baseline_requires_explicit_63_policy_pinned_risk_and_no_special_risk(self):
         from research.multi_asset_v1.contracts import a5_context_profile,baseline_risk
         self.assertEqual(a5_context_profile({}),'STRICT_A4_V1')

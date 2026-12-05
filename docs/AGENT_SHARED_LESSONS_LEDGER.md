@@ -12590,3 +12590,10 @@ price session together. A verified older price receipt can still be stale.
   price acknowledgement as its own timed research receipt. A successful
   parent workflow or an older valid bundle cannot replace that day's managed
   job, full close grid, or original decision cutoff.
+
+### 2026-12-05 KST — Preserve the A5 missing-input reason at the CLI
+
+- Replay the pinned capture through the command-line entry point as well as
+  the proposal builder. The strict CLI reads the A3 graph before it can load
+  the A4 report. Report a missing review or absent regime reference there.
+  Keep integrity failures generic and preserve the blocked proposal with null weights.
