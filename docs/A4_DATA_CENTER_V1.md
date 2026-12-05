@@ -301,8 +301,29 @@ the existing A4 analysis folder.
 The helper checks the actual successful Source run and the actual current A4
 receiving run independently. A Source head can precede the reviewed A4 head.
 The COMPLETE checkpoint must bind that Source control, run, head, current
-session and exact 608-symbol membership. The existing evaluator verifies the
-252-session bundle, breadth, benchmark dates and relative-strength window.
+session and exact 608-symbol membership. The archived control file and the
+Source approval payload have separate hashes. The approval payload excludes
+only the approval comment locator. The original Source control also pins the
+private usage-rights evidence that the managed job checked.
+
+The receiver verifies the successful managed job in the exact Source attempt
+and downloads its digest-bound meter and result from GitHub. Both must name
+the same COMPLETE checkpoint, and the result must account for all 608 current
+symbols with no held or pending member. Each symbol needs the session's split
+close, raw close and volume in the hash-bound 252-session bundle. The receipt
+records the Source attempt, both control hashes, rights hash, managed artifact
+hash, checkpoint and bundle, with the checkpoint, artifact, run and control
+clocks. A skipped managed job cannot produce a current price acknowledgement.
+
+Keep the morning price follow-up separate from the prior evening's crisis
+diagnosis. For the December 3 NYSE session the Native cutoff was 22:00 UTC.
+The price reader first considered that session settled at 22:30 UTC, when
+the regular A4 schedule is due. The existing A1 schedule is due at 00:30 UTC
+the following day. Wait for the successful managed run and its current
+checkpoint before using the one-run price check. The NYSE calendar applies
+the actual close time on early closes and skips exchange holidays.
+
+The existing evaluator checks breadth, benchmark dates and the relative-strength window.
 It must report the current common session; a delayed archive stays a delayed
 archive. Control expiry, current session, live master and all original input
 hashes are rechecked before the existing create-only report publication and

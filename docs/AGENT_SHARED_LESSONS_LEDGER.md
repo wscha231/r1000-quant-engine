@@ -17,6 +17,22 @@
   changes. Refresh that dependency digest only; preserve historical source
   heads, classifications, clocks and the remaining dependency closure.
 
+### 2026-12-04 — Preserve the reviewed session after a delayed reservation
+
+- A later scheduled market gate can see a newer close than the next session
+  named by the retained baseline and suspension proof. Bind that one NYSE
+  session in the OWNER control and preserve it through reservation, request
+  and checkpoint readback. Both benchmarks and every other price-bearing
+  member are still required to complete the session.
+
+### 2026-12-04 — Carry official nontrading across a reviewed A1 close
+
+- The December 2 archived close had 606 price pairs and two official
+  suspensions. The retained 608 bootstrap refused the two price gaps.
+  Bind the hosted close to the next session's reviewed lifecycle record
+  and carry forward prior reservations. Appending two old bootstrap
+  groups duplicated six live symbols.
+
 ### 2026-12-03 — Compare voluntary switches with feasible retention
 
 - The saved R5 case forced a 15% holding with a 30% forecast into a 4%
@@ -12550,3 +12566,14 @@ skipped. Its workflow name and successful conclusion shadowed the real monitor
 run 46934153809. Check the completed attempt's jobs before excluding a probe.
 Keep the actual producer's price receipt, failed Native status and original
 price session together. A verified older price receipt can still be stale.
+
+### 2026-12-04 KST — Bind A4 price acknowledgement to the published A1 completion
+
+- Source journals use the canonical control hash without the approval comment
+  locator. The receiver also verifies the independent hash of the full control
+  file. Bind the exact managed meter and result to the checkpoint before
+  acknowledging a current 608-symbol close.
+- The evening crisis run precedes the next managed A1 slot. Treat the later
+  price acknowledgement as its own timed research receipt. A successful
+  parent workflow or an older valid bundle cannot replace that day's managed
+  job, full close grid, or original decision cutoff.

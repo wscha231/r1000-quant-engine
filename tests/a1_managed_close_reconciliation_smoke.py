@@ -2,11 +2,13 @@
 from copy import deepcopy
 from datetime import datetime, timezone
 import gzip
+import io
 from pathlib import Path
 import sys
 from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
+import zipfile
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from tools import reconcile_a1_managed_close as close
@@ -155,6 +157,135 @@ class ManagedCloseTests(unittest.TestCase):
         comment["updated_at"] = "2026-12-03T01:30:00Z"
         with self.assertRaisesRegex(close.Refused, "A1_CLOSE_OWNER_REVIEW"):
             close.owner_review(lambda _: comment, 19, request, TERMINAL, HEAD, now)
+
+    def continuation_fixture(self, *, artifact_expired=False, intervening_slot=False):
+        def put(number, value):
+            body = close.encoded(value)
+            locator = ref(number, body)
+            self.files[locator["file_id"]] = body
+            return locator
+
+        original = {key: value for key, value in self.control.items() if key != "approval_reference"}
+        original.update(private_root_folder_id="private-root", private_data_folder_id="private-data",
+                        evidence_folder_id="private-evidence", journal_folder_id="previous-journal",
+                        owner_sha256="1" * 64, credential_binding="2" * 64,
+                        rights_ref=ref(960, b"retained rights"),
+                        opening_usage=dict.fromkeys(close.managed.TOTAL_KEYS, 10),
+                        cumulative_ceiling=dict.fromkeys(close.managed.TOTAL_KEYS, 10_000))
+        self.reserve["control_sha256"] = self.terminal["control_sha256"] = close.managed.sha(original)
+        self.meter["managed_control_sha256"] = self.terminal["control_sha256"]
+        self.terminal["parent_sha256"] = put(961, self.reserve)["sha256"]
+        groups = []
+        for item in self.terminal["receipts"]:
+            receipt = close.decode(self.read(item["objects"][-1]))
+            item["capture_membership_hint"] = {"symbols": receipt["symbols"]}
+            groups.append(dict(provider="alpaca_sip", symbols=receipt["symbols"], receipt=item["objects"][-1]))
+        self.audit["source_checkpoint_sha256"] = put(962, self.terminal)["sha256"]
+        self.audit["source_reservation_sha256"] = self.terminal["parent_sha256"]
+        for ticker, venue in (("AES", "NYSE"), ("TECH", "Nasdaq")):
+            self.audit["lifecycle"][ticker]["venue"] = venue
+        self.request.update(schema=close.REQUEST, expires_at="2026-12-03T15:00:00Z",
+                            original_control=put(960, original), original_owner_comment=18,
+                            reservation=put(961, self.reserve), terminal=put(962, self.terminal),
+                            lifecycle_audit=put(963, self.audit), original_artifact_id=899)
+        request_ref = put(964, self.request)
+        with patch.object(close, "verify_archived_group"):
+            outcome = close.reconcile(self.request, original, self.reserve, self.terminal,
+                                      self.meter, self.original, self.audit, self.read)
+        outcome.update(request_sha256=request_ref["sha256"], review_comment_id=19, code_sha=HEAD)
+        completion_ref = put(965, outcome)
+        receipt = dict(outcome, completion_sha256=completion_ref["sha256"], receiving_run_id=901,
+                       private_readback_verified=True)
+        with io.BytesIO() as stream:
+            with zipfile.ZipFile(stream, "w", zipfile.ZIP_DEFLATED) as archive:
+                archive.writestr("receipt.json", close.encoded(receipt))
+            artifact = stream.getvalue()
+        session = "2026-12-03"
+        target = dict(schema="a1-managed-close-continuation-lifecycle-v1", session=session,
+                      observed_at="2026-12-03T12:00:00Z", expires_at="2026-12-04T14:00:00Z",
+                      lifecycle={ticker: dict(entry, session=session)
+                                 for ticker, entry in self.audit["lifecycle"].items()})
+        debit = dict(original["per_run_allowance"], active_seconds=5400, dispatches=1)
+        control = dict(original, not_before="2026-12-04T00:00:00Z", expires_at="2026-12-04T12:00:00Z",
+                       opening_usage={key: original["opening_usage"][key] + debit[key] for key in debit})
+        control["reviewed_close_continuation"] = dict(artifact_id=902, target_session=session, request=request_ref,
+                                                     completion=completion_ref, target_lifecycle=put(966, target))
+        meta = dict(id=902, name="a1-close-reconciliation-901-1", expired=artifact_expired,
+                    size_in_bytes=len(artifact), digest="sha256:" + close.digest(artifact),
+                    workflow_run=dict(id=901, head_sha=HEAD))
+        run = dict(id=901, repository=dict(full_name=close.managed.REPO),
+                   head_repository=dict(full_name=close.managed.REPO), head_branch="master",
+                   head_sha=HEAD, path=close.WORKFLOW, event="workflow_dispatch", run_attempt=1,
+                   status="completed", conclusion="success", updated_at="2026-12-03T02:00:00Z")
+        review = dict(request_sha256=request_ref["sha256"], head_sha=HEAD, session=DAY,
+                      expires_at=self.request["expires_at"], regular_session_suspensions_reviewed=True,
+                      private_archival_reuse_reviewed=True)
+        comment = dict(id=19, author_association="OWNER", user={"type": "User"},
+                       issue_url=f"https://api.github.com/{close.REPO}/issues/448",
+                       created_at="2026-12-03T01:00:00Z", updated_at="2026-12-03T01:00:00Z",
+                       body=close.TAG + close.encoded(review).decode())
+        results = {f"{close.REPO}/actions/artifacts/902": meta,
+                   f"{close.REPO}/actions/runs/901": run, f"{close.REPO}/issues/comments/19": comment}
+        metadata = [dict(self.original, run_attempt=1, event="workflow_dispatch",
+                         head_branch="master", status="completed")]
+        if intervening_slot:
+            metadata.append(dict(metadata[0], id=905, event="schedule", created_at="2026-12-03T23:50:00Z"))
+        query = close.urlencode(dict(created=">=" + original["not_before"], per_page=100))
+        history_path = f"{close.REPO}/actions/workflows/{close.managed.WORKFLOW}/runs?{query}"
+        results[history_path] = dict(total_count=len(metadata), workflow_runs=metadata)
+        drive = SimpleNamespace(root_id=original["private_root_folder_id"], check=lambda *_: None)
+        now = lambda: datetime(2026, 12, 4, 1, tzinfo=timezone.utc)
+
+        def verify(target_session=session):
+            with patch.object(close.managed, "private_bytes", side_effect=lambda _drive, _folder, locator,
+                              _bound=0: self.read(locator)):
+                return close.reviewed_continuation(drive, results.__getitem__, control, {"groups": groups},
+                                                   target_session, now, lambda _aid: artifact)
+
+        return control, target, put, verify
+
+    def test_reviewed_continuation_reuses_exact_close_and_separate_suspensions(self):
+        _, _, _, verify = self.continuation_fixture()
+        result = verify()
+        self.assertEqual(result["baseline_session"], "2026-12-02")
+        self.assertEqual(result["target_session"], "2026-12-03")
+        self.assertEqual(set(result["nontrading"]), {"AES", "TECH"})
+        self.assertTrue(all(row["closing_bar"] is None for row in result["nontrading"].values()))
+
+    def test_reviewed_continuation_refuses_tampered_object(self):
+        control, _, _, verify = self.continuation_fixture()
+        locator = control["reviewed_close_continuation"]["target_lifecycle"]
+        self.files[locator["file_id"]] += b" "
+        with self.assertRaisesRegex(close.Refused, "^MANAGED_OBJECT_HASH$"):
+            verify()
+
+    def test_reviewed_continuation_refuses_expired_hosted_artifact(self):
+        _, _, _, verify = self.continuation_fixture(artifact_expired=True)
+        with self.assertRaisesRegex(close.Refused, "^MANAGED_REVIEWED_CLOSE_ARTIFACT$"):
+            verify()
+
+    def test_reviewed_continuation_refuses_other_session(self):
+        _, _, _, verify = self.continuation_fixture()
+        with self.assertRaisesRegex(close.Refused, "^MANAGED_REVIEWED_CLOSE_SESSION$"):
+            verify("2026-12-04")
+
+    def test_reviewed_continuation_refuses_other_member_or_expired_source(self):
+        control, target, put, verify = self.continuation_fixture()
+        spec = control["reviewed_close_continuation"]
+        for change, reason in (
+            (dict(target, lifecycle={"MSFT": target["lifecycle"]["AES"], "TECH": target["lifecycle"]["TECH"]}),
+             "MANAGED_REVIEWED_CLOSE_MEMBER"),
+            (dict(target, expires_at="2026-12-04T00:59:59Z"), "MANAGED_REVIEWED_CLOSE_EXPIRY"),
+        ):
+            with self.subTest(reason=reason):
+                spec["target_lifecycle"] = put(966, change)
+                with self.assertRaisesRegex(close.Refused, f"^{reason}$"):
+                    verify()
+
+    def test_reviewed_continuation_does_not_refund_intervening_attempt(self):
+        _, _, _, verify = self.continuation_fixture(intervening_slot=True)
+        with self.assertRaisesRegex(close.Refused, "^MANAGED_REVIEWED_CLOSE_ACCOUNTING$"):
+            verify()
 
 
 if __name__ == "__main__":
