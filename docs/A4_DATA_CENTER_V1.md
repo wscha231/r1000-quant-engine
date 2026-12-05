@@ -327,6 +327,11 @@ The receiver's actual clock independently bounds control and lifecycle expiry.
 Recheck the original Source approval and lifecycle before publication, and
 refuse changed evidence or expiry during that recheck. Offline transport tests
 do not certify production Drive latency, request budgets or a new OWNER grant.
+The original reconciliation archive and control files retain their 65,536-byte
+limits. When the Source helper validates an exact managed COMPLETE parent
+specification, its pinned parent artifact alone can use the 150,000-byte
+managed archive limit. The reader checks its artifact ID and digest, and
+the Source helper still validates its metadata and individual members.
 
 Keep the morning price follow-up separate from the prior evening's crisis
 diagnosis. For the December 3 NYSE session the Native cutoff was 22:00 UTC.
