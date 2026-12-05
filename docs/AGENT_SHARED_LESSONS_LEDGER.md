@@ -1,5 +1,51 @@
 # Agent Shared Lessons Ledger
 
+### 2026-12-05 — Test the complete reviewed Source-to-A4 price path
+
+- Account for the complete 608-member roster as 606 observed members and two
+  independently reviewed, same-session nontrading equities. Preserve null
+  prices and both actual benchmark closes; never lower the denominator alone.
+- Reuse the actual Source owner, rights, lifecycle and archive verifiers in
+  native consumer tests. Keep only GitHub/Drive transport at the fixture
+  boundary and exercise publication-time mutation and expiry refusals.
+- Source completion and current publication are separate clocks. A later
+  lifecycle observation cannot replace evidence that existed at completion.
+  Count real replay I/O; an offline passing receipt is not an operating budget,
+  current production input, Native risk assessment or A5 approval.
+
+### 2026-12-05 — Preserve a verified refusal without inventing completion
+
+- A managed Source precheck can publish its original BLOCKED result before a
+  final usage meter exists. Preserve the known refusal only after checking the
+  failed run, exact attempt/job, archive and member hashes, clocks and unchanged
+  collection witness. Keep completion, usage, freshness and admission unverified.
+- A5's current A3 review and Native A4 report gates can fail at different stages.
+  Carry only explicitly allowlisted ContractError codes through the blocked
+  proposal. Preserve null weights, original generic reasons and all no-write
+  flags; never publish arbitrary exception strings or private input locations.
+- Verify fixes through the original full modules and their registered smoke
+  programs. A selected-function harness does not prove entry-point, Git identity
+  or downstream consumer compatibility.
+- Revalidate the current readiness reuse entry when its imported monitor
+  changes. Refresh that dependency digest only; preserve historical source
+  heads, classifications, clocks and the remaining dependency closure.
+
+### 2026-12-04 — Preserve the reviewed session after a delayed reservation
+
+- A later scheduled market gate can see a newer close than the next session
+  named by the retained baseline and suspension proof. Bind that one NYSE
+  session in the OWNER control and preserve it through reservation, request
+  and checkpoint readback. Both benchmarks and every other price-bearing
+  member are still required to complete the session.
+
+### 2026-12-04 — Carry official nontrading across a reviewed A1 close
+
+- The December 2 archived close had 606 price pairs and two official
+  suspensions. The retained 608 bootstrap refused the two price gaps.
+  Bind the hosted close to the next session's reviewed lifecycle record
+  and carry forward prior reservations. Appending two old bootstrap
+  groups duplicated six live symbols.
+
 ### 2026-12-03 — Compare voluntary switches with feasible retention
 
 - The saved R5 case forced a 15% holding with a 30% forecast into a 4%
@@ -12533,3 +12579,14 @@ skipped. Its workflow name and successful conclusion shadowed the real monitor
 run 46934153809. Check the completed attempt's jobs before excluding a probe.
 Keep the actual producer's price receipt, failed Native status and original
 price session together. A verified older price receipt can still be stale.
+
+### 2026-12-04 KST — Bind A4 price acknowledgement to the published A1 completion
+
+- Source journals use the canonical control hash without the approval comment
+  locator. The receiver also verifies the independent hash of the full control
+  file. Bind the exact managed meter and result to the checkpoint before
+  acknowledging a current 608-symbol close.
+- The evening crisis run precedes the next managed A1 slot. Treat the later
+  price acknowledgement as its own timed research receipt. A successful
+  parent workflow or an older valid bundle cannot replace that day's managed
+  job, full close grid, or original decision cutoff.

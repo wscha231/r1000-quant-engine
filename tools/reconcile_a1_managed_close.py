@@ -10,6 +10,7 @@ from pathlib import Path
 import re
 import subprocess
 import tempfile
+from urllib.parse import urlencode
 import zipfile
 
 from tools import alpaca_sip_managed_refresh as managed
@@ -145,6 +146,11 @@ def verify_lifecycle(audit, request, terminal, scope, meter):
         and coverage == dict.fromkeys(coverage, session),
         "A1_CLOSE_UNEXPLAINED_MEMBER",
     )
+    verify_suspension_evidence(names, session)
+    return names
+
+
+def verify_suspension_evidence(names, session):
     for disposition in names.values():
         links = disposition.get("evidence", [])
         cik = disposition.get("issuer_cik")
@@ -156,7 +162,6 @@ def verify_lifecycle(audit, request, terminal, scope, meter):
                     r"https://www\.sec\.gov/Archives/edgar/data/" + str(int(cik))
                     + r"/[0-9]{18}/[A-Za-z0-9_.-]+\.htm", link) for link in links),
                 "A1_CLOSE_SUSPENSION_EVIDENCE")
-    return names
 
 
 def replay_groups(terminal, control, read):
@@ -224,6 +229,150 @@ def fetch_artifact(artifact_id):
         require(completed.returncode == 0, "A1_CLOSE_METER_DOWNLOAD")
         stream.seek(0)
         return stream.read(150_001)
+
+
+def continuation_spec(spec):
+    refs = ("request", "completion", "target_lifecycle")
+    fields = {"artifact_id", "target_session", *refs}
+    require(isinstance(spec, dict) and set(spec) == fields, "MANAGED_REVIEWED_CLOSE_SCOPE")
+    managed.integer(spec["artifact_id"], 1, 2**53 - 1, "MANAGED_REVIEWED_CLOSE_ARTIFACT")
+    target = spec["target_session"]
+    require(isinstance(target, str) and re.fullmatch(r"\d{4}-\d{2}-\d{2}", target),
+            "MANAGED_REVIEWED_CLOSE_SESSION")
+    try:
+        date.fromisoformat(target)
+    except ValueError:
+        raise Refused("MANAGED_REVIEWED_CLOSE_SESSION") from None
+    for key in refs:
+        managed.reference(spec[key], 65_536)
+    return target
+
+
+def hosted_completion(gh, spec, evidence, read_artifact):
+    aid = spec["artifact_id"]
+    meta = gh(f"{REPO}/actions/artifacts/{aid}")
+    rid = managed.integer(meta["workflow_run"]["id"], 1, 2**53 - 1, "MANAGED_REVIEWED_CLOSE_ARTIFACT")
+    run = gh(f"{REPO}/actions/runs/{rid}")
+    require(meta["id"] == aid and meta.get("expired") is False
+            and 0 < meta["size_in_bytes"] <= 65_536
+            and meta["name"] == f"a1-close-reconciliation-{rid}-1"
+            and run["id"] == rid and run["repository"]["full_name"] == managed.REPO
+            and run["head_repository"]["full_name"] == managed.REPO
+            and run["head_branch"] == "master" and run["path"] == WORKFLOW
+            and run["event"] == "workflow_dispatch" and run["run_attempt"] == 1
+            and run["status"] == "completed" and run["conclusion"] == "success"
+            and run["head_sha"] == meta["workflow_run"]["head_sha"] == evidence["code_sha"],
+            "MANAGED_REVIEWED_CLOSE_ARTIFACT")
+    raw = read_artifact(aid)
+    require(len(raw) == meta["size_in_bytes"] and meta["digest"] == "sha256:" + digest(raw),
+            "MANAGED_REVIEWED_CLOSE_ARTIFACT")
+    try:
+        with zipfile.ZipFile(io.BytesIO(raw)) as archive:
+            entries = archive.infolist()
+            require(len(entries) == 1 and entries[0].filename == "receipt.json"
+                    and 0 < entries[0].file_size <= 65_536, "MANAGED_REVIEWED_CLOSE_ARTIFACT")
+            receipt = decode(archive.read(entries[0]))
+    except zipfile.BadZipFile:
+        raise Refused("MANAGED_REVIEWED_CLOSE_ARTIFACT") from None
+    require(receipt == dict(evidence, completion_sha256=spec["completion"]["sha256"],
+                            receiving_run_id=rid, private_readback_verified=True),
+            "MANAGED_REVIEWED_CLOSE_READBACK")
+    return utc(run["updated_at"])
+
+
+def reviewed_continuation(drive, gh, control, bootstrap, session, clock, read_artifact=fetch_artifact):
+    """Rebind a published close and a separately approved next-session suspension witness."""
+    spec = control["reviewed_close_continuation"]
+    require(continuation_spec(spec) == session, "MANAGED_REVIEWED_CLOSE_SESSION")
+    folder = control["evidence_folder_id"]
+    evidence, request, target = [
+        decode(managed.private_bytes(drive, folder, spec[key], 65_536))
+        for key in ("completion", "request", "target_lifecycle")
+    ]
+    day = request["session"]
+    end = (date.fromisoformat(session) + timedelta(days=1)).isoformat()
+    require(set(request) == REQUEST_FIELDS and request["schema"] == REQUEST
+            and evidence["session"] == day < session
+            and managed.expected_sessions(day, end) == {day, session}
+            and target.get("schema") == "a1-managed-close-continuation-lifecycle-v1"
+            and target.get("session") == session, "MANAGED_REVIEWED_CLOSE_SESSION")
+    require(evidence["schema"] == "a1-managed-close-completion-v1"
+            and evidence["status"] == "COMPLETE_RESEARCH_ONLY"
+            and evidence["request_sha256"] == spec["request"]["sha256"]
+            and evidence["original_checkpoint_sha256"] == request["terminal"]["sha256"]
+            and evidence["original_reservation_sha256"] == request["reservation"]["sha256"]
+            and evidence["lifecycle_audit_sha256"] == request["lifecycle_audit"]["sha256"]
+            and evidence["original_meter_artifact_sha256"] == request["original_artifact_sha256"]
+            and all(evidence[k] is False for k in ("source_admission", "pit_verified", "economic_authority")),
+            "MANAGED_REVIEWED_CLOSE_BINDING")
+    available = hosted_completion(gh, spec, evidence, read_artifact)
+    owner_review(gh, evidence["review_comment_id"], request, spec["request"]["sha256"],
+                 evidence["code_sha"], available)
+    original = decode(managed.private_bytes(drive, folder, request["original_control"], 65_536))
+    scope = managed.execution_scope(control)
+    require(scope == managed.execution_scope(original)
+            and all(control[key] == original[key] for key in (
+                "credential_binding", "owner_sha256", "private_root_folder_id", "private_data_folder_id",
+                "evidence_folder_id", "inventory_sha256", "rights_ref")),
+            "MANAGED_REVIEWED_CLOSE_SCOPE")
+    allowance = evidence["original_reserved_allowance"]
+    require(allowance == original["per_run_allowance"], "MANAGED_REVIEWED_CLOSE_ACCOUNTING")
+    reserve = dict(allowance, active_seconds=managed.JOB_RESERVATION_SECONDS, dispatches=1)
+    history_query = urlencode(dict(created=">=" + original["not_before"], per_page=100))
+    history = gh(f"{REPO}/actions/workflows/{managed.WORKFLOW}/runs?{history_query}")
+    runs = history["workflow_runs"]
+    prior_runs = [run for run in runs if utc(run["created_at"]) < utc(control["not_before"])]
+    require(history["total_count"] == len(runs) <= 100
+            and len({run["id"] for run in runs}) == len(runs)
+            and any(run["id"] == evidence["original_run_id"] for run in prior_runs)
+            and all(run["status"] == "completed" and run["run_attempt"] == 1
+                    and run["head_branch"] == "master" and run["event"] in {"schedule", "workflow_dispatch"}
+                    for run in prior_runs), "MANAGED_REVIEWED_CLOSE_ACCOUNTING")
+    # The original opening includes earlier slots. Carry this run and every
+    # intervening slot at the full allowance through to the new opening.
+    require(all(control["opening_usage"][key] >= original["opening_usage"][key] + len(prior_runs) * reserve[key]
+                and control["cumulative_ceiling"][key] <= original["cumulative_ceiling"][key]
+                for key in managed.TOTAL_KEYS)
+            and all(control["per_run_allowance"][key] <= allowance[key] for key in managed.KEYS),
+            "MANAGED_REVIEWED_CLOSE_ACCOUNTING")
+    drive.check(original["journal_folder_id"], drive.root_id)
+    terminal = decode(managed.private_bytes(drive, original["journal_folder_id"], request["terminal"]))
+    audit = decode(managed.private_bytes(drive, folder, request["lifecycle_audit"], 65_536))
+    require(terminal["state"] == evidence["original_state"] == "BLOCKED"
+            and terminal["parent_sha256"] == evidence["original_reservation_sha256"]
+            and terminal["control_sha256"] == managed.sha(original)
+            and terminal["run_id"] == evidence["original_run_id"]
+            and terminal["source_sha"] == evidence["original_head_sha"],
+            "MANAGED_REVIEWED_CLOSE_BINDING")
+    prior = verify_lifecycle(audit, request, terminal, scope, {"usage": evidence["original_usage"]})
+    observed = terminal["coverage_updates"]
+    require(len(scope) == evidence["roster_count"] == 608
+            and len(observed) == evidence["observed_close_count"] == 606
+            and len(prior) == evidence["official_nontrading_count"] == 2
+            and sorted(prior) == evidence["official_nontrading_symbols"]
+            and terminal["rows"] == evidence["rows"] == 2 * len(observed),
+            "MANAGED_REVIEWED_CLOSE_COVERAGE")
+    groups = [{"provider": "alpaca_sip", "symbols": group["capture_membership_hint"]["symbols"],
+               "receipt": group["objects"][-1]} for group in terminal["receipts"]]
+    require(bootstrap["groups"] == groups and len(groups) == evidence["original_groups"],
+            "MANAGED_REVIEWED_CLOSE_BOOTSTRAP")
+    names = target.get("lifecycle")
+    require(isinstance(names, dict) and set(names) == set(prior), "MANAGED_REVIEWED_CLOSE_MEMBER")
+    verify_suspension_evidence(names, session)
+    require(all(names[ticker]["issuer_cik"] == prior[ticker]["issuer_cik"]
+                and names[ticker].get("venue") in {"NYSE", "Nasdaq"}
+                and names[ticker]["venue"] == prior[ticker].get("venue") for ticker in names),
+            "MANAGED_REVIEWED_CLOSE_MEMBER")
+    require(all(isinstance(target.get(key), str) for key in ("observed_at", "expires_at")),
+            "MANAGED_REVIEWED_CLOSE_EXPIRY")
+    expires = utc(target["expires_at"])
+    now = clock()
+    require(utc(terminal["completed_at"]) <= available <= utc(control["not_before"])
+            and utc(target["observed_at"]) <= now < utc(control["expires_at"]) <= expires,
+            "MANAGED_REVIEWED_CLOSE_EXPIRY")
+    return dict(baseline_session=day, target_session=session, completion_sha256=spec["completion"]["sha256"],
+                target_lifecycle_sha256=spec["target_lifecycle"]["sha256"], expires_at=expires.isoformat(),
+                nontrading=names)
 
 
 def run(args, drive, gh=gh_json, clock=lambda: datetime.now(timezone.utc)):

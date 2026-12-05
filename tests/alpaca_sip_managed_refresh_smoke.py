@@ -328,6 +328,69 @@ class ComponentHoldTests(unittest.TestCase):
         self.assertEqual(states["BLOCKED"]["reason"], "MANAGED_RETAINED_QQQ_INCOMPLETE")
         self.assertEqual(states["BLOCKED"]["held"], {"QQQ": "NO_DATA"})
 
+    def test_reviewed_close_keeps_full_roster_and_two_nontrading_members(self):
+        from tools import reconcile_a1_managed_close as close
+
+        roster, scope = self.retained_qqq_control()
+        session = "2026-12-03"
+        self.now = runtime.campaign.utc("2026-12-05T00:30:00Z")
+        self.meter.deadline = self.now + timedelta(minutes=5)
+        self.control["reviewed_close_continuation"] = {"target_session": session}
+        nontrading = {"T000": {"closing_bar": None}, "T001": {"closing_bar": None}}
+        eligible = set(scope) - nontrading.keys()
+        gate = runtime.capture_market_gate(self.control, self.now)
+        self.assertEqual((gate["session_date"], gate["latest_completed_session"]), (session, "2026-12-04"))
+        proof = dict(nontrading=nontrading, expires_at=(self.now + timedelta(hours=1)).isoformat())
+        with patch.object(close, "reviewed_continuation", return_value=proof) as verify, \
+                patch.object(runtime, "collect_groups",
+                             return_value=(dict.fromkeys(eligible, session), {}, [], [], 1212)) as collect:
+            result = runtime.execute(
+                self.control, "b" * 64, dict(active_tickers=roster, watch_tickers=[]), {},
+                [dict(id=1, head_sha="2" * 40)], self.drive, self.meter,
+                dict(run_id=1, head="2" * 40), "fixture-key", "fixture-secret",
+                lambda: self.now, market_preflight=gate,
+            )
+        self.assertEqual(collect.call_args.args[4], eligible)
+        self.assertEqual((verify.call_args.args[4], collect.call_args.args[7], result["session"]),
+                         (session, session, session))
+        coverage = result["session_coverage"]
+        self.assertEqual((coverage["execution_scoped"], coverage["current"], coverage["official_nontrading"],
+                          coverage["pending"], result["rows"]), (608, 606, 2, 0, 1212))
+        terminal = next(row for _, row in runtime.journal_rows(self.drive, self.control)
+                        if row["state"] == "COMPLETE")
+        self.assertEqual(terminal["reviewed_close_continuation"], proof)
+        self.assertEqual(set(terminal["coverage_updates"]), eligible)
+
+    def test_reviewed_close_refuses_future_target_before_provider(self):
+        control = {"reviewed_close_continuation": {"target_session": "2026-12-04"}}
+        with self.assertRaisesRegex(runtime.Refused, "^MANAGED_REVIEWED_CLOSE_UNSETTLED$"):
+            runtime.capture_market_gate(control, runtime.campaign.utc("2026-12-04T00:30:00Z"))
+
+    def test_reviewed_close_does_not_complete_with_delayed_qqq(self):
+        from tools import reconcile_a1_managed_close as close
+
+        roster, scope = self.retained_qqq_control()
+        session = "2026-12-03"
+        self.now = runtime.campaign.utc("2026-12-05T00:30:00Z")
+        self.meter.deadline = self.now + timedelta(minutes=5)
+        self.control["reviewed_close_continuation"] = {"target_session": session}
+        gate = runtime.capture_market_gate(self.control, self.now)
+        proof = dict(nontrading={"T000": {}, "T001": {}},
+                     expires_at=(self.now + timedelta(hours=1)).isoformat())
+        updates = dict.fromkeys(set(scope) - {"T000", "T001", "QQQ"}, session)
+        with patch.object(close, "reviewed_continuation", return_value=proof), \
+                patch.object(runtime, "collect_groups",
+                             return_value=(updates, {"QQQ": "NO_PRICE"}, [], [], 1210)), \
+                self.assertRaisesRegex(runtime.Refused, "^MANAGED_RETAINED_QQQ_INCOMPLETE$"):
+            runtime.execute(
+                self.control, "b" * 64, dict(active_tickers=roster, watch_tickers=[]), {},
+                [dict(id=1, head_sha="2" * 40)], self.drive, self.meter,
+                dict(run_id=1, head="2" * 40), "fixture-key", "fixture-secret",
+                lambda: self.now, market_preflight=gate,
+            )
+        self.assertEqual({row["state"] for _, row in runtime.journal_rows(self.drive, self.control)},
+                         {"RESERVED", "BLOCKED"})
+
     def test_retained_qqq_same_session_cannot_collect_or_write_twice(self):
         roster, scope = self.retained_qqq_control()
         session = self.control["retained_qqq_from_session"]

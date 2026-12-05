@@ -561,6 +561,114 @@ class ModelTests(unittest.TestCase):
         self.assertIsNone(result["proposed_weights"])
         self.assertIn("unavailable",a5.render(result))
 
+    def _diagnostic_wrapper_inputs(self):
+        # Isolate the wrapper's early gates, without admitting any source or ER.
+        return ({"as_of":"2026-12-04T07:19:40Z","requested_security_ids":["US:FTI"],
+                 "a3_reference_entries":[],"current_a3_review":{}},
+                {"benchmark_id":"US:SPY"})
+
+    def _assert_diagnostic_blocked(self,result):
+        self.assertEqual(result["status"],"BLOCKED")
+        self.assertIsNone(result["proposed_weights"]);self.assertIsNone(result["cash"])
+        self.assertEqual(result["changes"],[])
+        self.assertEqual(result["mode"],"MODEL_PORTFOLIO")
+        for key in ("accepted_target_written","orders_generated","actual_holdings_claimed",
+                    "ledger_mutation_allowed","production_activation_allowed"):
+            self.assertIs(result[key],False,key)
+        self.assertEqual(result["proposal_sha256"],digest({k:v for k,v in result.items()
+                                                        if k!="proposal_sha256"}))
+
+    def test_diagnostic_distinguishes_current_a3_and_a4_without_entering_runtime(self):
+        p,policy=self._diagnostic_wrapper_inputs()
+        original=copy.deepcopy((p,policy))
+        cases=(({"as_of":p["as_of"]},"A5_CURRENT_A3_GRAPH_REQUIRED","CURRENT_A3_REVIEW"),
+               (p,"A5_A4_V2_REQUIRED","A4_REPORT"))
+        for payload,code,stage in cases:
+            with self.subTest(code=code),patch.object(a5,"registry_rows",
+                    return_value=({}, {"US:SPY":{},"US:FTI":{}})),patch.object(runtime,"run") as run:
+                result=a5.build_model_proposal(payload,{},policy,None)
+                run.assert_not_called()
+            self._assert_diagnostic_blocked(result)
+            self.assertEqual(result["blocker_code"],code)
+            self.assertEqual(result["blocker_stage"],stage)
+            self.assertIn("Blocked stage: "+stage+" · "+code,a5.render(result))
+            self.assertEqual(result["reasons"],["CURRENT_A3_A4_A6_RISK_OR_NATIVE_PROPOSAL_NOT_VERIFIED"])
+        self.assertEqual((p,policy),original)
+
+    def test_diagnostic_unknown_or_sensitive_errors_keep_generic_reason(self):
+        p,policy=self._diagnostic_wrapper_inputs()
+        marker="/private/diagnostic-fixture?token=DO_NOT_PUBLISH"
+        class UnreadableFailure(ValueError):
+            def __str__(self):raise AssertionError("exception text must not be read")
+        errors=(ValueError(marker),a5.ContractError(marker),
+                a5.ContractError("A5_A4_V2_REQUIRED: "+marker),
+                ValueError("A5_A4_V2_REQUIRED"),OSError("A5_A4_V2_REQUIRED"),
+                KeyError("A5_A4_V2_REQUIRED"),
+                a5.ContractError("A5_A4_V2_REQUIRED",marker),
+                a5.ContractError(["A5_A4_V2_REQUIRED",marker]),UnreadableFailure(marker))
+        for index,error in enumerate(errors):
+            with self.subTest(case=index),patch.object(a5,"registry_rows",side_effect=error), \
+                 patch.object(runtime,"run") as run:
+                result=a5.build_model_proposal(p,{},policy,None)
+                run.assert_not_called()
+            self._assert_diagnostic_blocked(result)
+            self.assertNotIn("blocker_stage",result);self.assertNotIn("blocker_code",result)
+            self.assertEqual(result["reasons"],["CURRENT_A3_A4_A6_RISK_OR_NATIVE_PROPOSAL_NOT_VERIFIED"])
+            self.assertNotIn(marker,repr(result))
+
+    def test_diagnostic_baseline_keeps_explicit_profile_guard(self):
+        p={"as_of":"2026-12-04T07:19:40Z"}
+        policy={"a5_context_profile":"STOCK_CASH_BASELINE_V1",
+                "stock_cash_research":{"enabled":True,"horizon":"63_NYSE_SESSIONS"}}
+        with patch.object(runtime,"run") as run:
+            result=a5.build_model_proposal(p,{},policy,None)
+            run.assert_not_called()
+        self._assert_diagnostic_blocked(result)
+        self.assertEqual(result["blocker_code"],"A5_CURRENT_A3_GRAPH_REQUIRED")
+        self.assertEqual(result["a5_context_profile"],"STOCK_CASH_BASELINE_V1")
+        self.assertIs(result["a4_connected"],False)
+        self.assertEqual(result["reasons"],["CURRENT_A3_A6_BASELINE_RISK_OR_NATIVE_PROPOSAL_NOT_VERIFIED"])
+        self.assertNotIn("A4",[row["owner"] for row in result["owner_routes"]])
+        policy["stock_cash_research"]["enabled"]=False
+        with patch.object(runtime,"run") as run:
+            result=a5.build_model_proposal(p,{},policy,None)
+            run.assert_not_called()
+        self._assert_diagnostic_blocked(result)
+        self.assertNotIn("a5_context_profile",result)
+        self.assertNotIn("blocker_code",result)
+        self.assertEqual(result["reasons"],["CURRENT_A3_A4_A6_RISK_OR_NATIVE_PROPOSAL_NOT_VERIFIED"])
+
+    def test_diagnostic_known_contract_does_not_stringify_exception(self):
+        with patch.object(a5.ContractError,"__str__",side_effect=AssertionError("do not stringify")), \
+             patch.object(runtime,"run") as run:
+            result=a5.build_model_proposal({"as_of":"2026-12-04T07:19:40Z"},{},{},None)
+            run.assert_not_called()
+        self._assert_diagnostic_blocked(result)
+        self.assertEqual(result["blocker_code"],"A5_CURRENT_A3_GRAPH_REQUIRED")
+
+    def test_diagnostic_absence_preserves_existing_blocked_receipt(self):
+        for profile in (a5.A5_STRICT_A4,a5.A5_STOCK_BASELINE):
+            with self.subTest(profile=profile):
+                result=a5.blocked(None,["EXISTING_REASON"],profile=profile)
+                unknown=a5.blocked(None,["EXISTING_REASON"],profile=profile,
+                                   error=a5.ContractError("UNKNOWN_CONTRACT"))
+                self.assertEqual(result,unknown)
+                self._assert_diagnostic_blocked(result)
+                self.assertNotIn("blocker_stage",result);self.assertNotIn("blocker_code",result)
+
+    def test_diagnostic_render_only_displays_consistent_allowlisted_pair(self):
+        for code,stage in (("UNKNOWN_PRIVATE_CODE","A4_REPORT"),
+                           ("A5_A4_V2_REQUIRED","/private/DO_NOT_PUBLISH"),
+                           ("A5_A4_V2_REQUIRED","CURRENT_A3_REVIEW"),
+                           (["A5_A4_V2_REQUIRED"],"A4_REPORT")):
+            with self.subTest(code=code,stage=stage):
+                result=a5.blocked(None,["EXISTING_REASON"])
+                result.update(blocker_code=code,blocker_stage=stage)
+                rendered=a5.render(result)
+                self.assertNotIn("Blocked stage:",rendered)
+                self.assertNotIn("DO_NOT_PUBLISH",rendered)
+                self.assertIn("Weights and cash: unavailable",rendered)
+
     def test_invalid_a4_risk_binding_cutoff_readiness_and_authority_refuse(self):
         for change in ("binding","cutoff","readiness","authority","hash","review"):
             value=copy.deepcopy(self.report);p=copy.deepcopy(self.p);policy=copy.deepcopy(self.policy)

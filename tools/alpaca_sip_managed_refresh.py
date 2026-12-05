@@ -35,6 +35,7 @@ PIN_PATHS = ("tools/alpaca_sip_managed_refresh.py", "tools/prepare_a1_managed_oh
              "tools/twelve_private_capture.py", "tools/configure_macro_research_drive.py",
              "tools/macro_history_sources.py", "tools/run_daily_market_session_gate.py",
              ".github/workflows/free_data_daily_update.yml", "requirements_github.txt")
+RECONCILIATION_PIN = "tools/reconcile_a1_managed_close.py"
 ROOT = Path(__file__).resolve().parents[1]
 MAX_STATE = 2_000_000
 JOB = "Managed A1 private OHLCV refresh"
@@ -130,6 +131,12 @@ def retained_qqq_start(control, scope):
     require(all(control["per_run_allowance"][key] <= ceiling for key, ceiling in caps.items()),
             "MANAGED_RETAINED_QQQ_LIMIT")
     return value
+
+
+def required_code_pins(control):
+    if "reviewed_close_continuation" in control:
+        return (*PIN_PATHS, RECONCILIATION_PIN)
+    return PIN_PATHS
 
 
 def benchmark_gap_recovery(control, scope):
@@ -307,7 +314,14 @@ def validate_control(control, inventory_sha, policy_sha, now):
             and managed.symbols(control.get("authorized_tickers")), "MANAGED_TICKER_SCOPE")
     scope = execution_scope(control)
     benchmark_gap_recovery(control, scope)
-    retained_qqq_start(control, scope)
+    retained_start = retained_qqq_start(control, scope)
+    if "reviewed_close_continuation" in control:
+        require(retained_start is not None and runs == 1, "MANAGED_REVIEWED_CLOSE_SCOPE")
+        from tools.reconcile_a1_managed_close import continuation_spec
+        target = continuation_spec(control["reviewed_close_continuation"])
+        through = (date.fromisoformat(target) + timedelta(days=1)).isoformat()
+        require(target >= retained_start and expected_sessions(target, through) == {target},
+                "MANAGED_REVIEWED_CLOSE_SESSION")
     first_capture_profile(control, now)
     benchmark_sessions(control)
     if "cadence" in control:
@@ -322,7 +336,7 @@ def validate_control(control, inventory_sha, policy_sha, now):
                 and sum(r["bytes"] for r in cadence["source_refs"]) <= 16 * 1024 * 1024,
                 "CADENCE_PROOF_BOUND")
     require(isinstance(control.get("deployment"), dict)
-            and set(control.get("code_pins", {})) == set(PIN_PATHS)
+            and set(control.get("code_pins", {})) == set(required_code_pins(control))
             and all(isinstance(h, str) and managed.SHA.fullmatch(h)
                     for h in control["code_pins"].values()), "MANAGED_DEPLOYMENT")
     # The actual comment ID is returned by GitHub after posting. Excluding only
@@ -359,7 +373,7 @@ def deployed_source(control, gh, context, root=ROOT):
             and context.get("attempt") == 1, "MANAGED_WORKER_CONTEXT")
     head = context.get("head")
     require(isinstance(head, str) and re.fullmatch(r"[0-9a-f]{40}", head), "MANAGED_WORKER_HEAD")
-    for path in PIN_PATHS:
+    for path in required_code_pins(control):
         require(digest(campaign.bounded_bytes(root / path, 600_000).replace(b"\r\n", b"\n"))
                 == control["code_pins"][path], "MANAGED_CODE_DRIFT")
     d = control["deployment"]
@@ -436,6 +450,23 @@ def provider_endpoint_gate(session, now):
                 earliest_request_at_utc=earliest.isoformat(),
                 delay_minutes=PROVIDER_END_DELAY_MINUTES,
                 checked_at_utc=now.isoformat())
+
+
+def capture_market_gate(control, now):
+    if control.get("benchmark_gap_recovery") is True:
+        return benchmark_gap_market_gate(now)
+    gate = managed.cadence_market_gate(now_utc=now, cadence=control.get("cadence"))
+    continuation = control.get("reviewed_close_continuation")
+    if continuation is None or not gate["ready"]:
+        return gate
+    latest = gate["session_date"]
+    target = continuation["target_session"]
+    require(target <= latest, "MANAGED_REVIEWED_CLOSE_UNSETTLED")
+    if target == latest:
+        return gate
+    # The schedule and clock remain current. The OWNER-bound, next NYSE
+    # session is still the only date this continuation can request.
+    return dict(gate, session_date=target, latest_completed_session=latest)
 
 
 def verify_final_meter(value, run, checkpoint_sha, control_sha, allowance, *, cadence=None):
@@ -980,7 +1011,8 @@ def load_cadence_roster(control, drive, now):
 
 
 def execute(control, control_sha, policy, bootstrap, history, drive, meter, context,
-            key, secret, clock=campaign.utc, meter_verifier=None, *, market_preflight):
+            key, secret, clock=campaign.utc, meter_verifier=None, *, market_preflight,
+            gh=campaign.gh_json):
     policy_tracked = set(policy["active_tickers"]) | set(policy["watch_tickers"])
     if control.get("benchmark_gap_recovery") is not True:
         require(policy_tracked <= set(control["authorized_tickers"]), "MANAGED_POLICY_SCOPE_CHANGED")
@@ -1005,6 +1037,13 @@ def execute(control, control_sha, policy, bootstrap, history, drive, meter, cont
         if parent is not None:
             previous = next(row for sha256, row in prior if sha256 == parent)
             require(previous["session"] < target, "MANAGED_RETAINED_QQQ_SESSION_REPLAY")
+    reviewed_close = None
+    collectible = tracked
+    if "reviewed_close_continuation" in control:
+        from tools.reconcile_a1_managed_close import reviewed_continuation
+        reviewed_close = reviewed_continuation(
+            drive, gh, control, bootstrap, market_preflight["session_date"], clock)
+        collectible = tracked - reviewed_close["nontrading"].keys()
     slot = len(history)
     base = dict(schema="a1-managed-run-checkpoint-v1", control_sha256=control_sha,
                 run_id=context["run_id"], slot=slot, source_sha=context["head"])
@@ -1021,6 +1060,8 @@ def execute(control, control_sha, policy, bootstrap, history, drive, meter, cont
         terminal["archival_benchmark_gap"] = dict(
             sessions=list(BENCHMARK_GAP_SESSIONS), baseline_session=BENCHMARK_GAP_PARENT,
             bootstrap_sha256=control["bootstrap_ref"]["sha256"])
+    if reviewed_close is not None:
+        terminal["reviewed_close_continuation"] = reviewed_close
     identity_kwargs = {}
     if "first_capture_identity" in control:
         terminal["first_capture_identity_evidence"] = []
@@ -1029,17 +1070,19 @@ def execute(control, control_sha, policy, bootstrap, history, drive, meter, cont
         observed = clock()
         require(observed >= campaign.utc(market_preflight["checked_at_utc"]),
                 "MANAGED_MARKET_CLOCK_REGRESSION")
-        gate = (benchmark_gap_market_gate(observed) if gap
-                else managed.cadence_market_gate(now_utc=observed, cadence=cadence))
+        gate = capture_market_gate(control, observed)
         require(gate["ready"], "MANAGED_MARKET_WINDOW")
         require(market_preflight["ready"] is True
                 and gate["session_date"] == market_preflight["session_date"],
                 "MANAGED_MARKET_SESSION_CHANGED")
         require(provider_endpoint_gate(gate["session_date"], observed)["ready"],
                 "MANAGED_PROVIDER_ENDPOINT_WINDOW")
+        if reviewed_close is not None:
+            require(observed < campaign.utc(reviewed_close["expires_at"]),
+                    "MANAGED_REVIEWED_CLOSE_EXPIRY")
         scheduling = managed.tier_schedule(roster, tracked, gate["session_date"]) if roster is not None else None
         if scheduling is None:
-            values = collect_groups(drive, meter, control, bootstrap, tracked, coverage, old_held,
+            values = collect_groups(drive, meter, control, bootstrap, collectible, coverage, old_held,
                                     gate["session_date"], key, secret, clock, **identity_kwargs)
         else:
             values = collect_groups(drive, meter, control, bootstrap, tracked, coverage, old_held,
@@ -1056,7 +1099,8 @@ def execute(control, control_sha, policy, bootstrap, history, drive, meter, cont
                 terminal["reason"] = "MANAGED_BENCHMARK_GAP_INCOMPLETE"
                 raise Refused(terminal["reason"])
         elif retained_start is not None:
-            if held or updates != dict.fromkeys(tracked, gate["session_date"]):
+            if (held or updates != dict.fromkeys(collectible, gate["session_date"])
+                    or (reviewed_close is not None and rows != 2 * len(collectible))):
                 terminal["reason"] = "MANAGED_RETAINED_QQQ_INCOMPLETE"
                 raise Refused(terminal["reason"])
         elif not updates and (scheduling is None or any(
@@ -1082,6 +1126,10 @@ def execute(control, control_sha, policy, bootstrap, history, drive, meter, cont
                             pending=len(tracked) - len(current) - len(held_in_scope),
                             outside_scope=len(policy_tracked - tracked),
                             all_tracked_same_session=policy_tracked <= current)
+    if reviewed_close is not None:
+        nontrading_count = len(reviewed_close["nontrading"])
+        session_coverage.update(official_nontrading=nontrading_count,
+                                pending=session_coverage["pending"] - nontrading_count)
     result = dict(status="REFRESH_CHECKPOINT_VERIFIED", session=terminal["session"],
                 valid_updated=len(terminal["coverage_updates"])-len(terminal["reused"]), held=len(terminal["held"]),
                 reused=len(terminal["reused"]), rows=terminal["rows"], checkpoint_sha256=stored["sha256"],
@@ -1148,8 +1196,7 @@ def run(args, *, gh=campaign.gh_json, drive_factory=OwnerDrive, clock=campaign.u
     source_history_fence(control, gh)
     observed = clock()  # metadata validation must not freeze the provider clock
     require(observed >= now, "MANAGED_MARKET_CLOCK_REGRESSION")
-    gate = (benchmark_gap_market_gate(observed) if gap
-            else managed.cadence_market_gate(now_utc=observed, cadence=control.get("cadence")))
+    gate = capture_market_gate(control, observed)
     target_sessions = benchmark_sessions(control)
     if target_sessions:
         require(gate.get("session_date") == target_sessions[-1], "MANAGED_BENCHMARK_SESSION_CHANGED")
@@ -1188,7 +1235,7 @@ def run(args, *, gh=campaign.gh_json, drive_factory=OwnerDrive, clock=campaign.u
             bootstrap = rights_and_bootstrap(control, drive)
             result = execute(control, control_sha, policy, bootstrap, history, drive, meter, ctx,
                              key, secret, clock, final_meter_reader(gh, control, control_sha, deadline, clock),
-                             market_preflight=gate)
+                             market_preflight=gate, gh=gh)
         meter.finish("COMPLETE")
         result.update(provider_requests=meter.used["provider_gets"],
                       measured_usage=dict(meter.used), reserved_usage=control["per_run_allowance"],

@@ -16,13 +16,15 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0,str(ROOT))
 
 from research.multi_asset_v1 import runtime
-from research.multi_asset_v1.contracts import (digest, require, number, stamp, registry_rows,
+from research.multi_asset_v1.contracts import (ContractError, digest, require, number, stamp, registry_rows,
     a5_context_profile, baseline_risk, A5_STRICT_A4, A5_STOCK_BASELINE)
 from tools import chameleon_market_context_v2 as context
 
 SCHEMA="a5-model-portfolio-proposal-v1"
 SAFETY=dict(mode="MODEL_PORTFOLIO",accepted_target_written=False,orders_generated=False,
             actual_holdings_claimed=False,ledger_mutation_allowed=False,production_activation_allowed=False)
+BLOCKER_STAGE_BY_CODE={"A5_CURRENT_A3_GRAPH_REQUIRED":"CURRENT_A3_REVIEW",
+                      "A5_A4_V2_REQUIRED":"A4_REPORT"}
 
 
 def seal(value):
@@ -30,7 +32,7 @@ def seal(value):
     return value
 
 
-def blocked(cutoff, reasons, *, profile=A5_STRICT_A4):
+def blocked(cutoff, reasons, *, profile=A5_STRICT_A4, error=None):
     routes=[dict(owner="A1",need="CURRENT_PRICE_IDENTITY_AND_ORIGINALS"),
             dict(owner="A3",need="CURRENT_REVIEWED_ORIGINAL_NET_ER")]
     if profile != A5_STOCK_BASELINE:
@@ -40,6 +42,11 @@ def blocked(cutoff, reasons, *, profile=A5_STRICT_A4):
         changes=[],reasons=reasons,owner_routes=routes,**SAFETY)
     if profile == A5_STOCK_BASELINE:
         value.update(a5_context_profile=profile,a4_connected=False)
+    # Publish only reviewed contract codes; never stringify arbitrary failures.
+    if type(error) is ContractError and len(error.args)==1:
+        code=error.args[0]
+        if type(code) is str and code in BLOCKER_STAGE_BY_CODE:
+            value.update(blocker_stage=BLOCKER_STAGE_BY_CODE[code],blocker_code=code)
     return seal(value)
 
 
@@ -569,10 +576,10 @@ def build_model_proposal(payload, registry, policy, report, *, artifact_resolver
             original_report=json_ref(review_root,request["inputs"]["regime"],8*1024**2)
             require(digest(original_report)==digest(report),"A5_A4_NOT_ORIGINAL_REVIEWED_REPORT")
         return _explain_result(result,payload["risk"],report,previous=previous,policy=policy)
-    except (ValueError,KeyError,TypeError,OSError,OverflowError,RecursionError):
+    except (ValueError,KeyError,TypeError,OSError,OverflowError,RecursionError) as exc:
         reason=("CURRENT_A3_A6_BASELINE_RISK_OR_NATIVE_PROPOSAL_NOT_VERIFIED"
                 if selected==A5_STOCK_BASELINE else "CURRENT_A3_A4_A6_RISK_OR_NATIVE_PROPOSAL_NOT_VERIFIED")
-        return blocked(cutoff,[reason],profile=selected)
+        return blocked(cutoff,[reason],profile=selected,error=exc)
 
 
 def pinned_inputs(root, request, expected_policy_sha256):
@@ -611,6 +618,9 @@ def render(proposal):
     if proposal.get("a5_context_profile")==A5_STOCK_BASELINE:
         lines += ["", "Context: stock/cash baseline; A4 disconnected and market regime not assessed."]
     if proposal["status"]=="BLOCKED":
+        code=proposal.get("blocker_code")
+        if type(code) is str and code in BLOCKER_STAGE_BY_CODE and proposal.get("blocker_stage")==BLOCKER_STAGE_BY_CODE[code]:
+            lines += ["", "Blocked stage: "+BLOCKER_STAGE_BY_CODE[code]+" · "+code]
         return "\n".join(lines+["", "Weights and cash: unavailable until original inputs and independent review pass.","",*proposal["reasons"],""])
     lines += ["", "| Security | Weight | Change vs previous model | Reasons |", "| --- | ---: | ---: | --- |"]
     for r in proposal["changes"]:

@@ -2,6 +2,7 @@
 """No-network regressions for daily research provenance and stale inputs."""
 from __future__ import annotations
 
+import base64
 import copy
 import csv
 import hashlib
@@ -552,6 +553,170 @@ class ForwardContextTests(unittest.TestCase):
 
     def collect(self, key, feed):
         return monitor.collect_source(feed, key, feed.spec, CONTRACT, now=NOW, session=self.session)
+
+    class RetainedPrecheckFeed(Feed):
+        """Original public 297B ZIP; no network, with a fixture repository ID.
+
+        Run, attempt, head, jobs, artifact and clocks are retained from run
+        47242050671. Repository ID 100 is a local identity-check fixture only.
+        """
+        def __init__(self, report=None):
+            super().__init__("a1_forward", {"result": {}}, conclusion="failure")
+            self.run.update(id=47242050671, head_sha="b7788372800d2d7662459d4ff7da3151bdb547a2",
+                created_at="2026-12-04T01:16:54Z", updated_at="2026-12-04T01:27:32Z",
+                html_url="https://github.com/wscha231/r1000-quant-engine/actions/runs/47242050671")
+            self.raw = base64.b64decode(
+                "UEsDBBQACAAIANsKhF0AAAAAAAAAAAAAAAATAAAAbWFuYWdlZF9yZXN1bHQuanNvbl3M0QqCMBSA4XufYuy6J/DOdMioJpgJXY01j3Rg7sg2g4jePfQm6vrn+18ZY9ySc2ATktfgzc3BwHM2Ghdht2aw5GlCq82S7hQwPX/yjEk/IOCIfy6AieR5zvipUEUtKi1VJ9peKKlqfW4ubSl0UXayl92VbyTSEixoM0wYI274+4vJpCWuv/2xKQ+i4tk7+wBQSwcIADMYm5EAAADBAAAAUEsBAi0DFAAIAAgA2wqEXQAzGJuRAAAAwQAAABMAAAAAAAAAAAAgAICBAAAAAG1hbmFnZWRfcmVzdWx0Lmpzb25QSwUGAAAAAAEAAQBBAAAA0gAAAAAA",
+                validate=True)
+            if (len(self.raw) != 297 or hashlib.sha256(self.raw).hexdigest()
+                    != "c8ea2854ba26d67dfae15f9189b904056e19c948261cc62bded18c83996f486b"):
+                raise ValueError("retained_precheck_fixture_digest_mismatch")
+            if report is not None:
+                handle = io.BytesIO()
+                with zipfile.ZipFile(handle, "w", compression=zipfile.ZIP_DEFLATED) as archive:
+                    archive.writestr("managed_result.json", json.dumps(report))
+                self.raw = handle.getvalue()
+            self.actual_digest = "sha256:" + hashlib.sha256(self.raw).hexdigest()
+            self.artifact.update(id=15791569093, name="a1-managed-ohlcv-47242050671",
+                digest=self.actual_digest, size_in_bytes=len(self.raw), created_at="2026-12-04T01:22:55Z",
+                workflow_run=dict(id=self.run["id"], head_sha=self.run["head_sha"],
+                    head_branch="master", repository_id=100, head_repository_id=100))
+            self.set_jobs(managed="failure")
+            self.jobs[0]["id"], self.jobs[1]["id"] = 144735204851, 144735205659
+
+        def json(self, path):
+            self.calls.append(path)
+            if path == f"/actions/workflows/{self.spec['workflow']}/runs?branch=master&per_page=30":
+                return {"workflow_runs": [self.run]}
+            if path == f"/actions/runs/{self.run['id']}/attempts/{self.run['run_attempt']}/jobs?per_page=100":
+                return {"total_count": len(self.jobs), "jobs": self.jobs}
+            if path == f"/actions/runs/{self.run['id']}/artifacts?per_page=100":
+                return {"total_count": 0 if self.artifact is None else self.artifact_count,
+                        "artifacts": [] if self.artifact is None else [self.artifact]}
+            raise AssertionError("unexpected read-only GitHub route")
+
+        def archive(self, artifact_id, destination, limit):
+            self.calls.append(("archive", artifact_id, limit))
+            if artifact_id != 15791569093 or len(self.raw) > limit:
+                raise AssertionError("unexpected retained artifact download")
+            destination.write_bytes(self.raw)
+            return self.actual_digest
+
+    def collect_retained_precheck(self, feed=None):
+        feed = feed or self.RetainedPrecheckFeed()
+        return monitor.collect_source(feed, "a1_forward", feed.spec, CONTRACT,
+            now=monitor.timestamp("2026-12-04T02:43:39.301636+00:00"), session="2026-12-03")
+
+    def assert_no_precheck_diagnostic(self, source):
+        view = monitor.forward_a1_context(source, "2026-12-03")["managed_generation"]
+        self.assertNotIn("diagnostic_original_blocker", view)
+        self.assertNotIn("diagnostic_stage", view)
+        self.assertIsNone(view["session"])
+        self.assertIsNone(view["checkpoint_sha256"])
+
+    def test_retained_precheck_reason_is_diagnostic_without_meter_or_authority(self):
+        source = self.collect_retained_precheck()
+        before = copy.deepcopy(source)
+        self.assertEqual(source["files"]["result"], dict(member="managed_result.json", bytes=193,
+            sha256="881db37d8ff3e0707244036389cddba289e2a8be3e59714ea0de1bbc8ad25e2c"))
+        self.assertEqual(source["missing_members"], ["meter"])
+        view = monitor.forward_a1_context(source, "2026-12-03")
+        self.assertEqual(view["managed_generation"], {
+            "status": "MANAGED_EVIDENCE_UNVERIFIED", "job": source["jobs"]["managed_refresh"],
+            "session": None, "checkpoint_sha256": None, "reason": None,
+            "diagnostic_original_blocker": "MANAGED_INTERVENING_SOURCE_ACTIVITY",
+            "diagnostic_stage": "A1_MANAGED_PRECHECK_REPORTED_ONLY"})
+        self.assertEqual(view["proxy_validation"]["status"], "JOB_METADATA_ONLY")
+        self.assertEqual(source, before)
+        # No completion, zero-usage, freshness or ACK fields are manufactured.
+        for field in ("source_admission", "pit_verified", "economic_authority"):
+            self.assertIs(source["data"]["result"][field], False)
+        self.assertNotIn("_a1_precheck_diagnostic_binding", json.dumps(view))
+        report = monitor.evaluate({"a1_forward": source}, "2026-12-03",
+            monitor.timestamp("2026-12-04T02:43:39.301636+00:00"), CONTRACT)
+        for rendered in (monitor.render(report), monitor.render_html(report)):
+            self.assertIn("MANAGED_INTERVENING_SOURCE_ACTIVITY", rendered)
+            self.assertIn("A1_MANAGED_PRECHECK_REPORTED_ONLY", rendered)
+
+    def test_precheck_diagnostic_requires_original_collection_witness(self):
+        for action in ("missing_witness", "changed_witness", "unverified_archive", "missing_artifact"):
+            with self.subTest(action=action):
+                source = self.collect_retained_precheck()
+                if action == "missing_witness":
+                    source["data"].pop("_a1_precheck_diagnostic_binding", None)
+                elif action == "changed_witness":
+                    source["data"]["_a1_precheck_diagnostic_binding"] = "0" * 64
+                elif action == "unverified_archive":
+                    source["artifact_hash_verified"] = False
+                else:
+                    source.pop("artifact")
+                self.assert_no_precheck_diagnostic(source)
+
+    def test_precheck_diagnostic_refuses_changed_metadata_after_collection(self):
+        mutations = [
+            (("run", "id"), 47242050672), (("run", "run_attempt"), 2),
+            (("run", "run_attempt"), True), (("run", "head_sha"), "a" * 40),
+            (("artifact", "id"), 1), (("artifact", "digest"), "sha256:" + "a" * 64),
+            (("artifact", "name"), "a1-managed-ohlcv-1"), (("artifact", "expired"), True),
+            (("files", "result", "member"), "other.json"),
+            (("files", "result", "sha256"), "b" * 64), (("files", "result", "bytes"), 194),
+            (("jobs", "managed_refresh", "id"), 1),
+            (("jobs", "managed_refresh", "conclusion"), "success"),
+            (("metadata_collected_at",), "2026-12-04T02:44:39Z"),
+            (("data", "result", "collection_enabled"), True),
+            (("data", "result", "source_admission"), 0),
+            (("source",), "other_source"), (("status",), "VERIFIED_ARTIFACT"),
+        ]
+        for path, value in mutations:
+            with self.subTest(path=path, value=value):
+                source = self.collect_retained_precheck()
+                target = source
+                for key in path[:-1]:
+                    target = target[key]
+                target[path[-1]] = value
+                self.assert_no_precheck_diagnostic(source)
+
+    def test_precheck_diagnostic_refuses_unverified_transport_and_run_attempt(self):
+        for action in ("missing", "digest", "identity", "attempt", "job", "clock", "expired"):
+            with self.subTest(action=action):
+                feed = self.RetainedPrecheckFeed()
+                if action == "missing":
+                    feed.artifact = None
+                elif action == "digest":
+                    feed.artifact["digest"] = "sha256:" + "0" * 64
+                elif action == "identity":
+                    feed.artifact["workflow_run"]["head_sha"] = "0" * 40
+                elif action == "attempt":
+                    feed.run["run_attempt"] = 2
+                    for job in feed.jobs:
+                        job["run_attempt"] = 2
+                elif action == "job":
+                    feed.jobs[1]["run_id"] = 1
+                elif action == "clock":
+                    feed.artifact["created_at"] = "2026-12-05T01:22:55Z"
+                else:
+                    feed.artifact["expired"] = True
+                source = self.collect_retained_precheck(feed)
+                self.assert_no_precheck_diagnostic(source)
+                self.assertIsNot(source.get("artifact_hash_verified"), True)
+
+    def test_precheck_diagnostic_never_echoes_unknown_reason_or_open_authority(self):
+        original = self.collect_retained_precheck()["data"]["result"]
+        changes = [("reason", reason) for reason in (
+            "UNKNOWN_UPPERCASE_REASON", "https://secret.invalid/?token=PRIVATE_SENTINEL",
+            "MANAGED_INTERVENING_SOURCE_ACTIVITY\nPRIVATE_SENTINEL", None)]
+        changes += [(field, value) for field in
+                    ("collection_enabled", "source_admission", "pit_verified", "economic_authority")
+                    for value in (True, 0)]
+        changes.append(("status", "REFRESH_CHECKPOINT_VERIFIED"))
+        for field, value in changes:
+            with self.subTest(field=field, value=value):
+                report = dict(original)
+                report[field] = value
+                source = self.collect_retained_precheck(self.RetainedPrecheckFeed(report))
+                self.assertIs(source.get("artifact_hash_verified"), True)
+                self.assert_no_precheck_diagnostic(source)
+                self.assertNotIn("PRIVATE_SENTINEL", json.dumps(monitor.forward_a1_context(source, "2026-12-03")))
 
     def test_a4_verified_vix_only_run_does_not_shadow_failed_monitor(self):
         class ProbeFeed(self.Feed):
