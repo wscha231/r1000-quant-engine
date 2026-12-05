@@ -431,6 +431,11 @@ def collect_source(client: GitHub, key: str, spec: dict, contract: dict, *, now=
         result["missing_members"] = sorted(set(members) - set(result["data"]) - optional)
         if run.get("conclusion") == "success":
             result["status"] = "MISSING_CONTRACT_MEMBERS" if result["missing_members"] else "VERIFIED_ARTIFACT"
+        if key == "a1_forward":
+            binding = _a1_precheck_diagnostic_binding(result)
+            if binding is not None:
+                # Internal witness from the verified archive read, not an admission.
+                result["data"]["_a1_precheck_diagnostic_binding"] = binding
     except Exception as exc:
         price = result["data"].get("price_receipt")
         result["status"] = "BLOCKED_SOURCE"
@@ -454,6 +459,48 @@ def completed_session(now: datetime) -> str:
     return str(completed.index[-1].date())
 
 
+def _a1_precheck_diagnostic_binding(source: dict) -> str | None:
+    """Bind one known precheck reason to collect_source's original evidence.
+
+    This internal consistency witness is not authentication for arbitrary callers,
+    a final meter, usage accounting, a current checkpoint, or a consumer ACK.
+    """
+    try:
+        data, run, artifact = source["data"], source["run"], source["artifact"]
+        report, job, member = data["result"], source["jobs"]["managed_refresh"], source["files"]["result"]
+        if (source.get("source") != "a1_forward" or source.get("status") != "UPSTREAM_FAILED"
+                or source.get("artifact_hash_verified") is not True or "meter" in data
+                or source.get("missing_members") != ["meter"]
+                or run.get("status") != "completed" or run.get("conclusion") != "failure"
+                or type(run.get("id")) is not int or run["id"] <= 0
+                or type(run.get("run_attempt")) is not int or run["run_attempt"] != 1
+                or not re.fullmatch(r"[a-f0-9]{40}", run.get("head_sha") or "")
+                or job.get("status") != "completed" or job.get("conclusion") != "failure"
+                or type(job.get("id")) is not int or job["id"] <= 0
+                or type(artifact.get("id")) is not int or artifact["id"] <= 0
+                or artifact.get("name") != f"a1-managed-ohlcv-{run['id']}"
+                or artifact.get("expired") is not False
+                or type(artifact.get("size_in_bytes")) is not int or not 0 < artifact["size_in_bytes"] <= 150_000
+                or not re.fullmatch(r"sha256:[a-f0-9]{64}", artifact.get("digest") or "")
+                or member.get("member") != "managed_result.json"
+                or not re.fullmatch(r"[a-f0-9]{64}", member.get("sha256") or "")
+                or type(member.get("bytes")) is not int or not 0 < member["bytes"] <= 65_536
+                or report.get("status") != "BLOCKED"
+                or report.get("reason") != "MANAGED_INTERVENING_SOURCE_ACTIVITY"
+                or any(report.get(k) is not False for k in
+                       ("collection_enabled", "source_admission", "pit_verified", "economic_authority"))
+                or not timestamp(run["created_at"]) <= timestamp(artifact["created_at"])
+                    <= timestamp(run["updated_at"]) <= timestamp(source["metadata_collected_at"])):
+            return None
+        original = {"run": run, "artifact": artifact, "jobs": source["jobs"],
+                    "member": member, "report": report,
+                    "metadata_collected_at": source["metadata_collected_at"]}
+        return hashlib.sha256(json.dumps(original, sort_keys=True, separators=(",", ":"),
+                                         allow_nan=False).encode("utf-8")).hexdigest()
+    except (KeyError, TypeError, ValueError, AttributeError):
+        return None
+
+
 def forward_a1_context(source: dict, session: str) -> dict:
     jobs = source.get("jobs", {})
     proxy = jobs.get("proxy_validation")
@@ -465,6 +512,10 @@ def forward_a1_context(source: dict, session: str) -> dict:
     report = source.get("data", {}).get("result", {})
     meter = source.get("data", {}).get("meter", {})
     run = source.get("run", {})
+    binding = _a1_precheck_diagnostic_binding(source)
+    if binding is not None and source["data"].get("_a1_precheck_diagnostic_binding") == binding:
+        managed.update(diagnostic_original_blocker="MANAGED_INTERVENING_SOURCE_ACTIVITY",
+                       diagnostic_stage="A1_MANAGED_PRECHECK_REPORTED_ONLY")
     if not (source.get("artifact_hash_verified") is True and managed_job
             and type(run.get("run_attempt")) is int and run["run_attempt"] == 1
             and meter.get("schema") == "a1-sip-campaign-meter-v1"

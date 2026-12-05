@@ -1,5 +1,22 @@
 # Agent Shared Lessons Ledger
 
+### 2026-12-05 — Preserve a verified refusal without inventing completion
+
+- A managed Source precheck can publish its original BLOCKED result before a
+  final usage meter exists. Preserve the known refusal only after checking the
+  failed run, exact attempt/job, archive and member hashes, clocks and unchanged
+  collection witness. Keep completion, usage, freshness and admission unverified.
+- A5's current A3 review and Native A4 report gates can fail at different stages.
+  Carry only explicitly allowlisted ContractError codes through the blocked
+  proposal. Preserve null weights, original generic reasons and all no-write
+  flags; never publish arbitrary exception strings or private input locations.
+- Verify fixes through the original full modules and their registered smoke
+  programs. A selected-function harness does not prove entry-point, Git identity
+  or downstream consumer compatibility.
+- Revalidate the current readiness reuse entry when its imported monitor
+  changes. Refresh that dependency digest only; preserve historical source
+  heads, classifications, clocks and the remaining dependency closure.
+
 ### 2026-12-03 — Compare voluntary switches with feasible retention
 
 - The saved R5 case forced a 15% holding with a 30% forecast into a 4%
