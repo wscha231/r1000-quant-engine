@@ -35,6 +35,7 @@ DRIVE_ID = re.compile(r"[A-Za-z0-9_-]{10,100}")
 REPOSITORY = "wscha231/r1000-quant-engine"
 CURRENT_CONTROL = "a4-a1-current-price-control-v1"
 MAX_CONTROL = 65_536
+MAX_MANAGED_ARCHIVE = 150_000
 CURRENT_INPUTS = ("a1_price_control_file_id", "a1_price_control_sha256", "expected_price_head")
 
 
@@ -115,17 +116,31 @@ def verify_reviewed_current(drive, source_control, source_run, control, client, 
         require(path.startswith(prefix + "/"), "A4_A1_REVIEW_REPOSITORY")
         return client.json(path[len(prefix):])
 
-    def read_artifact(artifact_id):
-        with tempfile.TemporaryDirectory(prefix="a4-a1-review-proof-") as temp:
-            archive = Path(temp) / "completion.zip"
-            client.archive(artifact_id, archive, MAX_CONTROL)
-            return archive.read_bytes()
-
     source_done = timestamp(source_run["updated_at"])
     require(source_done <= cutoff, "A4_A1_REVIEW_CLOCK")
     drive.check(source_control["evidence_folder_id"], drive.root_id)
     managed.owner_grant(source_control, source_control_sha, gh, source_done)
     bootstrap = managed.rights_and_bootstrap(source_control, drive)
+    spec = source_control["reviewed_close_continuation"]
+    reconciliation.continuation_spec(spec)
+    # The Source parser recognizes the exact legacy or managed-parent format.
+    managed_parent = "parent_control" in spec
+    parent_id = spec["artifact_id"]
+    parent_sha = spec["artifact_sha256"] if managed_parent else None
+
+    def read_artifact(artifact_id):
+        limit = MAX_CONTROL
+        if managed_parent:
+            require(type(artifact_id) is int and artifact_id == parent_id, "A4_A1_REVIEW_ARTIFACT_ID")
+            limit = MAX_MANAGED_ARCHIVE
+        with tempfile.TemporaryDirectory(prefix="a4-a1-review-proof-") as temp:
+            archive = Path(temp) / "completion.zip"
+            client.archive(artifact_id, archive, limit)
+            raw = archive.read_bytes()
+        if managed_parent:
+            require(digest(raw) == parent_sha, "A4_A1_REVIEW_ARTIFACT_HASH")
+        return raw
+
     review = reconciliation.reviewed_continuation(
         drive, gh, source_control, bootstrap, control["source_session"],
         lambda: source_done, read_artifact=read_artifact)
@@ -220,7 +235,7 @@ def verify_source_completion(client, run, control, source_control_sha, nontradin
     with tempfile.TemporaryDirectory(prefix="a4-a1-managed-proof-") as temp:
         archive = Path(temp) / "managed.zip"
         try:
-            monitor.verified_artifact(client, run, artifact, 150_000,
+            monitor.verified_artifact(client, run, artifact, MAX_MANAGED_ARCHIVE,
                                       timestamp(control["created_at"]), True, archive)
             require(archive.stat().st_size == artifact["size_in_bytes"], "A4_A1_SOURCE_ARTIFACT")
             data, _ = monitor.read_members(archive, {"result": "managed_result.json",

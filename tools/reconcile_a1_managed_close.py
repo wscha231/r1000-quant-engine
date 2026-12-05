@@ -75,23 +75,31 @@ def original_meter(gh, run, request, read_artifact):
         and run["repository"]["full_name"] == managed.REPO,
         "A1_CLOSE_ORIGINAL_RUN",
     )
+    result, meter = managed_run_artifact(
+        gh, run, request["original_artifact_id"], request["original_artifact_sha256"], read_artifact)
+    require(result.get("reason") == REASON and result.get("status") == "BLOCKED", "A1_CLOSE_ORIGINAL_REASON")
+    return meter
+
+
+def managed_run_artifact(gh, run, artifact_id, artifact_sha, read_artifact):
     manifest = gh(f"{REPO}/actions/runs/{run['id']}/artifacts?per_page=100")
     artifacts = manifest["artifacts"]
     matches = [item for item in artifacts if item.get("name") == f"a1-managed-ohlcv-{run['id']}"]
     require(manifest["total_count"] == len(artifacts) <= 100 and len(matches) == 1, "A1_CLOSE_ORIGINAL_ARTIFACT")
     item = matches[0]
-    require(item["id"] == request["original_artifact_id"] and item.get("expired") is False
+    require(item["id"] == artifact_id and item.get("expired") is False
             and 0 < item["size_in_bytes"] <= 150_000
-            and item.get("digest") == "sha256:" + request["original_artifact_sha256"], "A1_CLOSE_ORIGINAL_ARTIFACT")
+            and item.get("digest") == "sha256:" + artifact_sha, "A1_CLOSE_ORIGINAL_ARTIFACT")
     raw = read_artifact(item["id"])
-    require(0 < len(raw) <= 150_000 and digest(raw) == request["original_artifact_sha256"], "A1_CLOSE_METER_HASH")
-    with zipfile.ZipFile(io.BytesIO(raw)) as archive:
-        entries = archive.infolist()
-        require(len(entries) == 2 and {x.filename for x in entries} == {"managed_meter.json", "managed_result.json"}
-                and all(0 < x.file_size < 65_536 for x in entries), "A1_CLOSE_METER_ARCHIVE")
-        result = decode(archive.read("managed_result.json"))
-        require(result.get("reason") == REASON and result.get("status") == "BLOCKED", "A1_CLOSE_ORIGINAL_REASON")
-        return decode(archive.read("managed_meter.json"))
+    require(len(raw) == item["size_in_bytes"] and digest(raw) == artifact_sha, "A1_CLOSE_METER_HASH")
+    try:
+        with zipfile.ZipFile(io.BytesIO(raw)) as archive:
+            entries = archive.infolist()
+            require(len(entries) == 2 and {x.filename for x in entries} == {"managed_meter.json", "managed_result.json"}
+                    and all(0 < x.file_size < 65_536 for x in entries), "A1_CLOSE_METER_ARCHIVE")
+            return decode(archive.read("managed_result.json")), decode(archive.read("managed_meter.json"))
+    except zipfile.BadZipFile:
+        raise Refused("A1_CLOSE_METER_ARCHIVE") from None
 
 
 def verify_origin(control, request, reserve, terminal, meter, run):
@@ -231,10 +239,15 @@ def fetch_artifact(artifact_id):
         return stream.read(150_001)
 
 
+COMPLETE_PARENT_REFS = ("parent_control", "parent_reservation", "parent_checkpoint")
+
+
 def continuation_spec(spec):
-    refs = ("request", "completion", "target_lifecycle")
-    fields = {"artifact_id", "target_session", *refs}
-    require(isinstance(spec, dict) and set(spec) == fields, "MANAGED_REVIEWED_CLOSE_SCOPE")
+    legacy_refs = ("request", "completion", "target_lifecycle")
+    common = {"artifact_id", "target_session", "target_lifecycle"}
+    legacy = common | {"request", "completion"}
+    complete = common | {*COMPLETE_PARENT_REFS, "artifact_sha256"}
+    require(isinstance(spec, dict) and set(spec) in (legacy, complete), "MANAGED_REVIEWED_CLOSE_SCOPE")
     managed.integer(spec["artifact_id"], 1, 2**53 - 1, "MANAGED_REVIEWED_CLOSE_ARTIFACT")
     target = spec["target_session"]
     require(isinstance(target, str) and re.fullmatch(r"\d{4}-\d{2}-\d{2}", target),
@@ -243,8 +256,14 @@ def continuation_spec(spec):
         date.fromisoformat(target)
     except ValueError:
         raise Refused("MANAGED_REVIEWED_CLOSE_SESSION") from None
-    for key in refs:
-        managed.reference(spec[key], 65_536)
+    if "parent_control" in spec:
+        require(isinstance(spec["artifact_sha256"], str) and SHA256.fullmatch(spec["artifact_sha256"]),
+                "MANAGED_REVIEWED_CLOSE_ARTIFACT")
+        for key in (*COMPLETE_PARENT_REFS, "target_lifecycle"):
+            managed.reference(spec[key], managed.MAX_STATE if key == "parent_checkpoint" else 65_536)
+    else:
+        for key in legacy_refs:
+            managed.reference(spec[key], 65_536)
     return target
 
 
@@ -280,10 +299,157 @@ def hosted_completion(gh, spec, evidence, read_artifact):
     return utc(run["updated_at"])
 
 
+def continuation_accounting(control, original, gh, parent_run_id):
+    allowance = original["per_run_allowance"]
+    reserve = dict(allowance, active_seconds=managed.JOB_RESERVATION_SECONDS, dispatches=1)
+    query = urlencode(dict(created=">=" + original["not_before"], per_page=100))
+    history = gh(f"{REPO}/actions/workflows/{managed.WORKFLOW}/runs?{query}")
+    runs = history["workflow_runs"]
+    prior = [run for run in runs if utc(run["created_at"]) < utc(control["not_before"])]
+    require(history["total_count"] == len(runs) <= 100
+            and len({run["id"] for run in runs}) == len(runs)
+            and any(run["id"] == parent_run_id for run in prior)
+            and all(run["status"] == "completed" and run["run_attempt"] == 1
+                    and run["head_branch"] == "master" and run["event"] in {"schedule", "workflow_dispatch"}
+                    for run in prior), "MANAGED_REVIEWED_CLOSE_ACCOUNTING")
+    require(all(control["opening_usage"][key] >= original["opening_usage"][key] + len(prior) * reserve[key]
+                and control["cumulative_ceiling"][key] <= original["cumulative_ceiling"][key]
+                for key in managed.TOTAL_KEYS)
+            and all(control["per_run_allowance"][key] <= allowance[key] for key in managed.KEYS),
+            "MANAGED_REVIEWED_CLOSE_ACCOUNTING")
+
+
+def complete_parent_groups(terminal, observed):
+    day = terminal["session"]
+    end = (date.fromisoformat(day) + timedelta(days=1)).isoformat()
+    groups, found, validated_starts = [], set(), set()
+    for entry in terminal["receipts"]:
+        hint, refs = entry["capture_membership_hint"], entry["objects"]
+        names = hint["symbols"]
+        require(isinstance(names, list) and 1 <= len(names) <= managed.capture.GROUP_SIZE
+                and len(names) == len(set(names)) and not (found & set(names))
+                and names == hint["collected"] and not hint["no_bars"]
+                and len(refs) == 3 and hint["capture_receipt_sha256"] == refs[-1]["sha256"]
+                and hint["end"] == end, "MANAGED_COMPLETE_PARENT_GRID")
+        start = hint["start"]
+        if start not in validated_starts:
+            require(managed.expected_sessions(start, end) == {day}, "MANAGED_COMPLETE_PARENT_GRID")
+            validated_starts.add(start)
+        groups.append({"provider": "alpaca_sip", "symbols": names, "receipt": refs[-1]})
+        found.update(names)
+    require(found == observed, "MANAGED_COMPLETE_PARENT_GRID")
+    return groups
+
+
+def complete_parent(gh, original, reservation, terminal, spec, read_artifact):
+    run_id = managed.integer(terminal.get("run_id"), 1, 2**53 - 1, "MANAGED_COMPLETE_PARENT_RUN")
+    run = gh(f"{REPO}/actions/runs/{run_id}")
+    require(run.get("id") == run_id and run.get("status") == "completed" and run.get("conclusion") == "success"
+            and run.get("run_attempt") == 1 and run.get("event") in {"schedule", "workflow_dispatch"}
+            and run.get("head_branch") == "master" and run.get("path") == ".github/workflows/free_data_daily_update.yml"
+            and run["repository"]["full_name"] == managed.REPO and run["head_repository"]["full_name"] == managed.REPO,
+            "MANAGED_COMPLETE_PARENT_RUN")
+    jobs = gh(f"{REPO}/actions/runs/{run_id}/jobs?per_page=100")
+    matches = [job for job in jobs["jobs"] if job.get("name") == managed.JOB]
+    require(jobs["total_count"] == len(jobs["jobs"]) <= 100 and len(matches) == 1
+            and matches[0].get("status") == "completed" and matches[0].get("conclusion") == "success",
+            "MANAGED_COMPLETE_PARENT_JOB")
+    digest_control = managed.sha({key: value for key, value in original.items() if key != "approval_reference"})
+    started, finished = utc(run["created_at"]), utc(run["updated_at"])
+    managed.owner_grant(original, digest_control, gh, started)
+    identity = {"schema": "a1-managed-run-checkpoint-v1", "run_id": run_id,
+                "source_sha": run["head_sha"], "control_sha256": digest_control}
+    require(all(all(record.get(k) == v for k, v in identity.items()) for record in (reservation, terminal))
+            and reservation["state"] == "RESERVED" and terminal["state"] == "COMPLETE"
+            and terminal.get("reason") is None and terminal["slot"] == reservation["slot"]
+            and terminal["parent_sha256"] == spec["parent_reservation"]["sha256"]
+            and reservation["reserved_allowance"] == original["per_run_allowance"]
+            and utc(original["not_before"]) <= started <= utc(reservation["created_at"])
+                <= utc(terminal["completed_at"]) <= finished
+            and utc(terminal["completed_at"]) < utc(original["expires_at"]), "MANAGED_COMPLETE_PARENT_JOURNAL")
+    result, meter = managed_run_artifact(gh, run, spec["artifact_id"], spec["artifact_sha256"], read_artifact)
+    checkpoint = spec["parent_checkpoint"]["sha256"]
+    managed.verify_final_meter(meter, run, checkpoint, digest_control, original["per_run_allowance"])
+    scope = managed.execution_scope(original)
+    observed = set(terminal["coverage_updates"])
+    absent = scope - observed
+    count = len(observed)
+    coverage = result.get("session_coverage", {})
+    require(len(scope) == 608 and {"SPY", "QQQ"} <= observed <= scope and len(absent) in (0, 2)
+            and terminal["coverage_updates"] == dict.fromkeys(observed, terminal["session"])
+            and not terminal["held"] and not terminal["reused"] and terminal["rows"] == 2 * count
+            and result.get("status") == "REFRESH_CHECKPOINT_VERIFIED" and result.get("session") == terminal["session"]
+            and result.get("checkpoint_sha256") == checkpoint and result.get("rows") == terminal["rows"]
+            and all(coverage.get(k) == v for k, v in (("execution_scoped", 608), ("current", count),
+                                                     ("held", 0), ("pending", 0)))
+            and coverage.get("official_nontrading", 0) == len(absent), "MANAGED_COMPLETE_PARENT_COVERAGE")
+    return complete_parent_groups(terminal, observed), absent, finished
+
+
+def reviewed_complete_continuation(drive, gh, control, bootstrap, session, clock, read_artifact):
+    spec = control["reviewed_close_continuation"]
+    folder = control["evidence_folder_id"]
+    original = decode(managed.private_bytes(drive, folder, spec["parent_control"], 65_536))
+    scope = managed.execution_scope(control)
+    require(original.get("schema") == managed.SCHEMA and original.get("repository") == managed.REPO
+            and scope == managed.execution_scope(original)
+            and all(control[key] == original[key] for key in (
+                "credential_binding", "owner_sha256", "private_root_folder_id", "private_data_folder_id",
+                "evidence_folder_id", "inventory_sha256", "rights_ref", "private_noncommercial",
+                "supplier_rights_verified", "source_admission")), "MANAGED_REVIEWED_CLOSE_SCOPE")
+    journal = original["journal_folder_id"]
+    require(journal != control["journal_folder_id"], "MANAGED_COMPLETE_PARENT_JOURNAL")
+    drive.check(journal, drive.root_id)
+    reserve = decode(managed.private_bytes(drive, journal, spec["parent_reservation"], 65_536))
+    terminal = decode(managed.private_bytes(drive, journal, spec["parent_checkpoint"], managed.MAX_STATE))
+    day = terminal["session"]
+    end = (date.fromisoformat(session) + timedelta(days=1)).isoformat()
+    require(day < session and managed.expected_sessions(day, end) == {day, session}, "MANAGED_REVIEWED_CLOSE_SESSION")
+    groups, absent, available = complete_parent(gh, original, reserve, terminal, spec, read_artifact)
+    continuation_accounting(control, original, gh, terminal["run_id"])
+    require(bootstrap["groups"] == groups, "MANAGED_REVIEWED_CLOSE_BOOTSTRAP")
+    # Same suspended securities can continue only with a separate official witness for each date.
+    # A changed partition needs its own admission path.
+    earlier_spec = original.get("reviewed_close_continuation", {})
+    earlier = terminal.get("reviewed_close_continuation", {})
+    require(len(absent) == 2 and earlier_spec.get("target_session") == day,
+            "MANAGED_COMPLETE_PARENT_NONTRADING")
+    earlier_ref = earlier_spec["target_lifecycle"]
+    earlier_witness = decode(managed.private_bytes(drive, folder, earlier_ref, 65_536))
+    prior = earlier_witness.get("lifecycle", {})
+    require(earlier_witness.get("schema") == "a1-managed-close-continuation-lifecycle-v1"
+            and earlier_witness.get("session") == earlier.get("target_session") == day
+            and earlier_ref["sha256"] == earlier.get("target_lifecycle_sha256")
+            and isinstance(prior, dict) and set(prior) == absent and earlier.get("nontrading") == prior
+            and utc(earlier_witness["observed_at"]) <= utc(terminal["completed_at"])
+                < utc(original["expires_at"]) <= utc(earlier_witness["expires_at"]),
+            "MANAGED_COMPLETE_PARENT_NONTRADING")
+    verify_suspension_evidence(prior, day)
+    target = decode(managed.private_bytes(drive, folder, spec["target_lifecycle"], 65_536))
+    names = target.get("lifecycle", {})
+    require(target.get("schema") == "a1-managed-close-continuation-lifecycle-v1"
+            and target.get("session") == session and isinstance(names, dict) and set(names) == absent,
+            "MANAGED_REVIEWED_CLOSE_MEMBER")
+    verify_suspension_evidence(names, session)
+    require(all(names[ticker]["issuer_cik"] == prior[ticker]["issuer_cik"]
+                and names[ticker].get("venue") in {"NYSE", "Nasdaq"}
+                and names[ticker]["venue"] == prior[ticker].get("venue") for ticker in absent),
+            "MANAGED_REVIEWED_CLOSE_MEMBER")
+    expiry = utc(target["expires_at"])
+    require(available <= utc(control["not_before"])
+            and utc(target["observed_at"]) <= clock() < utc(control["expires_at"]) <= expiry,
+            "MANAGED_REVIEWED_CLOSE_EXPIRY")
+    return dict(baseline_session=day, target_session=session, completion_sha256=spec["parent_checkpoint"]["sha256"],
+                target_lifecycle_sha256=spec["target_lifecycle"]["sha256"], expires_at=expiry.isoformat(),
+                nontrading=names)
+
+
 def reviewed_continuation(drive, gh, control, bootstrap, session, clock, read_artifact=fetch_artifact):
     """Rebind a published close and a separately approved next-session suspension witness."""
     spec = control["reviewed_close_continuation"]
     require(continuation_spec(spec) == session, "MANAGED_REVIEWED_CLOSE_SESSION")
+    if "parent_control" in spec:
+        return reviewed_complete_continuation(drive, gh, control, bootstrap, session, clock, read_artifact)
     folder = control["evidence_folder_id"]
     evidence, request, target = [
         decode(managed.private_bytes(drive, folder, spec[key], 65_536))
@@ -317,24 +483,7 @@ def reviewed_continuation(drive, gh, control, bootstrap, session, clock, read_ar
             "MANAGED_REVIEWED_CLOSE_SCOPE")
     allowance = evidence["original_reserved_allowance"]
     require(allowance == original["per_run_allowance"], "MANAGED_REVIEWED_CLOSE_ACCOUNTING")
-    reserve = dict(allowance, active_seconds=managed.JOB_RESERVATION_SECONDS, dispatches=1)
-    history_query = urlencode(dict(created=">=" + original["not_before"], per_page=100))
-    history = gh(f"{REPO}/actions/workflows/{managed.WORKFLOW}/runs?{history_query}")
-    runs = history["workflow_runs"]
-    prior_runs = [run for run in runs if utc(run["created_at"]) < utc(control["not_before"])]
-    require(history["total_count"] == len(runs) <= 100
-            and len({run["id"] for run in runs}) == len(runs)
-            and any(run["id"] == evidence["original_run_id"] for run in prior_runs)
-            and all(run["status"] == "completed" and run["run_attempt"] == 1
-                    and run["head_branch"] == "master" and run["event"] in {"schedule", "workflow_dispatch"}
-                    for run in prior_runs), "MANAGED_REVIEWED_CLOSE_ACCOUNTING")
-    # The original opening includes earlier slots. Carry this run and every
-    # intervening slot at the full allowance through to the new opening.
-    require(all(control["opening_usage"][key] >= original["opening_usage"][key] + len(prior_runs) * reserve[key]
-                and control["cumulative_ceiling"][key] <= original["cumulative_ceiling"][key]
-                for key in managed.TOTAL_KEYS)
-            and all(control["per_run_allowance"][key] <= allowance[key] for key in managed.KEYS),
-            "MANAGED_REVIEWED_CLOSE_ACCOUNTING")
+    continuation_accounting(control, original, gh, evidence["original_run_id"])
     drive.check(original["journal_folder_id"], drive.root_id)
     terminal = decode(managed.private_bytes(drive, original["journal_folder_id"], request["terminal"]))
     audit = decode(managed.private_bytes(drive, folder, request["lifecycle_audit"], 65_536))

@@ -879,6 +879,78 @@ class A1PriceMonitorTests(unittest.TestCase):
                 self.assertEqual(f["writes"],[])
 
 
+
+    def test_reviewed_parent_archive_limit_stays_bound_to_managed_spec(self):
+        from tools import reconcile_a1_managed_close as reconciliation
+
+        legacy_keys = {"artifact_id", "target_session", "target_lifecycle", "request", "completion"}
+        managed_keys = {"artifact_id", "artifact_sha256", "target_session", "target_lifecycle",
+                        "parent_control", "parent_reservation", "parent_checkpoint"}
+
+        for kind, size, altered, wrong_id, reason in (
+            ("managed", 80_248, False, False, None),
+            ("managed", 150_000, False, False, None),
+            ("managed", 150_001, False, False, "artifact_size_limit"),
+            ("legacy", 65_537, False, False, "artifact_size_limit"),
+            ("managed", 80_248, True, False, "A4_A1_REVIEW_ARTIFACT_HASH"),
+            ("managed", 80_248, False, True, "A4_A1_REVIEW_ARTIFACT_ID"),
+        ):
+            with self.subTest(kind=kind, size=size, altered=altered, wrong_id=wrong_id):
+                fixture = self.reviewed_current_fixture()
+                original = fixture["source_control"]
+                legacy = original["reviewed_close_continuation"]
+                review = fixture["source"]["reviewed_close_continuation"]
+                archive = b"A" * size
+                if kind == "managed":
+                    original["reviewed_close_continuation"] = dict(
+                        artifact_id=legacy["artifact_id"],
+                        artifact_sha256=digest(b"B" * size) if altered else digest(archive),
+                        target_session=legacy["target_session"], target_lifecycle=legacy["target_lifecycle"],
+                        parent_control=legacy["request"], parent_reservation=legacy["request"],
+                        parent_checkpoint=legacy["completion"],
+                    )
+                self.seal_reviewed_current_fixture(fixture)
+                spec = original["reviewed_close_continuation"]
+                calls = []
+
+                # Exercise the adapter before the separately shipped Source parser and ZIP
+                # validation. The real parser checks these exact fields on each branch.
+                def continuation_spec(value):
+                    self.assertEqual(value, spec)
+                    self.assertEqual(set(value), managed_keys if kind == "managed" else legacy_keys)
+                    return value["target_session"]
+
+                def reviewed_continuation(drive, gh, source_control, bootstrap, session, clock, read_artifact):
+                    read_artifact(spec["artifact_id"] + int(wrong_id))
+                    return review
+
+                def download(artifact_id, path, limit):
+                    if artifact_id == 9:
+                        raw = fixture["archive"]
+                    else:
+                        calls.append((artifact_id, limit))
+                        raw = archive
+                    if len(raw) > limit:
+                        raise ValueError("artifact_size_limit")
+                    path.write_bytes(raw)
+                    return "sha256:" + digest(raw)
+
+                fixture["client"].archive.side_effect = download
+                with patch.object(reconciliation, "continuation_spec", side_effect=continuation_spec), \
+                        patch.object(reconciliation, "reviewed_continuation", side_effect=reviewed_continuation):
+                    if reason is None:
+                        receipt = self.consume_current_fixture(fixture)
+                        self.assertTrue(receipt["current_price_consumer_ack"])
+                        self.assertEqual(receipt["report_sha256"], digest(fixture["writes"][0]))
+                        self.assertEqual(fixture["reads"][-1], fixture["ids"]["report"])
+                    else:
+                        with self.assertRaisesRegex(ValueError, "^" + reason + "$"):
+                            self.consume_current_fixture(fixture)
+                        self.assertEqual(fixture["writes"], [])
+                limit = 150_000 if kind == "managed" else 65_536
+                expected_count = 0 if wrong_id else 2 if reason is None else 1
+                self.assertEqual(calls, [(spec["artifact_id"], limit)] * expected_count)
+
     def test_manual_current_control_ignores_scheduled_reconciliation_scope(self):
         fixture = self.current_fixture()
         fixture["scope"]["reconciled_close"] = {"artifact_id": 123}

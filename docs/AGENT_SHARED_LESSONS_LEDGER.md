@@ -12590,3 +12590,22 @@ price session together. A verified older price receipt can still be stale.
   price acknowledgement as its own timed research receipt. A successful
   parent workflow or an older valid bundle cannot replace that day's managed
   job, full close grid, or original decision cutoff.
+
+### 2026-12-05 KST — Reuse a managed COMPLETE as the prior session
+
+Bind the archived control and immutable OWNER grant to the original
+successful managed job, reservation, terminal checkpoint, final meter and
+receipt groups. Carry prior reservations across controls. Preserve the
+complete roster and require separate official suspension evidence for each
+adjacent exchange session. An all-observed checkpoint substantiates its own
+price grid and cannot establish future suspensions.
+
+### 2026-12-05 KST — Keep managed parent archive and legacy review limits separate
+
+- A managed COMPLETE parent archive can contain two bounded JSON members.
+  Its aggregate limit is 150,000 bytes. Open that bound only after the
+  Source continuation validates the managed-parent specification, and bind
+  the download to that specification's artifact ID and digest.
+- The reconciliation archive and control files stay at 65,536 bytes.
+  Exercise the archive boundary and fail-before-write behavior with the
+  existing price-reader transport.

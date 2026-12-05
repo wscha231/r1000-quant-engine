@@ -288,5 +288,79 @@ class ManagedCloseTests(unittest.TestCase):
             verify()
 
 
+    def complete_parent_fixture(self):
+        def put(number, value):
+            raw = close.encoded(value)
+            item = ref(number, raw)
+            self.files[item["file_id"]] = raw
+            return item
+
+        original = dict(self.control, schema=close.managed.SCHEMA, repository=close.managed.REPO,
+                        private_root_folder_id="private-root", private_data_folder_id="private-data",
+                        evidence_folder_id="private-evidence", journal_folder_id="old-journal",
+                        owner_sha256="1" * 64, credential_binding="2" * 64, rights_ref=ref(901, b"rights"),
+                        private_noncommercial=True, supplier_rights_verified=True, source_admission=False)
+        day, next_day = DAY, "2026-12-03"
+        names = {ticker: dict(row, venue=venue)
+                 for (ticker, row), venue in zip(self.audit["lifecycle"].items(), ("NYSE", "Nasdaq"))}
+        older = dict(schema="a1-managed-close-continuation-lifecycle-v1", session=day,
+                     lifecycle=names, observed_at="2026-12-02T22:00:00Z", expires_at="2026-12-03T16:00:00Z")
+        prior_ref = put(910, older)
+        original["reviewed_close_continuation"] = dict(target_session=day, target_lifecycle=prior_ref)
+        terminal = dict(self.terminal, state="COMPLETE", held={},
+                        reviewed_close_continuation=dict(target_session=day, nontrading=names,
+                                                         target_lifecycle_sha256=prior_ref["sha256"]))
+        current = dict(older, session=next_day, observed_at="2026-12-03T22:00:00Z",
+                       expires_at="2026-12-04T14:00:00Z",
+                       lifecycle={ticker: dict(row, session=next_day) for ticker, row in names.items()})
+        spec = dict(artifact_id=920, artifact_sha256=METER, target_session=next_day,
+                    target_lifecycle=put(911, current), parent_control=put(912, original),
+                    parent_reservation=put(913, self.reserve), parent_checkpoint=put(914, terminal))
+        control = dict(original, not_before="2026-12-04T00:00:00Z", expires_at="2026-12-04T12:00:00Z",
+                       journal_folder_id="new-journal", reviewed_close_continuation=spec)
+        available = datetime(2026, 12, 3, 2, tzinfo=timezone.utc)
+        drive = SimpleNamespace(root_id=original["private_root_folder_id"], check=lambda *_: None)
+        groups = [{"sample": True}]
+
+        def verify():
+            with (patch.object(close, "complete_parent", return_value=(groups, set(names), available)),
+                  patch.object(close, "continuation_accounting") as accounting,
+                  patch.object(close.managed, "private_bytes",
+                               side_effect=lambda _drive, _folder, item, _cap=0: self.read(item))):
+                result = close.reviewed_continuation(drive, None, control, {"groups": groups},
+                    spec["target_session"], lambda: datetime(2026, 12, 4, 1, tzinfo=timezone.utc))
+                accounting.assert_called_once()
+                return result
+
+        return SimpleNamespace(verify=verify, spec=spec, terminal=terminal, current=current, put=put)
+
+    def test_completed_parent_uses_next_witness_and_preserves_reader_fields(self):
+        f = self.complete_parent_fixture()
+        values = f.verify()
+        self.assertEqual(values["baseline_session"], DAY)
+        self.assertEqual(values["target_session"], "2026-12-03")
+        self.assertEqual(values["completion_sha256"], f.spec["parent_checkpoint"]["sha256"])
+        self.assertEqual(set(values["nontrading"]), {"AES", "TECH"})
+
+    def test_completed_parent_refuses_nonadjacent_target(self):
+        f = self.complete_parent_fixture()
+        f.spec["target_session"] = "2026-12-04"
+        with self.assertRaisesRegex(close.Refused, "^MANAGED_REVIEWED_CLOSE_SESSION$"):
+            f.verify()
+
+    def test_completed_parent_refuses_tampered_checkpoint(self):
+        f = self.complete_parent_fixture()
+        self.files[f.spec["parent_checkpoint"]["file_id"]] += b" "
+        with self.assertRaisesRegex(close.Refused, "^MANAGED_OBJECT_HASH$"):
+            f.verify()
+
+    def test_completed_parent_requires_its_own_unexpired_witness(self):
+        f = self.complete_parent_fixture()
+        f.current["expires_at"] = "2026-12-04T00:30:00Z"
+        f.spec["target_lifecycle"] = f.put(911, f.current)
+        with self.assertRaisesRegex(close.Refused, "^MANAGED_REVIEWED_CLOSE_EXPIRY$"):
+            f.verify()
+
+
 if __name__ == "__main__":
     unittest.main()

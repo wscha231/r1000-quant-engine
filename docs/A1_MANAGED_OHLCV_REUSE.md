@@ -688,3 +688,20 @@ the full 608-member scope and records the two nontrading dispositions outside
 price coverage. The rebind uses a fresh OWNER-reviewed journal and opening
 accounting under the unchanged ceiling. The original BLOCKED journal, meter
 and archived completion remain immutable.
+
+A managed COMPLETE can be the parent of the next session without a new
+BLOCKED reconciliation. The alternative continuation binds the hosted
+`artifact_id` and `artifact_sha256`, exact `parent_control`,
+`parent_reservation` and `parent_checkpoint` references, and the existing
+`target_session` and `target_lifecycle` fields. Verify the original OWNER
+grant, successful managed job, final meter and exact parent receipt groups.
+Use a distinct journal and carry each prior reservation at full allowance.
+The next run must still fit every original cumulative ceiling after that
+carry-forward. If the parent used the last available reservation, this
+continuation remains blocked.
+
+This branch carries the same two officially nontrading members from the
+previous COMPLETE. A change in membership or a gap between exchange sessions
+blocks. Validate a separate official witness for the next date. The A4 proof
+keeps its existing fields. In this branch `completion_sha256` is the hash of
+the accepted prior COMPLETE checkpoint.
