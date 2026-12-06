@@ -2,6 +2,8 @@
 
 근거 문서: `docs/SYSTEM_COMPLETION_PROPOSAL_20261206.md`(계획) · `docs/HYBRID_ENGINE_DESIGN_20261206.md`(설계) · `docs/DATA_AUDIT_20261206.md`(데이터 점검) · 진행판: `WORKBOARD.md`
 
+> **2026-12-06 갱신: Codex 세션에는 총괄 프롬프트 `docs/CODEX_MASTER_PROMPT_20261206.md` 하나를 붙여 넣는다.** 데이터 계층(M5-4 ~ M5-10)과 아래 M1~M7이 모두 들어 있고 실행 순서도 정해 두었다. 이 문서는 마일스톤별 배경 설명용 참고 자료로 남긴다. 내용이 다르면 총괄 프롬프트를 따른다.
+
 ## 사용법
 
 1. 이 문서가 포함된 PR을 머지하고, `WORKBOARD.md`의 D1~D9 상태를 결정에 맞게 바꾼다 (APPROVED / REJECTED).
@@ -172,7 +174,8 @@ RESEARCH_ONLY 모의 운용. 새 버전(V12 등)이나 새 프레임을 선언�
 - B3 테마: themes.yaml (종목별 날짜 없음) 이 theme_phase_multiplier_* 피처로 2019년부터 쓰인다.
 - B4 정책 선택: tools/run_alphaops_policy_fusion.py:412,551,569 best_by_cagr 전 구간 선택. 증거: Concentrated IS 51.9% vs OOS -11.3%.
 - B5 OOS 반복 사용: tools/run_broker_ledger_replay.py:1995 DEFAULT_OOS_START=2024-07-01. 미잠금 실험 56개, U0 trial 419개 기록.
-- B6 매크로: 발표 지연 근사가 대부분이고, ALFRED as-of 는 일부 경로뿐 (r1000_pipeline.py:5685-5710).
+- B6 매크로 (12/06 정정): 과거 피처는 이미 long-history 저장소의 ALFRED as-of 값만 쓴다 (r1000_pipeline.py:5680-5736, 2026-11-19 PR #800).
+  설계상 해결됐지만 운영 호출부가 저장소를 넘기지 않아 다음 rebuild가 historical_macro_inputs_unbound 로 멈춘다 → WORKBOARD M5-10.
 
 작업:
 1) M2B-1 PIT 유니버스:
@@ -318,13 +321,14 @@ A4는 노출 목표, 신규 매수 차단, 깨진 종목부터의 선택 매도�
 ## [M5 데이터 계층 프롬프트] 수집·저장·자동 갱신 (D10 APPROVED일 때, M1~M3보다 먼저)
 
 ```text
-이번 세션 범위: WORKBOARD M5-4 ~ M5-9 중 사용자가 지정한 줄 1~2개. 근거: docs/DATA_AUDIT_20261206.md (먼저 읽어라).
+이번 세션 범위: WORKBOARD M5-4 ~ M5-10 중 사용자가 지정한 줄 1~2개. 근거: docs/DATA_AUDIT_20261206.md (먼저 읽어라).
 목표: 학습·종목 선정 데이터가 매 거래일 자동으로 최신이 되고, Drive가 원본이며, 낡거나 실패한 항목이 STATUS에 드러난다.
-권장 순서: M5-9 + M5-6 → M5-4 → M5-5 → M5-7 → M5-8.
+권장 순서: M5-9 + M5-6 → M5-4 → M5-10 → M5-5 → M5-7 → M5-8. M5-10 지시는 docs/CODEX_MASTER_PROMPT_20261206.md 8절에 있다.
 
 공통 규칙
 - 이 작업은 데이터 잡만 바꾼다. full rebuild를 실행하지 말고, 엔진 피처(cfg.features, DEFAULT_FEATURES)와
   엔진 코드(r1000_pipeline.py, r1000_top30_institutional.py 등)를 바꾸지 마라.
+  예외는 M5-10의 호출부 연결 최소 수정(저장소 객체와 매크로 가격 이력 전달)뿐이다.
 - 엔진이 읽는 경로·형식을 유지한다: cache_prices/<px_cache_name(ticker)> (r1000_helpers.px_cache_name),
   cache_macro/fred_<name>_<SERIES>.parquet (컬럼 date, value; r1000_pipeline.load_fred_series).
 - Drive가 원본이다. 산출물은 rclone으로 Drive에 쓰고 다음 실행은 Drive에서 복원한다. actions/cache는 속도용 사본으로만 쓴다.
@@ -338,7 +342,7 @@ A4는 노출 목표, 신규 매수 차단, 깨진 종목부터의 선택 매도�
   (series_id, name, category, frequency, source, 발표 시각·지연, vintage 필요 여부, 신선도 기준 일수).
   기존 정의(r1000_config.MACRO_FRED_SERIES, tools/a4_liquidity_analysis.py, tools/long_history_lake.py,
   tools/chameleon_market_context_v2.py)는 이번에 지우지 말고, 레지스트리와 일치하는지 검사하는 테스트만 붙여라.
-- 워크플로 변경은 free_data_daily_update.yml 안에서 한다. 새 워크플로를 만들지 마라 (M4-2: ≤12개).
+- 워크플로 변경은 기존 잡(주로 free_data_daily_update.yml, long_history_research.yml) 안에서 한다. 새 워크플로를 만들지 마라 (M4-2: ≤12개).
   로직은 tools/ 의 Python에 두고 YAML은 호출만 한다.
 - PR마다 smoke 테스트를 붙이고, 수용 기준은 실제 스케줄 실행 run URL로 보고한다.
 
@@ -361,10 +365,12 @@ A4는 노출 목표, 신규 매수 차단, 깨진 종목부터의 선택 매도�
   스케줄 기본값을 universe로 바꾸되 target_books 종목을 먼저 처리해 운용 장부 재평가가 늦어지지 않게 하라.
   7/2 이후 공백을 채우는 첫 실행은 수동 dispatch 1회로 하고 실행 시간과 실패 종목 수를 보고하라.
 - M5-5: 레지스트리(엔진 15개 + 연구 정의 통합 + DATA_AUDIT 7절 추가분)의 FRED 시리즈를 매일 증분 갱신하라.
-  vintage가 필요한 시리즈는 ALFRED(realtime_start, realtime_end)로 받는다.
   저장: data_pit/macro/series/<SERIES>.parquet
   (series_id, observation_date, value, realtime_start, realtime_end, available_at_utc, source).
-  이 PIT 표에서 엔진 호환 cache_macro/fred_<name>_<SERIES>.parquet(최신 값)를 생성하라. DGS3MO를 포함해 16개다.
+  vintage가 필요한 과거 값은 long-history 저장소(M5-10, D13)에서 투영해 같은 표에 합친다.
+  다른 경로로 같은 시리즈의 과거 vintage를 따로 받지 마라.
+  이 PIT 표에서 엔진 호환 cache_macro 파일(최신 값)을 생성하라: fred_<name>_<SERIES>.parquet 15개(DGS3MO 포함)
+  + cnn_fear_greed.parquet, 모두 16개다.
   A4 원천 blob(tools/collect_a4_primary_data.py 산출: H.4.1, H.8, NY Fed, BLS, UST, H.10)을 같은 표로 바꾸는
   tools/bridge_a4_primary_to_pit.py를 만들어라. blob은 그대로 보존한다.
   FiscalData API(키 불필요)로 Daily Treasury Statement(운영 현금 잔고, 입출금, 국채 현금 발행·상환, 연방 세수),

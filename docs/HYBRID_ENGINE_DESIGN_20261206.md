@@ -18,7 +18,7 @@
 | 결정 방식 | 238개 피처 → 월간 walk-forward 앙상블 (Ridge, Logistic, CatBoost reg/cls/rank, 126일 embargo) → 점수 → sleeve (core/future/early) → vNext 정책 (선택, 비중, 현금, 보유/청산) | A3 기업 리서치 (thesis, moat, 가치) + ER 모델 (Ridge/Logistic, 21/63/126/252일, 순수익·하방 보정) → A5 배분 (위험조정 점수, 보유 vs 교체 비용 비교). A4는 노출만 조정하고 종목 비중은 정하지 않음 |
 | 유니버스 | 현재 R1000 구성 + ADR, cycle play, 하드웨어 수동 리스트 + 월별 규모·유동성 필터 | 820 추적 종목 (606 + SPY/QQQ managed). PIT 원칙은 명시했지만 과거 구성 데이터는 미확보 |
 | 가격 | yfinance 캐시 (무료, 자동, 12/03까지 최신) | Alpaca SIP·Twelve 원본, 권리·영수증·세션 검증. 수집마다 OWNER grant 필요 |
-| 매크로 | FRED + 발표 지연(1개월) 근사, ALFRED as-of는 일부 경로만 | ALFRED/RTDSM vintage, 금융여건, 신용, 유동성, 변동성 (A4) |
+| 매크로 | 과거 피처는 11/19(PR #800)부터 long-history 저장소의 ALFRED as-of 투영만 사용(대체 경로 없음). 현재값은 FRED `cache_macro`. 저장소가 호출부에 연결되지 않아 rebuild가 첫 단계에서 멈춘다 (12/06 확인, `docs/DATA_AUDIT_20261206.md` 3.2) | ALFRED/RTDSM vintage, 금융여건, 신용, 유동성, 변동성 (A4) |
 | 위험·현금 | `r1000_crisis_governor.py` (NORMAL/CAUTION/DEFENSE/CRISIS, 현금 0~5/5~10/10~25/25~50%, 재진입 사다리; 지금은 정식 정책을 부르는 facade), Phase 6 DD breaker/VIX guard | 정식 정책 `tools/run287_crisis_policy.py` (GREEN/WATCH/DEFENSE/CRISIS/재진입 3단계/DEGRADED_DATA, 선택 매도 순서), `crisis_state_engine.py` (장기 위기 관문 + hysteresis), A4 regime 연구 레인 |
 | 교체·보유 | 순위 기반 EXIT_REPLACE. 6월 분석에서 조기 매도 누수 확인 (126일 초과수익 +8.4%를 놓침, 365일 이상 보유 0%) | A5의 보유 vs 교체 순비용 비교 (#847), leader persistence 제안 |
 | 체결·회계 | next-close 체결, 25bps, broker-ledger replay | append-only 장부, 세션별 멱등, 정확한 종가 계약 |
@@ -38,7 +38,7 @@
 | B3 | **테마 분류 사후정의** | `themes.yaml` ("draft 2026-04-23", 종목별 날짜 없음)이 Phase 14 피처 `theme_phase_multiplier_*`로 2019년부터 사용된다 | 중~높음 | 미해결 |
 | B4 | **평가 구간에서 정책 선택** | `tools/run_alphaops_policy_fusion.py:412,551,569` `best_by_cagr`로 crisis re-entry·cash drag sweep의 최고값을 채택한다. Phase ship gate가 전 구간 ΔCAGR이다. Concentrated N 그리드 | **높음.** 증거: 8/1 Concentrated **IS 51.9% vs OOS -11.3%** (전형적 과적합 신호) | 미해결 |
 | B5 | **OOS 반복 사용** | `tools/run_broker_ledger_replay.py:1995` `DEFAULT_OOS_START=2024-07-01`. V10.1 기록: OOS 496일 사용, 미잠금 실험 56개, U0 인벤토리 trial 419개 | 중. 현재의 "OOS" 수치는 독립 증거가 아니다 | 미해결 |
-| B6 | 매크로 개정치 | 구 엔진은 발표 지연 근사, ALFRED as-of 경로는 일부만 (`r1000_pipeline.py:5685-5710`) | 낮음~중 | 부분 해결 |
+| B6 | 매크로 개정치 | 과거 피처 조인은 long-history 저장소의 ALFRED as-of 투영(날짜 단위, 연구용)만 쓴다 (`r1000_pipeline.py:5680-5731` `load_macro_series`). 12/06 정정: 처음 감사 때 "일부 경로만"으로 적었으나 과거 피처 경로 전체가 이 방식이다. 대신 저장소 미연결·미수집으로 실행이 막혀 있다 (M5-10) | 낮음 (설계상) | 설계 해결, 운영 미연결 |
 | B7 | 직접 look-ahead | 4/25 pattern miner 미래수익 누출 → advisor v4 폐기. FSDS 날짜 1970 파싱 → #718 수정. ML은 walk-forward + 126일 embargo | — | **해결됨** |
 
 **판정**
