@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import importlib.util
 import json
 import sys
 import tempfile
@@ -73,6 +74,10 @@ def test_free_data_lake_bootstrap_dry_run_outputs_manifest() -> None:
 
 
 def main() -> int:
+    spec = importlib.util.spec_from_file_location("current_macro_prepare_smoke", ROOT / "tests/current_macro_cache_preparation_smoke.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    module.run_smoke()
     test_free_data_lake_bootstrap_dry_run_outputs_manifest()
     print("free data lake bootstrap smoke passed")
     return 0
