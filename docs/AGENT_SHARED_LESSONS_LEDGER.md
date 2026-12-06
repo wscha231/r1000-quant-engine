@@ -1,5 +1,48 @@
 # Agent Shared Lessons Ledger
 
+### 2026-12-06 — Resolve one daily session and bind both price passes
+
+- Make daily refresh explicit. Resolve the existing NYSE gate once without
+  force, pass the same exact session to book and universe collection, and use
+  exact-close evidence instead of calendar-age skips for that daily request.
+- Bind latest targets, actual account positions and pending orders with their
+  input bytes. Missing or corrupt state cannot stand for an empty account.
+  A same-ticker quantity change still invalidates the planned input snapshot.
+- Recheck book cache bytes after broad collection. Do not re-download already
+  exact-session book data solely because a weekend increased calendar age.
+  Daily price readiness is distinct from historical replay and does not grant
+  state/target approval or activate a Source-pinned workflow.
+
+### 2026-12-06 — Keep adjusted history coherent without losing execution observations
+
+- Matching raw closes do not prove comparable adjusted history. A changed or
+  incomplete declared price basis requires a full-history response, including
+  a missing adjusted value outside the overlap. Preserve the basis requested
+  by the first response; reject an incomplete replacement instead of filling
+  adjusted prices from raw closes and manufacturing a return discontinuity.
+  Count all dated rows, including a row where both closes are missing, so an
+  empty final price bar cannot advance the advertised coverage date.
+- A replacement must preserve every existing valid OHLCV observation, including
+  zero volume. Changed values on the new adjustment scale are valid; missing
+  Open, High, Low or Volume is a loss of execution or liquidity evidence.
+  Refuse that response and keep the original bytes rather than mixing old
+  execution prices into the newly adjusted series. Historical Close-only
+  input remains supported; this check does not certify opening execution.
+
+### 2026-12-06 — Count bound book prices before expanding a shared cache
+
+- A cache directory containing only unrelated Parquet files satisfied the
+  old book-count readiness check, even when its manifest recorded a blocked
+  collection. Derive the denominator from the actual book bytes and replay
+  the producer's manifest/file integrity checks at the consuming bootstrap.
+- A zero subprocess exit can coexist with failed downloads. Verify the book
+  manifest before starting broad collection and again after it; preserve
+  failed-attempt evidence and refuse a shared-file hash changed by stage two.
+  Keep an optional broad failure separate from verified book availability;
+  reject numeric row indexes and temporal/boolean values as price evidence.
+  Historical proxy availability remains separate from an exact current close,
+  authenticated lifecycle/source admission and a completed daily operation.
+
 ### 2026-12-05 — Test the complete reviewed Source-to-A4 price path
 
 - Account for the complete 608-member roster as 606 observed members and two

@@ -17,7 +17,9 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from tools.build_replay_price_cache import (  # noqa: E402
+    adjustment_break_reason,
     begin_price_cache_transaction,
+    date_indexed_market_observations,
     exit_code_for_payload,
     has_valid_exact_close,
     install_price_cache_transaction,
@@ -1356,6 +1358,462 @@ def test_replay_price_refresh_attempt_binds_final_manifest() -> None:
         assert json.loads(output.read_text(encoding="utf-8")) == payload
 
 
+def daily_history(
+    start: str,
+    end: str,
+    *,
+    close: float = 100.0,
+    adj_factor: float = 1.0,
+) -> pd.DataFrame:
+    dates = pd.bdate_range(start, end)
+    closes = [close + 0.1 * index for index in range(len(dates))]
+    return pd.DataFrame(
+        {
+            "Open": closes,
+            "High": closes,
+            "Low": closes,
+            "Close": closes,
+            "Adj Close": [value * adj_factor for value in closes],
+            "Volume": [1_000_000] * len(dates),
+        },
+        index=pd.DatetimeIndex(dates),
+    )
+
+
+class FakeProvider:
+    """Serves a fixed truth per ticker; ``floor`` caps how far back it goes."""
+
+    def __init__(
+        self,
+        truth: dict[str, pd.DataFrame],
+        *,
+        floor: dict[str, str] | None = None,
+    ) -> None:
+        self.truth = truth
+        self.floor = floor or {}
+        self.calls: list[tuple[tuple[str, ...], str]] = []
+
+    def __call__(
+        self,
+        tickers: list[str],
+        start: str,
+        end: str,
+    ) -> tuple[dict[str, pd.DataFrame], dict[str, Any]]:
+        self.calls.append((tuple(tickers), start))
+        frames: dict[str, pd.DataFrame] = {}
+        for ticker in tickers:
+            frame = self.truth.get(ticker)
+            if frame is None:
+                continue
+            lower = pd.Timestamp(start)
+            if ticker in self.floor:
+                lower = max(lower, pd.Timestamp(self.floor[ticker]))
+            frames[ticker] = frame.loc[
+                (frame.index >= lower) & (frame.index < pd.Timestamp(end))
+            ].copy()
+        return frames, {"provider": "fake_provider", "error": ""}
+
+
+def universe_args(
+    root: Path,
+    *,
+    universe_files: list[str] | None = None,
+    overlap_sessions: int = 10,
+    manifest_name: str = "universe_price_cache_manifest.json",
+    refresh_stale_days: int = 2,
+    max_tickers: int = 0,
+    dry_run: bool = False,
+) -> Namespace:
+    book = root / "book.csv"
+    if not book.exists():
+        pd.DataFrame(
+            [{"rebalance_date": "2026-01-30", "ticker": "AAA", "weight": 1.0}]
+        ).to_csv(book, index=False)
+    return Namespace(
+        books=[str(book)],
+        scored="",
+        max_scored=0,
+        output_dir=str(root / "cache_prices"),
+        start="2025-12-01",
+        end="",
+        batch_size=100,
+        max_tickers=max_tickers,
+        required_tickers=[],
+        refresh_stale_days=refresh_stale_days,
+        refresh_through_date="",
+        dry_run=dry_run,
+        universe_files=universe_files or [],
+        overlap_sessions=overlap_sessions,
+        manifest_name=manifest_name,
+    )
+
+
+def test_universe_file_tickers_are_never_capped_and_use_own_manifest() -> None:
+    with TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        universe = root / "scored_latest.csv"
+        pd.DataFrame({"ticker": ["BBB", "CCC", "brk.b", "CASH"]}).to_csv(universe, index=False)
+        parquet_universe = root / "candidates.parquet"
+        pd.DataFrame({"Symbol": ["DDD"]}).to_parquet(parquet_universe)
+        payload = run(
+            universe_args(
+                root,
+                universe_files=[str(universe), str(parquet_universe)],
+                max_tickers=1,
+                dry_run=True,
+            )
+        )
+        assert payload["ticker_count"] == 5, payload["ticker_count"]
+        assert payload["universe_file_ticker_count"] == 4
+        assert payload["download_target_count"] == 5
+        cache = root / "cache_prices"
+        assert (cache / "universe_price_cache_manifest.json").exists()
+        assert not (cache / "replay_price_cache_manifest.json").exists()
+        try:
+            run(universe_args(root, manifest_name="other.json", dry_run=True))
+        except ValueError as exc:
+            assert "price_cache_manifest_name_invalid" in str(exc)
+        else:
+            raise AssertionError("unknown manifest name accepted")
+
+
+def test_incremental_overlap_merges_matching_history() -> None:
+    with TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        cache = root / "cache_prices"
+        cache.mkdir()
+        truth = daily_history("2025-12-01", "2026-02-20")
+        truth.loc[:"2026-02-06"].to_parquet(cache / px_cache_name("AAA"))
+        provider = FakeProvider({"AAA": truth})
+        payload = run(universe_args(root), download_fn=provider)
+        assert payload["status"] == "completed", payload["status"]
+        assert provider.calls == [(("AAA",), "2026-01-23")], provider.calls
+        assert payload["adjustment_break_count"] == 0
+        assert payload["written_tickers"] == ["AAA"]
+        merged = pd.read_parquet(cache / px_cache_name("AAA"))
+        assert pd.Timestamp(merged.index.max()) == pd.Timestamp("2026-02-20")
+        assert len(merged) == len(truth)
+        coverage = payload["ticker_coverage"]["AAA"]
+        assert coverage["first_date"] == "2025-12-01"
+        assert coverage["last_date"] == "2026-02-20"
+        assert coverage["rows"] == len(truth)
+        assert coverage["source"] == "fake_provider"
+        assert coverage["fetched_at_utc"]
+        manifest = json.loads((cache / "universe_price_cache_manifest.json").read_text(encoding="utf-8"))
+        assert manifest["common_coverage_end"] == "2026-02-20"
+        assert manifest["ticker_coverage"]["AAA"] == coverage
+
+        # A later run that downloads nothing keeps the original fetch time.
+        again = run(universe_args(root, refresh_stale_days=-1), download_fn=provider)
+        assert again["status"] == "already_cached"
+        assert again["ticker_coverage"]["AAA"]["fetched_at_utc"] == coverage["fetched_at_utc"]
+        assert again["ticker_coverage"]["AAA"]["source"] == "fake_provider"
+
+
+def test_incremental_split_rebase_replaces_full_history() -> None:
+    with TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        cache = root / "cache_prices"
+        cache.mkdir()
+        before_split = daily_history("2025-12-01", "2026-02-06", close=1000.0)
+        before_split.to_parquet(cache / px_cache_name("AAA"))
+        # The provider now reports the whole history on the post-split scale.
+        rebased = daily_history("2025-12-01", "2026-02-20", close=100.0)
+        provider = FakeProvider({"AAA": rebased})
+        payload = run(universe_args(root), download_fn=provider)
+        assert payload["status"] == "completed"
+        assert payload["adjustment_breaks"] == {"AAA": "overlap_mismatch:Close:2026-01-23"}, payload["adjustment_breaks"]
+        assert payload["adjustment_break_replaced"] == ["AAA"]
+        assert [start for _, start in provider.calls] == ["2026-01-23", "2025-12-01"]
+        phases = {audit["download_phase"] for audit in payload["download_batch_audits"]}
+        assert phases == {"incremental", "full_history"}
+        replaced = pd.read_parquet(cache / px_cache_name("AAA"))
+        assert len(replaced) == len(rebased)
+        assert float(replaced["Close"].iloc[0]) == 100.0
+        assert float(replaced["Close"].max()) < 1000.0
+
+
+def test_incremental_dividend_adj_close_rebase_is_detected() -> None:
+    with TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        cache = root / "cache_prices"
+        cache.mkdir()
+        daily_history("2025-12-01", "2026-02-06").to_parquet(cache / px_cache_name("AAA"))
+        provider = FakeProvider({"AAA": daily_history("2025-12-01", "2026-02-20", adj_factor=0.99)})
+        payload = run(universe_args(root), download_fn=provider)
+        assert payload["adjustment_breaks"]["AAA"].startswith("overlap_mismatch:Adj Close:")
+        assert payload["adjustment_break_replaced"] == ["AAA"]
+        replaced = pd.read_parquet(cache / px_cache_name("AAA"))
+        first = replaced.iloc[0]
+        assert abs(float(first["Adj Close"]) / float(first["Close"]) - 0.99) < 1e-12
+
+
+def test_incremental_break_without_full_history_keeps_cache() -> None:
+    with TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        cache = root / "cache_prices"
+        cache.mkdir()
+        path = cache / px_cache_name("AAA")
+        daily_history("2025-12-01", "2026-02-06", close=1000.0).to_parquet(path)
+        original = path.read_bytes()
+        provider = FakeProvider(
+            {"AAA": daily_history("2025-12-01", "2026-02-20", close=100.0)},
+            floor={"AAA": "2026-01-15"},
+        )
+        payload = run(universe_args(root), download_fn=provider)
+        assert payload["adjustment_break_unresolved"] == {"AAA": "full_history_starts_after_cache"}
+        assert payload["adjustment_break_replaced"] == []
+        assert payload["failed"] == ["AAA"]
+        assert payload["download_failure_reasons"]["AAA"] == "full_history_starts_after_cache"
+        assert path.read_bytes() == original
+
+
+def test_incremental_tolerance_and_new_ticker_full_history() -> None:
+    with TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        cache = root / "cache_prices"
+        cache.mkdir()
+        truth = daily_history("2025-12-01", "2026-02-20")
+        cached = truth.loc[:"2026-02-06"].copy()
+        cached["Close"] = cached["Close"] * (1.0 + 5e-7)
+        cached.to_parquet(cache / px_cache_name("AAA"))
+        universe = root / "universe.csv"
+        pd.DataFrame({"ticker": ["BBB"]}).to_csv(universe, index=False)
+        provider = FakeProvider({"AAA": truth, "BBB": daily_history("2025-12-01", "2026-02-20", close=50.0)})
+        payload = run(universe_args(root, universe_files=[str(universe)]), download_fn=provider)
+        assert payload["adjustment_break_count"] == 0, payload["adjustment_breaks"]
+        assert sorted(provider.calls) == [(("AAA",), "2026-01-23"), (("BBB",), "2025-12-01")], provider.calls
+        assert payload["written_tickers"] == ["AAA", "BBB"]
+        assert payload["ticker_coverage"]["BBB"]["first_date"] == "2025-12-01"
+        assert payload["tickers_behind_latest_bar_count"] == 0
+
+
+def test_incremental_replacement_preserves_every_cached_bar() -> None:
+    cases = {
+        "leading_week": "full_history_starts_after_cache",
+        "trailing_bar": "full_history_missing_cached_dates",
+        "interior_bar": "full_history_missing_cached_dates",
+        "invalid_adjusted_value": "full_history_missing_cached_values",
+    }
+    for case, expected_reason in cases.items():
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            cache = root / "cache_prices"
+            cache.mkdir()
+            path = cache / px_cache_name("AAA")
+            cached = daily_history("2025-12-01", "2026-02-06", close=1000.0)
+            cached.to_parquet(path)
+            original = path.read_bytes()
+            fresh = daily_history("2025-12-01", "2026-02-20", close=100.0)
+            if case == "leading_week":
+                fresh = fresh.loc["2025-12-08":]
+            elif case == "trailing_bar":
+                fresh = fresh.loc[:"2026-02-05"]
+            elif case == "interior_bar":
+                fresh = fresh.drop(pd.Timestamp("2026-01-05"))
+            else:
+                fresh.loc[pd.Timestamp("2026-01-05"), "Adj Close"] = float("nan")
+            payload = run(universe_args(root), download_fn=FakeProvider({"AAA": fresh}))
+            assert payload["adjustment_break_unresolved"] == {"AAA": expected_reason}, (case, payload)
+            assert payload["adjustment_break_replaced"] == [], case
+            assert payload["failed"] == ["AAA"], case
+            assert path.read_bytes() == original, case
+
+
+def test_adjustment_break_reason_reports_missing_overlap() -> None:
+    cached = daily_history("2025-12-01", "2025-12-31")
+    fresh = daily_history("2026-01-05", "2026-01-30")
+    assert adjustment_break_reason(cached, fresh) == "no_overlap"
+    assert adjustment_break_reason(cached, cached.copy()) == ""
+
+
+def test_incremental_incomparable_bases_require_complete_history() -> None:
+    for case in (
+        "cached_close_only", "cached_adjusted_only", "cached_adjusted_gap",
+        "provider_close_only", "provider_adjusted_overlap_gap",
+        "provider_adjusted_new_bar_gap",
+    ):
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            cache = root / "cache_prices"
+            cache.mkdir()
+            truth = daily_history("2025-12-01", "2026-02-20", adj_factor=0.9)
+            cached = truth.loc[:"2026-02-06"].copy()
+            incremental = truth.copy()
+            if case == "cached_close_only":
+                cached = cached.drop(columns="Adj Close")
+            elif case == "cached_adjusted_only":
+                cached = cached.drop(columns="Close")
+            elif case == "cached_adjusted_gap":
+                cached.loc[pd.Timestamp("2026-01-05"), "Adj Close"] = float("nan")
+            elif case == "provider_close_only":
+                incremental = incremental.drop(columns="Adj Close")
+            elif case == "provider_adjusted_overlap_gap":
+                incremental.loc["2026-01-23":"2026-02-06", "Adj Close"] = float("nan")
+            else:
+                incremental.loc[pd.Timestamp("2026-02-20"), "Adj Close"] = float("nan")
+            cached.to_parquet(cache / px_cache_name("AAA"))
+            full_provider = FakeProvider({"AAA": truth})
+            incremental_provider = FakeProvider({"AAA": incremental})
+
+            def download(tickers: list[str], start: str, end: str):
+                provider = full_provider if start == "2025-12-01" else incremental_provider
+                return provider(tickers, start, end)
+
+            payload = run(universe_args(root), download_fn=download)
+            assert payload["adjustment_break_count"] == 1, (case, payload)
+            assert payload["adjustment_break_replaced"] == ["AAA"], (case, payload)
+            assert full_provider.calls == [(("AAA",), "2025-12-01")], case
+            result = pd.read_parquet(cache / px_cache_name("AAA"))
+            pd.testing.assert_frame_equal(result, truth, check_freq=False, check_dtype=False)
+
+
+def test_incremental_incomplete_full_basis_keeps_original_bytes() -> None:
+    for case in (
+        "adjusted_gap", "adjusted_column_missing", "new_adjusted_gap",
+        "old_adjusted_provider_close_only", "new_both_close_gap",
+    ):
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            cache = root / "cache_prices"
+            cache.mkdir()
+            path = cache / px_cache_name("AAA")
+            truth = daily_history("2025-12-01", "2026-02-20", adj_factor=0.9)
+            cached = truth.loc[:"2026-02-06"].copy()
+            if case != "old_adjusted_provider_close_only":
+                cached = cached.drop(columns="Adj Close")
+            cached.to_parquet(path)
+            original = path.read_bytes()
+            full = truth.copy()
+            if case in ("adjusted_column_missing", "old_adjusted_provider_close_only"):
+                full = full.drop(columns="Adj Close")
+            else:
+                day = "2026-01-05" if case == "adjusted_gap" else "2026-02-20"
+                full.loc[pd.Timestamp(day), "Adj Close"] = float("nan")
+                if case == "new_both_close_gap":
+                    full.loc[pd.Timestamp(day), "Close"] = float("nan")
+            full_provider = FakeProvider({"AAA": full})
+            incremental_provider = FakeProvider({"AAA": full if case == "old_adjusted_provider_close_only" else truth})
+
+            def download(tickers: list[str], start: str, end: str):
+                provider = full_provider if start == "2025-12-01" else incremental_provider
+                return provider(tickers, start, end)
+
+            payload = run(universe_args(root), download_fn=download)
+            assert payload["failed"] == ["AAA"], (case, payload)
+            assert payload["adjustment_break_replaced"] == [], case
+            assert "AAA" in payload["adjustment_break_unresolved"], case
+            assert full_provider.calls == [(("AAA",), "2025-12-01")], case
+            assert path.read_bytes() == original, case
+
+
+def test_incremental_replacement_preserves_execution_observations() -> None:
+    for column in ("Open", "High", "Low", "Volume"):
+        for loss in ("column", "nan", "nonpositive", "boolean", "datetime", "duration"):
+            with TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                cache = root / "cache_prices"
+                cache.mkdir()
+                path = cache / px_cache_name("AAA")
+                cached = daily_history("2025-12-01", "2026-02-06", close=1000.0)
+                # Zero volume is a real observation and must not be discarded.
+                cached.loc[pd.Timestamp("2026-01-05"), "Volume"] = 0
+                cached.to_parquet(path)
+                original = path.read_bytes()
+                fresh = daily_history("2025-12-01", "2026-02-20", close=100.0)
+                if loss == "column":
+                    fresh = fresh.drop(columns=column)
+                elif loss == "boolean":
+                    fresh[column] = True
+                elif loss == "datetime":
+                    fresh[column] = pd.Timestamp("2026-01-05")
+                elif loss == "duration":
+                    fresh[column] = pd.Timedelta(days=1)
+                else:
+                    fresh.loc[pd.Timestamp("2026-01-05"), column] = (
+                        float("nan") if loss == "nan" else (-1 if column == "Volume" else 0)
+                    )
+                payload = run(universe_args(root), download_fn=FakeProvider({"AAA": fresh}))
+                assert payload["adjustment_break_unresolved"] == {
+                    "AAA": "full_history_missing_cached_values"
+                }, (column, loss, payload)
+                assert payload["adjustment_break_replaced"] == [], (column, loss)
+                assert path.read_bytes() == original, (column, loss)
+
+    # Valid zero volume and revised execution prices may replace the old scale.
+    with TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        cache = root / "cache_prices"
+        cache.mkdir()
+        path = cache / px_cache_name("AAA")
+        cached = daily_history("2025-12-01", "2026-02-06", close=1000.0)
+        fresh = daily_history("2025-12-01", "2026-02-20", close=100.0)
+        for frame in (cached, fresh):
+            frame.loc[pd.Timestamp("2026-01-05"), "Volume"] = 0
+        cached.to_parquet(path)
+        payload = run(universe_args(root), download_fn=FakeProvider({"AAA": fresh}))
+        assert payload["adjustment_break_replaced"] == ["AAA"], payload
+        pd.testing.assert_frame_equal(pd.read_parquet(path), fresh, check_freq=False, check_dtype=False)
+
+
+def test_incremental_basis_legacy_and_batch_boundaries() -> None:
+    # An entirely Close-only series is coherent and remains supported.
+    with TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        cache = root / "cache_prices"
+        cache.mkdir()
+        truth = daily_history("2025-12-01", "2026-02-20")[["Close"]]
+        truth.loc[:"2026-02-06"].to_parquet(cache / px_cache_name("AAA"))
+        provider = FakeProvider({"AAA": truth})
+        payload = run(universe_args(root), download_fn=provider)
+        assert payload["adjustment_break_count"] == 0, payload
+        assert provider.calls == [(("AAA",), "2026-01-23")]
+        pd.testing.assert_frame_equal(pd.read_parquet(cache / px_cache_name("AAA")), truth, check_freq=False)
+
+    # A malformed first full-window fetch must not synthesize adjusted prices.
+    for day, columns in (
+        ("2026-01-05", ["Adj Close"]),
+        ("2026-01-05", ["Close", "Adj Close"]),
+        ("2026-02-20", ["Close", "Adj Close"]),
+    ):
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            truth = daily_history("2025-12-01", "2026-02-20", adj_factor=0.9)
+            truth.loc[pd.Timestamp(day), columns] = float("nan")
+            payload = run(universe_args(root), download_fn=FakeProvider({"AAA": truth}))
+            assert payload["failed"] == ["AAA"], (day, columns, payload)
+            assert not (root / "cache_prices" / px_cache_name("AAA")).exists()
+
+    # One unresolved basis still aborts the whole exact-session batch.
+    with TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        cache = root / "cache_prices"
+        cache.mkdir()
+        path = cache / px_cache_name("AAA")
+        truth = daily_history("2025-12-01", "2026-02-20", adj_factor=0.9)
+        truth.loc[:"2026-02-06"].drop(columns="Adj Close").to_parquet(path)
+        original = path.read_bytes()
+        broken = truth.copy()
+        broken.loc[pd.Timestamp("2026-01-05"), "Adj Close"] = float("nan")
+        args = universe_args(root)
+        args.required_tickers = ["BBB"]
+        args.refresh_through_date = "2026-02-20"
+        payload = run(args, download_fn=FakeProvider({"AAA": broken, "BBB": truth}))
+        assert payload["required_through_write_aborted"] is True, payload
+        assert payload["written_tickers"] == [], payload
+        assert path.read_bytes() == original
+        assert not (cache / px_cache_name("BBB")).exists()
+
+
+def test_market_observations_reject_non_numeric_scalar_types() -> None:
+    frame = pd.DataFrame(
+        {"Volume": pd.Series([True, pd.Timestamp("2026-01-05"), pd.Timedelta(days=1), 0, 2], dtype=object).values},
+        index=pd.bdate_range("2026-01-05", periods=5),
+    )
+    observed = date_indexed_market_observations(frame, "Volume", allow_zero=True)
+    assert observed.to_list() == [0.0, 2.0], observed
+
+
 if __name__ == "__main__":
     test_replay_price_cache_marks_stale_existing_tickers()
     test_replay_price_cache_always_includes_required_tickers()
@@ -1384,4 +1842,17 @@ if __name__ == "__main__":
     test_replay_price_cache_accepts_new_york_and_mixed_dst_indexes()
     test_replay_price_cache_cli_exit_contract()
     test_replay_price_refresh_attempt_binds_final_manifest()
+    test_universe_file_tickers_are_never_capped_and_use_own_manifest()
+    test_incremental_overlap_merges_matching_history()
+    test_incremental_split_rebase_replaces_full_history()
+    test_incremental_dividend_adj_close_rebase_is_detected()
+    test_incremental_break_without_full_history_keeps_cache()
+    test_incremental_tolerance_and_new_ticker_full_history()
+    test_incremental_replacement_preserves_every_cached_bar()
+    test_adjustment_break_reason_reports_missing_overlap()
+    test_incremental_incomparable_bases_require_complete_history()
+    test_incremental_incomplete_full_basis_keeps_original_bytes()
+    test_incremental_replacement_preserves_execution_observations()
+    test_incremental_basis_legacy_and_batch_boundaries()
+    test_market_observations_reject_non_numeric_scalar_types()
     print("replay_price_cache_smoke: PASS")
