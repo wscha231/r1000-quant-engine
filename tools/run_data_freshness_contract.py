@@ -1368,6 +1368,15 @@ def price_manifest_row(price_cache: Path, sessions: list[date], max_lag: int) ->
         detail["reason"] = "a manifest ticker has no cached bars"
         return board_row("prices/replay_manifest", "prices", status="FAILED",
                          basis="manifest:common_coverage_end", detail=detail, **base)
+    end = parse_date(manifest.get("end"))
+    if end is None:
+        detail["reason"] = "manifest_end_missing_or_invalid"
+        return board_row("prices/replay_manifest", "prices", status="FAILED",
+                         basis="manifest:end", detail=detail, **base)
+    if common > end:
+        detail["reason"] = "common_coverage_end_exceeds_end"
+        return board_row("prices/replay_manifest", "prices", status="FAILED",
+                         basis="manifest coverage consistency", detail=detail, **base)
     lag = sessions_behind(common, sessions) or 0
     detail["common_coverage_lag_sessions"] = lag
     status = "STALE" if lag > max_lag or behind else "OK"

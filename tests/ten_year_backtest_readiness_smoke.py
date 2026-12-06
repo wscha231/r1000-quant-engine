@@ -14,7 +14,7 @@ ROOT = Path(__file__).resolve().parent.parent
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from tools.check_10y_backtest_readiness import build_payload, run
+from tools.check_10y_backtest_readiness import build_dispatch_payloads, build_payload, run
 
 
 def write_json(path: Path, payload: dict) -> None:
@@ -391,6 +391,36 @@ def test_future_manifest_ends_and_unavailable_clock_block_readiness() -> None:
             assert "completed NYSE session unavailable" in payload["blockers"], payload
 
 
+def test_common_coverage_requires_a_valid_consistent_manifest_end() -> None:
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        now = datetime(2026, 12, 6, 12, tzinfo=timezone.utc)
+        base = {"start": "2016-01-01", "end": "2026-12-04", "book_ticker_count": 1, "ticker_count": 1}
+        # An absent common key keeps the existing legacy end-only contract.
+        legacy = build_payload(readiness_price_fixture(root, base), now_utc=now)
+        assert legacy["proxy_price_ready"] is True, legacy
+        assert legacy["price_cache"]["window_end_basis"] == "end", legacy
+        valid = {**base, "common_coverage_end": "2026-12-04"}
+        assert build_payload(readiness_price_fixture(root, valid), now_utc=now)["proxy_price_ready"] is True
+        cases = [{key: value for key, value in valid.items() if key != "end"}]
+        cases.extend({**valid, "end": value} for value in (None, "", "not-a-date", "2020-12-04"))
+        for manifest in cases:
+            payload = build_payload(readiness_price_fixture(root, manifest), now_utc=now)
+            assert payload["proxy_price_ready"] is False, (manifest, payload)
+            assert payload["official_window_ready"] is False, (manifest, payload)
+            reason = payload["price_cache"]["coverage_metadata_error"]
+            assert reason and reason in payload["blockers"], (manifest, payload)
+            price_task = payload["data_extension_plan"]["tasks"][0]
+            assert price_task["hard_blocker"] is True, (manifest, price_task)
+            assert price_task["current"]["end_date"] is None, (manifest, price_task)
+            dispatches = build_dispatch_payloads(payload)
+            assert dispatches[0]["workflow_id"] == "free_data_lake_bootstrap.yml", dispatches
+            assert dispatches[-1]["depends_on_plan_ids"] == [dispatches[0]["plan_id"]], dispatches
+            if manifest.get("end") == "2020-12-04":
+                assert reason == "price manifest common_coverage_end exceeds end", reason
+                assert payload["data_extension_plan"]["target_end_date"] == "2020-12-04", payload
+
+
 def main() -> int:
     test_ten_year_readiness_distinguishes_proxy_from_official()
     test_ten_year_readiness_can_pass_official_gate()
@@ -401,6 +431,7 @@ def main() -> int:
     test_extension_plan_keeps_observed_target_separate_from_common_cutoff()
     test_price_readiness_reuses_completed_close_upper_bound_only()
     test_future_manifest_ends_and_unavailable_clock_block_readiness()
+    test_common_coverage_requires_a_valid_consistent_manifest_end()
     print("ten year backtest readiness smoke passed")
     return 0
 

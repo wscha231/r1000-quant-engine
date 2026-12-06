@@ -371,7 +371,13 @@ def build_payload(args: argparse.Namespace, *, now_utc: datetime | None = None) 
         if value is not None and latest_completed_session is not None
         and value > latest_completed_session
     ]
-    price_dates_valid = latest_completed_session is not None and not price_future_fields
+    price_coverage_error = None
+    if price_common_present and price_end is None:
+        price_coverage_error = "price manifest end is missing or invalid while common_coverage_end is present"
+    elif price_common_present and price_common_end is not None and price_common_end > price_end:
+        price_coverage_error = "price manifest common_coverage_end exceeds end"
+    price_dates_valid = (latest_completed_session is not None and not price_future_fields
+                         and price_coverage_error is None)
     required_tickers = int(price_manifest.get("book_ticker_count") or coverage_prices.get("required_target_book_ticker_count") or 0)
     requested_tickers = int(price_manifest.get("ticker_count") or coverage_prices.get("requested_ticker_count") or 0)
     manifest_price_files = int(coverage_prices.get("cache_data_file_count") or 0)
@@ -416,6 +422,8 @@ def build_payload(args: argparse.Namespace, *, now_utc: datetime | None = None) 
     if price_future_fields:
         blockers.append("price manifest dates exceed latest completed NYSE session: "
                         + ", ".join(price_future_fields))
+    if price_coverage_error:
+        blockers.append(price_coverage_error)
     if price_common_present and price_common_end is None:
         blockers.append("price manifest common_coverage_end is present but empty or invalid")
     if not price_window_ready:
@@ -489,6 +497,7 @@ def build_payload(args: argparse.Namespace, *, now_utc: datetime | None = None) 
             "latest_completed_session_date": iso_or_none(latest_completed_session),
             "future_date_fields": price_future_fields,
             "clock_error": price_clock_error,
+            "coverage_metadata_error": price_coverage_error,
             "local_price_files": local_price_files,
             "manifest_price_files": manifest_price_files,
             "effective_price_files": effective_price_files,

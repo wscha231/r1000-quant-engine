@@ -633,6 +633,28 @@ def test_board_future_price_dates_fail_closed(tmp: Path) -> None:
     print("PASS test_board_future_price_dates_fail_closed")
 
 
+def test_board_common_coverage_requires_a_consistent_end(tmp: Path) -> None:
+    fixture = board_fixture(tmp, common_end="2026-12-04", bbb_last="2026-12-04")
+    cache = fixture["price_cache"]
+    sessions = [dfc.parse_date("2026-12-03"), dfc.parse_date("2026-12-04")]
+    manifest_path = cache / "replay_price_cache_manifest.json"
+    manifest = json.loads(manifest_path.read_text())
+    assert dfc.price_manifest_row(cache, sessions, 1)["status"] == "OK"
+    legacy = {key: value for key, value in manifest.items() if key != "common_coverage_end"}
+    write_json(manifest_path, legacy)
+    assert dfc.price_manifest_row(cache, sessions, 1)["status"] == "UNKNOWN"
+    cases = [{key: value for key, value in manifest.items() if key != "end"}]
+    cases.extend({**manifest, "end": value} for value in (None, "", "not-a-date", "2020-12-04"))
+    for candidate in cases:
+        write_json(manifest_path, candidate)
+        row = dfc.price_manifest_row(cache, sessions, 1)
+        assert row["status"] == "FAILED", (candidate, row)
+        expected = ("common_coverage_end_exceeds_end" if candidate.get("end") == "2020-12-04"
+                    else "manifest_end_missing_or_invalid")
+        assert row["detail"]["reason"] == expected, (candidate, row)
+    print("PASS test_board_common_coverage_requires_a_consistent_end")
+
+
 def test_board_prices_without_completed_sessions_are_unknown(tmp: Path) -> None:
     fixture = board_fixture(tmp, common_end="2026-12-04", bbb_last="2026-12-04")
     cache = fixture["price_cache"]
@@ -781,6 +803,7 @@ def main() -> int:
         test_board_fresh_prices_are_ok,
         test_board_manifest_without_common_end_fails_closed,
         test_board_future_price_dates_fail_closed,
+        test_board_common_coverage_requires_a_consistent_end,
         test_board_prices_without_completed_sessions_are_unknown,
         test_board_without_universe_judges_median_file,
         test_board_only_main_never_blocks,

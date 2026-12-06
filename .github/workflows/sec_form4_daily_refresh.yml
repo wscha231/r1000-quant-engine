@@ -212,10 +212,14 @@ jobs:
               --board-universe-csv "$UNIVERSE_CSV" > board_inputs/price_files.txt
             # A universe ticker with no file on Drive is reported, not fatal;
             # only a timeout (partial copy) disables the price rows.
-            timeout 15m rclone copy "$BASE"cache_prices board_inputs/cache_prices/ \
-              --files-from board_inputs/price_files.txt --transfers 8 --checkers 16 \
-              --stats 60s --stats-one-line
-            rc=$?
+            # Capture failures without exiting under the runner's inherited -e.
+            if timeout 15m rclone copy "$BASE"cache_prices board_inputs/cache_prices/ \
+                --files-from board_inputs/price_files.txt --transfers 8 --checkers 16 \
+                --stats 60s --stats-one-line; then
+              rc=0
+            else
+              rc=$?
+            fi
             if [ "$rc" -ne 124 ] && [ -s board_inputs/cache_prices/replay_price_cache_manifest.json ]; then
               PRICE_CACHE=board_inputs/cache_prices
             else
@@ -230,7 +234,10 @@ jobs:
             done
             # Only the newest estimate snapshot: its name carries the date.
             ESTIMATES=data_pit/events/earnings_estimates
-            latest_estimate=$(rclone lsf "$BASE$ESTIMATES" --files-only --include "estimates_*.parquet" 2>/dev/null | sort | tail -n 1)
+            if ! latest_estimate=$(rclone lsf "$BASE$ESTIMATES" --files-only --include "estimates_*.parquet" 2>/dev/null | sort | tail -n 1); then
+              latest_estimate=""
+              echo "[freshness-board] estimate listing unavailable; estimate rows will read MISSING"
+            fi
             if [ -n "$latest_estimate" ]; then
               rclone copyto "$BASE$ESTIMATES/$latest_estimate" "board_inputs/$ESTIMATES/$latest_estimate" || true
             fi
