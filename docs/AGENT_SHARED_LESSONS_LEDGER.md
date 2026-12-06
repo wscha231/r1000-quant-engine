@@ -1,5 +1,13 @@
 # Agent Shared Lessons Ledger
 
+### 2026-12-06 — Isolate reviewed fixture epochs and check credential entrypoints
+
+- A historical group_577 positive replaces the shared config in its temporary root. A current group_556 positive must select its own already hash-pinned config and restore the historical bytes afterwards; never repin production or waive the hash guard to fix this fixture collision.
+- CI 47656280364 reproduced two errors in one manual-foundation method. The isolated snapshot correction passes the complete 182-test manual suite and preserves current-versus-historical rejection.
+- Follow credentials through actual command entrypoints. Removing EngineConfig literals is incomplete when COMMON_CFG_OVERRIDES restores an embedded fallback. Let per-instance environment defaults supply credentials.
+- Credential tests must compare booleans, not pass secret strings to unittest assertions. Inject synthetic failures and verify that the failure output contains no credential value. Never print old credential-bearing source diffs; historical copies still require owner rotation/revocation.
+- No key rotation, provider validation, operational dispatch, approval, or merge is implied by offline regression success.
+
 ### 2026-12-06 — Inject provider credentials without a repository fallback
 
 - A provider credential embedded as a configuration default survives missing

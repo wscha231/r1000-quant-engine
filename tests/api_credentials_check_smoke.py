@@ -1,5 +1,6 @@
 """Offline checks of credential diagnostics and non-disclosure boundaries."""
 import contextlib
+import ast
 import io
 import importlib.util
 import json
@@ -124,12 +125,40 @@ class CredentialCheckTests(unittest.TestCase):
 
 
 class EngineCredentialDefaultsTests(unittest.TestCase):
+    def test_local_entrypoint_cannot_restore_or_freeze_a_credential_default(self):
+        from r1000_config import EngineConfig
+        tree = ast.parse((ROOT / 'run_local.py').read_text())
+        assignment = next(node for node in tree.body if isinstance(node, ast.Assign)
+                          and any(isinstance(t, ast.Name) and t.id == 'COMMON_CFG_OVERRIDES'
+                                  for t in node.targets))
+        namespace = {'os': os}
+        with patch.dict(os.environ, {}, clear=True):
+            exec(compile(ast.Module(body=[assignment], type_ignores=[]), 'local_overrides', 'exec'), namespace)
+            missing = EngineConfig(**namespace['COMMON_CFG_OVERRIDES'])
+            self.assertTrue(not bool(missing.fred_api_key), 'local entrypoint restored a credential without environment input')
+        with patch.dict(os.environ, {'FRED_API_KEY': 'local-fred-canary'}, clear=True):
+            configured = EngineConfig(**namespace['COMMON_CFG_OVERRIDES'])
+            self.assertTrue(configured.fred_api_key == 'local-fred-canary')
+        self.assertFalse('canary' in repr(configured), 'credential appeared in config representation')
+
+    def test_credential_default_failure_does_not_echo_the_value(self):
+        canary = 'private-default-canary-never-echo'
+        fake = type('UntrustedConfig', (), {'fred_api_key': canary, 'alpha_vantage_api_key': canary})()
+        for name in ('test_missing_environment_has_no_embedded_provider_keys',
+                     'test_local_entrypoint_cannot_restore_or_freeze_a_credential_default'):
+            stream = io.StringIO()
+            with patch('r1000_config.EngineConfig', return_value=fake):
+                result = unittest.TextTestRunner(stream=stream).run(
+                    unittest.TestSuite([EngineCredentialDefaultsTests(name)]))
+            self.assertFalse(result.wasSuccessful())
+            self.assertFalse(canary in stream.getvalue(), 'credential echoed by failure diagnostics')
+
     def test_missing_environment_has_no_embedded_provider_keys(self):
         from r1000_config import EngineConfig
         with patch.dict(os.environ, {}, clear=True):
             config = EngineConfig()
-        self.assertFalse(config.fred_api_key, 'FRED default must be empty without an environment credential')
-        self.assertFalse(config.alpha_vantage_api_key, 'Alpha Vantage default must be empty without an environment credential')
+        self.assertTrue(not bool(config.fred_api_key), 'FRED default must be empty without an environment credential')
+        self.assertTrue(not bool(config.alpha_vantage_api_key), 'Alpha Vantage default must be empty without an environment credential')
 
     def test_environment_is_read_when_each_config_is_constructed(self):
         from r1000_config import EngineConfig
@@ -148,7 +177,7 @@ class EngineCredentialDefaultsTests(unittest.TestCase):
         self.assertTrue(alias.alpha_vantage_api_key == 'legacy-alias-canary')
         self.assertTrue(explicit.fred_api_key == 'explicit-fred-canary')
         self.assertTrue(explicit.alpha_vantage_api_key == 'explicit-av-canary')
-        self.assertNotIn('canary', repr(alias) + repr(explicit))
+        self.assertFalse('canary' in repr(alias) + repr(explicit), 'credential appeared in config representation')
 
 
 def load_tests(loader, standard_tests, pattern):
