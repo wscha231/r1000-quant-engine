@@ -159,6 +159,33 @@ asset, liquidity, same-grid correlations, risk ceilings and complete ETF
 look-through. A commodity or crypto allocation can be zero. No proposal writes
 an accepted target, paper fill or actual broker book.
 
+### Optional alpha selection comparison
+
+An externally reviewed stock/cash policy may set
+`stock_cash_research.alpha_cash_shadow=true` to add
+`alpha_cash_selection_research` to the existing runtime report. The default
+policy has no flag. Only the boolean `true` enables this comparison; changing
+the flag changes the policy hash and requires the normal current A3/A6 review.
+
+This view scores already admitted net expected alpha multiplied by signal and
+thesis confidence when alpha is positive. Nonpositive alpha remains unchanged,
+so low confidence cannot improve a negative expectation. Expected drawdown is
+excluded from this alternate score and retained in the original risk inputs.
+The selected 63-NYSE-session or 12-calendar-month horizon is kept unchanged.
+
+The alternate top-40 review queue preserves held names, confirmed important
+events, explicitly requested names and the full roster denominator. Missing or
+unreviewed ER remains unknown; incomplete coverage returns `SHADOW_QUEUE_ONLY`
+with null global ranks and scores. The canonical ranking, review queue,
+portfolio proposal and original admission gates retain their existing behavior.
+
+This output creates no ER, target, trade or performance approval. It does not
+implement a new stock allocation or a cash-exposure strategy. An independently
+reviewed alpha-only stock composition, current A4 input, company-exit/cost
+review and separate economic comparison remain prerequisites for any later
+exposure research. Existing MDD, security/group, liquidity, correlation and
+promotion constraints are unchanged.
+
 ### Voluntary stock replacements
 
 For an opt-in stock/cash proposal, the original pinned exit review supplies a
