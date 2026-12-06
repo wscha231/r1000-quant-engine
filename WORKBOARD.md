@@ -80,7 +80,7 @@
 | M5-1 | 가격 교차검증 소스 1개 + 커버리지 리포트 (D3) | `daily_data` 10/10, 커버리지 ≥98% | TODO |
 | M5-2 | companyfacts 정기 갱신, estimates/13F 정상화, A4용 FRED·ALFRED 자동 갱신. 12/06 D10 승인으로 M5-5·M5-7·M5-8·M5-10이 나눠 수행 (13F는 M1-7) | 나눈 줄이 모두 DONE이면 함께 DONE | TODO |
 | M5-3 | 월간 정기 재학습 자동화 (D2b) | 월간 잡 1회 성공 | TODO |
-| M5-4 | 전 종목 일일 가격 증분: `--price-mode universe` 추가 (유니버스 + 벤치마크·ETF), 10거래일 겹침 + 조정 변경 시 종목 전체 재다운로드, 종목별 manifest, Drive `cache_prices/` 되쓰기. 첫 실행으로 7/2 이후 공백 채우기 | 5거래일 연속 활성 종목 ≥98%가 직전 NYSE 세션 봉 보유 | TODO (YAML 위치는 D14 대기, 파이썬 부분은 진행 가능) |
+| M5-4 | 전 종목 일일 가격 증분: `--price-mode universe` 추가 (유니버스 + 벤치마크·ETF), 10거래일 겹침 + 조정 변경 시 종목 전체 재다운로드, 종목별 manifest, Drive `cache_prices/` 되쓰기. 첫 실행으로 7/2 이후 공백 채우기 | 5거래일 연속 활성 종목 ≥98%가 직전 NYSE 세션 봉 보유 | DOING (PR #867 `claude/m5-4-universe-prices`: `--price-mode universe` + 분할·배당 겹침 검사, 일일 잡 연결과 첫 수동 실행은 D14 대기) |
 | M5-5 | 매크로 저장소 통합: 단일 레지스트리, FRED/ALFRED 매일 갱신 → `data_pit/macro` PIT 표 → 엔진 호환 `cache_macro` 생성(DGS3MO 복구), A4 원천 표 변환, Daily Treasury Statement·MTS·입찰 수집 (D11) | 5거래일 연속 전 시리즈 신선도 충족, `cache_macro` 16개 파일 최신, `available_at` 누락 0 | TODO (YAML 위치는 D14 대기) |
 | M5-6 | 일일 스냅샷 VIX 복구: `^VIX` 실패 시 FRED VIXCLS 대체 + source 표기, fail-closed 검사 유지 | 3거래일 연속 `regime_state` 산출 | DOING (PR #865 `claude/m5-6-vix-fallback`: 이력 실패 코드 기록 + FRED VIXCLS 대체, 머지 후 3거래일 확인) |
 | M5-7 | 재무 신선도: companyfacts 주 1회 자동, FSDS 2026q2·q3 백필 + 분기 자동, `cache_sec_actual` 재생성, Drive 사본 정리 (D12 승인 시에만) | companyfacts 나이 ≤7일, FSDS 최신 분기 포함, 사본 ≤2개 | TODO |
