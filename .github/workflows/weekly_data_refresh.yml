@@ -17,12 +17,14 @@ on:
         default: '0.50'
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
   weekly_refresh:
     runs-on: ubuntu-latest
     timeout-minutes: 210
+    env:
+      TZ: UTC
 
     steps:
       - name: Checkout
@@ -54,6 +56,9 @@ jobs:
             finnhub-cache-${{ runner.os }}-
             alpaca-bars-${{ runner.os }}-
             weekly-data-cache-${{ runner.os }}-
+
+      - name: Record collection start
+        run: echo "WEEKLY_STARTED_AT=$(date -u +%Y-%m-%dT%H:%M:%SZ)" >> "$GITHUB_ENV"
 
       - name: Full Finnhub collection
         env:
@@ -89,41 +94,27 @@ jobs:
             echo "::warning::theme discovery failed with status $STATUS"
           fi
 
+      - name: Package weekly evidence
+        if: always()
+        run: |
+          python tools/package_weekly_refresh.py \
+            --started-at "${WEEKLY_STARTED_AT:-missing}" \
+            --source-timezone UTC \
+            --source-commit "$GITHUB_SHA" \
+            --source-run-id "$GITHUB_RUN_ID" \
+            --run-attempt "$GITHUB_RUN_ATTEMPT" \
+            --repository "$GITHUB_REPOSITORY" \
+            --finnhub-status "${FINNHUB_STATUS:-missing}" \
+            --theme-status "${THEME_STATUS:-missing}"
+
       - name: Upload weekly artifacts
         if: always()
         uses: actions/upload-artifact@v4
         with:
           name: weekly-data-refresh-${{ github.run_id }}
-          path: |
-            aggressive/state/finnhub/r1000_features.parquet
-            aggressive/state/theme_discovery/latest.json
+          path: outputs/weekly_data_refresh/
           retention-days: 90
-
-      - name: Commit weekly refresh outputs
-        if: success() && env.FINNHUB_STATUS == '0' && env.THEME_STATUS == '0'
-        run: |
-          set -euo pipefail
-          git config user.name  "github-actions-bot"
-          git config user.email "actions@github.com"
-          features=aggressive/state/finnhub/r1000_features.parquet
-          theme=aggressive/state/theme_discovery/latest.json
-          test -s "$features" && test -s "$theme" || { echo "::error::Weekly outputs incomplete"; exit 1; }
-          git pull --rebase --autostash
-          mkdir -p cloud_results/theme_discovery
-          published_theme="cloud_results/theme_discovery/$(date +%Y%m%d).json"
-          cp "$theme" "$published_theme"
-          git add -f -- "$features"
-          git add -- "$published_theme"
-          if git diff --cached --quiet; then
-            echo "Weekly repository publication: NO_CHANGE"
-            exit 0
-          fi
-          git commit -m "chore(bot): weekly data refresh $(date +%Y-%m-%d) [skip ci]"
-          if ! git push; then
-            echo "::error::Weekly repository publication rejected or unconfirmed. Inspect remote head and the retained artifact before retry."
-            exit 1
-          fi
-          echo "Weekly repository publication: PUSH_CONFIRMED"
+          if-no-files-found: error
 
       - name: Telegram weekly digest
         if: always()
