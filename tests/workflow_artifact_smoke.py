@@ -3032,38 +3032,44 @@ fake_rclone() {
             checks.assertEqual(result.returncode == 0, succeeds, result.stderr)
 
 
-def test_weekly_publication_distinguishes_artifact_and_push():
-    import os
+def test_weekly_publication_uses_verified_artifact_without_git_writes():
     import yaml
     checks = unittest.TestCase()
-    path = ROOT / ".github/workflows/weekly_data_refresh.yml"
-    job = yaml.safe_load(path.read_text(encoding="utf-8"))["jobs"]["weekly_refresh"]
-    step = next(s for s in job["steps"] if s.get("name") == "Commit weekly refresh outputs")
-    checks.assertEqual(step["if"], "success() && env.FINNHUB_STATUS == '0' && env.THEME_STATUS == '0'")
-    stub = """
-git() {
-  case "$1" in
-    diff) [[ "$SCENARIO" == unchanged ]] ;;
-    push) echo PUSH_ATTEMPT; [[ "$SCENARIO" == accepted ]] ;;
-    *) return 0 ;;
-  esac
-}
-"""
+    # Reproduce the original ignored-path failure using real Git, not a stub
+    # whose unconditional `git add` success hid this production regression.
     with tempfile.TemporaryDirectory() as tmp:
-        for name in ("aggressive/state/finnhub/r1000_features.parquet", "aggressive/state/theme_discovery/latest.json"):
-            fixture = Path(tmp, name)
-            fixture.parent.mkdir(parents=True, exist_ok=True)
-            fixture.write_bytes(b"fixture")
-        for scenario, code, attempts in (("rejected", 1, 1), ("accepted", 0, 1), ("unchanged", 0, 0)):
-            result = subprocess.run([bash_executable()], input=stub + step["run"], cwd=tmp,
-                                    env={**os.environ, "SCENARIO": scenario}, text=True, capture_output=True)
-            checks.assertEqual(result.returncode, code, result.stderr)
-            checks.assertEqual(result.stdout.count("PUSH_ATTEMPT"), attempts)
-            checks.assertEqual("PUSH_CONFIRMED" in result.stdout, scenario == "accepted")
+        root = Path(tmp)
+        subprocess.run(["git", "init", "-q", str(root)], check=True)
+        (root / ".gitignore").write_text("cloud_results/\n", encoding="utf-8")
+        payload = root / "cloud_results/theme_discovery/latest.json"
+        payload.parent.mkdir(parents=True)
+        payload.write_text("{}", encoding="utf-8")
+        ignored = subprocess.run(["git", "add", "--", str(payload)], cwd=root,
+                                 text=True, capture_output=True)
+        checks.assertNotEqual(ignored.returncode, 0)
+        checks.assertIn("ignored", ignored.stderr)
+        checks.assertEqual(subprocess.check_output(
+            ["git", "diff", "--cached", "--name-only"], cwd=root, text=True), "")
+    workflow = yaml.safe_load((ROOT / ".github/workflows/weekly_data_refresh.yml").read_text())
+    checks.assertEqual(workflow["permissions"]["contents"], "read")
+    job = workflow["jobs"]["weekly_refresh"]
+    checks.assertEqual(job["env"]["TZ"], "UTC")
+    runs = "\n".join(s.get("run", "") for s in job["steps"])
+    for forbidden in ("git add", "git commit", "git push", "git pull"):
+        checks.assertNotIn(forbidden, runs)
+    package = next(s for s in job["steps"] if s.get("name") == "Package weekly evidence")
+    checks.assertEqual(package["if"], "always()")
+    checks.assertIn("tools/package_weekly_refresh.py", package["run"])
+    checks.assertIn('--started-at "${WEEKLY_STARTED_AT:-missing}"', package["run"])
+    upload = next(s for s in job["steps"] if s.get("name") == "Upload weekly artifacts")
+    checks.assertEqual(upload["if"], "always()")
+    checks.assertEqual(upload["with"]["if-no-files-found"], "error")
+    checks.assertEqual(upload["with"]["path"], "outputs/weekly_data_refresh/")
 
 
 def main() -> int:
-    test_weekly_publication_distinguishes_artifact_and_push()
+    test_weekly_publication_uses_verified_artifact_without_git_writes()
+    subprocess.run([sys.executable, str(ROOT / "tests/weekly_refresh_publication_smoke.py")], check=True)
     test_legacy_migration_workflow_is_dispatch_only_and_manifest_last()
     test_full_rebuild_routes_only_from_scoped_breadth_gate()
     test_workflow_yaml_files_parse()
