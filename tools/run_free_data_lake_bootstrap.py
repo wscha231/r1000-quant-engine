@@ -24,6 +24,29 @@ DEFAULT_LATEST_RUN = "cloud_results/full_rebuild/latest_global_alpha_universe"
 DEFAULT_OUTPUT_DIR = "outputs/free_data_lake_bootstrap"
 DEFAULT_MANIFEST_DIR = "manifests/free_data"
 DEFAULT_PIT_LABEL = "pit_proxy_universe"
+REPLAY_PRICE_MANIFEST = "replay_price_cache_manifest.json"
+UNIVERSE_PRICE_MANIFEST = "universe_price_cache_manifest.json"
+
+try:  # the engine's macro price inputs; literal fallback keeps this tool light
+    from r1000_config import MACRO_PRICE_TICKERS as _MACRO_PRICE_TICKERS
+except Exception:  # pragma: no cover - config import is best-effort here
+    _MACRO_PRICE_TICKERS = {
+        "spy": "SPY", "qqq": "QQQ", "smh": "SMH", "gld": "GLD", "slv": "SLV",
+        "cper": "CPER", "dba": "DBA", "uso": "USO", "ung": "UNG",
+    }
+
+# Benchmarks (engine default benchmark ^GSPC, SPY, Russell 1000/2000 ETFs),
+# SPDR sector ETFs and semiconductor ETFs, plus the engine macro price inputs.
+UNIVERSE_EXTRA_TICKERS = tuple(
+    sorted(
+        {
+            "^GSPC", "SPY", "QQQ", "IWB", "IWM",
+            "XLB", "XLC", "XLE", "XLF", "XLI", "XLK", "XLP", "XLRE", "XLU", "XLV", "XLY",
+            "SMH", "SOXX",
+            *(str(ticker).upper() for ticker in _MACRO_PRICE_TICKERS.values()),
+        }
+    )
+)
 
 
 @dataclass
@@ -160,10 +183,52 @@ def latest_run_summary(latest_run: Path) -> dict[str, Any]:
 
 
 def copy_price_manifest(cache_dir: Path, price_raw_dir: Path) -> None:
-    src = cache_dir / "replay_price_cache_manifest.json"
-    if src.exists():
-        price_raw_dir.mkdir(parents=True, exist_ok=True)
-        shutil.copy2(src, price_raw_dir / src.name)
+    for name in (REPLAY_PRICE_MANIFEST, UNIVERSE_PRICE_MANIFEST):
+        src = cache_dir / name
+        if src.exists():
+            price_raw_dir.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(src, price_raw_dir / src.name)
+
+
+def universe_price_files(args: argparse.Namespace, latest_run: Path) -> list[Path]:
+    """Every scored ticker of the latest run plus optional extra lists."""
+
+    files = [
+        latest_run / "scored_latest.csv",
+        latest_run / "reports" / "candidate_replay_book.csv",
+    ]
+    files.extend(repo_path(path) for path in (getattr(args, "universe_file", None) or []))
+    return [path for path in files if path.is_file()]
+
+
+def universe_price_command(
+    args: argparse.Namespace,
+    *,
+    books: list[Path],
+    universe_files: list[Path],
+    cache_dir: Path,
+) -> list[str]:
+    command = [
+        sys.executable,
+        str(REPO_ROOT / "tools" / "build_replay_price_cache.py"),
+        "--books",
+        *(str(path) for path in books),
+        "--output-dir",
+        str(cache_dir),
+        "--start",
+        args.price_start,
+        "--batch-size",
+        str(args.universe_batch_size),
+        "--overlap-sessions",
+        str(args.universe_overlap_sessions),
+        "--manifest-name",
+        UNIVERSE_PRICE_MANIFEST,
+        "--required-tickers",
+        *UNIVERSE_EXTRA_TICKERS,
+    ]
+    for path in universe_files:
+        command += ["--universe-file", str(path)]
+    return command
 
 
 def price_cache_data_file_count(cache_dir: Path) -> int:
@@ -299,6 +364,8 @@ def build_manifest(
             "macro_snapshot": not bool(args.skip_macro_snapshot),
             "price_mode": args.price_mode,
             "price_start": args.price_start,
+            "universe_overlap_sessions": int(getattr(args, "universe_overlap_sessions", 0) or 0),
+            "universe_files": [str(path) for path in (getattr(args, "universe_file", None) or [])],
             "max_price_tickers": int(args.max_price_tickers),
             "max_scored": int(args.max_scored),
             "required_downloads": bool(args.required_downloads),
@@ -450,7 +517,45 @@ def run(args: argparse.Namespace) -> dict[str, Any]:
                 command += ["--max-tickers", str(args.max_price_tickers)]
             if args.price_mode == "dry_run":
                 command.append("--dry-run")
-            actions.append(run_command("price_cache", command, required=args.required_downloads and args.price_mode == "target_books"))
+            if args.price_mode == "universe":
+                # Same overlap check for book tickers; otherwise a fresh but
+                # stitched book file would be skipped by the universe pass.
+                command += ["--overlap-sessions", str(args.universe_overlap_sessions)]
+            # Target-book tickers first, exactly as before, so the operating
+            # book re-valuation never waits behind the whole universe.
+            actions.append(
+                run_command(
+                    "price_cache",
+                    command,
+                    required=args.required_downloads and args.price_mode in {"target_books", "universe"},
+                )
+            )
+            if args.price_mode == "universe":
+                universe_files = universe_price_files(args, latest_run)
+                if not universe_files:
+                    actions.append(
+                        CommandResult(
+                            name="universe_price_cache",
+                            command=[],
+                            exit_code=0,
+                            status="skipped_missing_universe",
+                            required=False,
+                            stdout_tail="no scored_latest.csv, candidate_replay_book.csv or --universe-file",
+                        )
+                    )
+                else:
+                    actions.append(
+                        run_command(
+                            "universe_price_cache",
+                            universe_price_command(
+                                args,
+                                books=books,
+                                universe_files=universe_files,
+                                cache_dir=cache_dir,
+                            ),
+                            required=False,
+                        )
+                    )
             copy_price_manifest(cache_dir, raw_price_dir)
 
     coverage = build_coverage_audit(args, actions, latest_summary)
@@ -484,7 +589,15 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--fmp-chunk-days", type=int, default=31)
     parser.add_argument("--fmp-max-chunks", type=int, default=0, help="0 = all chunks")
     parser.add_argument("--skip-macro-snapshot", action="store_true")
-    parser.add_argument("--price-mode", choices=["none", "dry_run", "target_books"], default="dry_run")
+    parser.add_argument(
+        "--price-mode",
+        choices=["none", "dry_run", "target_books", "universe"],
+        default="dry_run",
+        help="universe = target books first, then every scored ticker plus benchmark/sector/macro ETFs (incremental, own manifest)",
+    )
+    parser.add_argument("--universe-file", action="append", default=[], help="extra CSV/parquet ticker list for --price-mode universe")
+    parser.add_argument("--universe-overlap-sessions", type=int, default=10)
+    parser.add_argument("--universe-batch-size", type=int, default=100)
     parser.add_argument("--price-start", default="2016-01-01")
     parser.add_argument("--max-price-tickers", type=int, default=80)
     parser.add_argument("--max-scored", type=int, default=250)
