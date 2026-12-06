@@ -745,3 +745,50 @@ the older daily job; it cannot open the private managed job's stale market
 window. A weekend preparation is therefore not evidence that collection can
 run immediately. A later eligible run may recover the explicitly bound older
 adjacent session, while A4's current expected session remains a separate check.
+
+### Separately reviewed manual archive recovery
+
+An exhausted COMPLETE can need its next close while the ordinary daily gate is
+stale during a weekend or holiday. The optional `historical_recovery` control
+contains exactly `schema: a1-managed-adjacent-archive-recovery-v1` and `session`.
+It is disabled when absent. This profile requires the COMPLETE-parent form of
+`reviewed_close_continuation`, the one-slot `budget_renewal` above and the same
+target session in both objects. It cannot combine with cadence, discovery or
+the older benchmark-gap route.
+
+This is an explicit protective exception proposal. Code integration does not
+approve or activate it. A new immutable post-deployment OWNER grant must include
+`historical_recovery_sha256`, the canonical hash of that exact profile, in
+addition to the existing control and renewal digests. An ordinary renewal grant
+without this extra digest is insufficient. Prepare the final control and its
+source/rights/budget evidence for review before issuing a grant or changing the
+runtime configuration.
+
+Only `workflow_dispatch` may use this profile. Both the hosted entry point and
+the execution boundary reject scheduled use before private transport. The
+ordinary NYSE calendar must report the same target as its latest completed
+session with `SKIP_STALE_SESSION`, an unforced result and a close age strictly
+greater than 18 hours and at most 72 hours. The existing provider endpoint delay
+still applies. The new grant remains bounded to at most 24 hours and one run.
+The archive profile rejects a fresh close, an older target after another session
+has completed, an expired grant or any overlapping profile. It never changes
+the ordinary 18-hour gate or makes `force_run` available to managed capture.
+
+The collector reruns the calendar immediately before capture and before marking
+the checkpoint COMPLETE. A close becoming stale relative to a new completed
+session, or a grant expiring during capture, remains BLOCKED with its collected
+objects and incurred usage preserved. The checkpoint and result retain the
+archive-only flag, profile hash and both actual calendar checks.
+Original COMPLETE/meter, full reserved accounting, original OWNER proof,
+adjacent-session checks, per-session suspension evidence, supplier rights and
+raw/split readback remain mandatory. No-capture receipts for ordinary controls
+retain their existing schema and replay rules. Invalid archive profiles fail
+before credentials rather than producing an ordinary skip receipt.
+
+An archived close is research evidence. A4 must separately verify the actual
+Source run and its own expected session; its Native rights and timing checks and
+A3/A5 expected-return requirements are unchanged. A later archive check does not
+establish that those prices were available at an earlier decision cutoff.
+The next Source parent verifier and A4's independent reader also reject a
+scheduled Source run carrying this manual-only profile before accepting its
+downstream evidence.
