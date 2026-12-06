@@ -1,5 +1,20 @@
 # Agent Shared Lessons Ledger
 
+### 2026-12-06 — Preserve SEC event metadata without inventing exact knowledge
+
+- A date-only or timezone-free SEC acceptance value previously became an
+  aware UTC timestamp and passed the recent delta's exact-acceptance gate.
+  Retain original values and validate an explicit source clock before the
+  consumer can label acceptance exact; match the daily-index form as well.
+- Keep Item 2.02 tokens for both recent and flat historical submissions,
+  distinguish absent/null/empty items, and limit reported-results metadata to
+  8-K/8-K amendments with a verified acceptance clock. SEC acceptance is not
+  first earnings-announcement time; reportDate is not a certified fiscal end.
+- A bounded cached-only adapter must require explicit CIKs, dates, positive
+  limits and isolated output before writing. Reuse existing parsing and file
+  formats, preserve source bytes, reject conflicting accessions, and leave
+  source checks CACHED_NOT_CHECKED with no current/PIT/target authority.
+
 ### 2026-12-05 — Test the complete reviewed Source-to-A4 price path
 
 - Account for the complete 608-member roster as 606 observed members and two
