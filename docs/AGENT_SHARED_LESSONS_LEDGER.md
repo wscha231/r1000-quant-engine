@@ -12620,6 +12620,30 @@ price grid and cannot establish future suspensions.
   provider window from the day after the verified parent close and still
   require exactly the target session's raw and split rows.
 
+### 2026-12-06 KST — Separate a selection comparison from allocation authority
+
+- A default-off alpha selection shadow can compare admitted net alpha without
+  a drawdown divisor while preserving the original ranking, queue and proposal.
+  Keep held/event/unknown names and the full declared denominator. Missing ER
+  must leave the global comparison null, not supply a research substitute.
+- Confidence can discount positive alpha; applying it to a negative alpha
+  would make a less confident loss appear better. Keep nonpositive alpha
+  unchanged and preserve the selected horizon and original model/cost gates.
+- Derive both ranking fixtures from the same underlying alpha and downside.
+  An independently assigned legacy score cannot prove that removing its
+  drawdown divisor changes a valid candidate's comparison position.
+- Even an additive flag changes the policy hash. A prior A3/A6 review does not
+  approve the changed policy. Test the complete original review graph as well
+  as default output parity; component fixtures cannot establish real ER.
+- Publication regressions compare source bytes with the declared Git commit.
+  A dirty worktree correctly refuses before publication. Preserve that result,
+  commit the locally reviewed source and rerun affected cases against that
+  exact commit without weakening the byte check.
+- A cash-exposure helper needs an independently reviewed stock composition and
+  original risk/company-exit/cost evidence. Do not connect an unverified helper
+  or relabel a normalized risk-adjusted target as alpha-only selection. Keep
+  this research comparison separate from P0 Source and ER restoration.
+
 ### 2026-12-06 KST — Separate a spent Source grant from a reviewed renewal
 
 - The retained December 3 COMPLETE and final meter passed the current parent
