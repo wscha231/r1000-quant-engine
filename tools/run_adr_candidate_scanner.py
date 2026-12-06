@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import re
 import sys
 from datetime import datetime, timezone
@@ -22,6 +23,16 @@ REPO = Path(__file__).resolve().parent.parent
 if str(REPO) not in sys.path:
     sys.path.insert(0, str(REPO))
 
+from tools.build_replay_price_cache import (
+    has_valid_exact_close, naive_datetime_index, naive_normalized_timestamp, normalize_ticker,
+    require_file_identity, sha256_file,
+)
+from tools.run_weekly_evaluation import px_cache_name
+
+
+class CandidateInputError(ValueError):
+    """Stable input failure code; never publish arbitrary source exceptions."""
+
 
 def repo_path(value: str | Path) -> Path:
     path = Path(value)
@@ -33,7 +44,7 @@ def safe_float(value: Any) -> float | None:
         if value is None or value == "":
             return None
         out = float(value)
-        return out if pd.notna(out) else None
+        return out if math.isfinite(out) else None
     except Exception:
         return None
 
@@ -74,8 +85,9 @@ def standardize_candidate_frame(frame: pd.DataFrame, source: str) -> pd.DataFram
 
     rows: list[dict[str, Any]] = []
     for _, raw in frame.iterrows():
-        ticker = str(raw.get(ticker_col) or "").strip().upper()
-        if not ticker:
+        raw_ticker = raw.get(ticker_col)
+        ticker = "" if pd.isna(raw_ticker) else normalize_ticker(raw_ticker)
+        if not ticker or not re.fullmatch(r"[A-Z][A-Z0-9.\-]{0,15}", ticker):
             continue
         price = safe_float(raw.get(price_col)) if price_col else None
         volume = safe_float(raw.get(volume_col)) if volume_col else None
@@ -107,31 +119,122 @@ def standardize_candidate_frame(frame: pd.DataFrame, source: str) -> pd.DataFram
 
 
 def load_candidate_csv(path: Path) -> pd.DataFrame:
-    if not path.exists():
-        return pd.DataFrame()
-    return standardize_candidate_frame(pd.read_csv(path, low_memory=False), str(path))
+    if not path.is_file():
+        raise CandidateInputError("candidate_csv_missing")
+    try:
+        size, digest = path.stat().st_size, sha256_file(path)
+        if not size:
+            raise CandidateInputError("candidate_csv_empty")
+        raw = pd.read_csv(path, low_memory=False)
+        require_file_identity(path, expected_sha256=digest, expected_bytes=size, label="candidate_csv")
+    except CandidateInputError:
+        raise
+    except Exception:
+        raise CandidateInputError("candidate_csv_unreadable") from None
+    if raw.empty:
+        raise CandidateInputError("candidate_csv_empty")
+    ticker_col = first_col(raw, ["ticker", "symbol", "act_symbol"])
+    if not ticker_col:
+        raise CandidateInputError("candidate_csv_ticker_column_missing")
+    frame = standardize_candidate_frame(raw, str(path))
+    if frame.empty:
+        raise CandidateInputError("candidate_csv_no_valid_tickers")
+    if len(frame) != len(raw):
+        raise CandidateInputError("candidate_csv_invalid_tickers")
+    frame.attrs["input_evidence"] = {"bytes": size, "sha256": digest, "raw_rows": len(raw),
+        "valid_ticker_rows": len(frame), "ticker_column": ticker_col,
+        "observation_start": None, "observation_end": None,
+        "observation_clock_status": "NOT_VERIFIED", "adr_identity_status": "MANUAL_REVIEW_REQUIRED"}
+    return frame
+
+
+def verified_cache_entries(price_cache: Path) -> tuple[list, dict, Path, str, int]:
+    """Read identity bindings only; never recover or fabricate a transaction."""
+    if not price_cache.is_dir():
+        raise CandidateInputError("price_cache_missing")
+    if (price_cache / "replay_price_cache_transaction.json").exists():
+        raise CandidateInputError("price_cache_transaction_pending")
+    manifest_path = price_cache / "replay_price_cache_manifest.json"
+    if not manifest_path.is_file():
+        raise CandidateInputError("price_cache_manifest_missing")
+    try:
+        digest, size = sha256_file(manifest_path), manifest_path.stat().st_size
+        payload = json.loads(manifest_path.read_text(encoding="utf-8"))
+        if (payload.get("schema_version") != "run287-replay-price-cache-manifest-v2"
+                or payload.get("status") not in {"completed", "already_cached"}
+                or not isinstance(payload.get("cache_files"), dict) or not payload["cache_files"]):
+            raise ValueError("contract")
+        entries, names = [], set()
+        for ticker, entry in payload["cache_files"].items():
+            if not isinstance(entry, dict):
+                raise ValueError("entry")
+            name, sha, count = entry.get("file"), entry.get("sha256"), entry.get("bytes")
+            if (not re.fullmatch(r"[A-Z][A-Z0-9.\-]{0,15}", ticker)
+                    or normalize_ticker(ticker) != ticker or name != px_cache_name(ticker)
+                    or name in names or not isinstance(sha, str) or not re.fullmatch(r"[0-9a-f]{64}", sha)
+                    or type(count) is not int or count <= 0):
+                raise ValueError("identity")
+            path = (price_cache / name).resolve()
+            path.relative_to(price_cache.resolve())
+            require_file_identity(path, expected_sha256=sha, expected_bytes=count, label="adr_price_input")
+            entries.append((ticker, path, entry))
+            names.add(name)
+        require_file_identity(manifest_path, expected_sha256=digest, expected_bytes=size, label="adr_cache_manifest")
+    except Exception:
+        raise CandidateInputError("price_cache_identity_invalid") from None
+    return entries, payload, manifest_path, digest, size
 
 
 def scan_price_cache(price_cache: Path, max_files: int = 2000) -> pd.DataFrame:
-    if not price_cache.exists():
-        return pd.DataFrame()
-    rows: list[dict[str, Any]] = []
-    files = list(price_cache.rglob("*.csv")) + list(price_cache.rglob("*.parquet"))
-    for path in files[:max_files]:
-        ticker = path.stem.upper().replace("_prices", "")
+    if max_files <= 0:
+        raise CandidateInputError("price_cache_limit_invalid")
+    entries, manifest, manifest_path, digest, size = verified_cache_entries(price_cache)
+    required_date = None
+    if manifest.get("refresh_through_date"):
+        count = len(entries)
+        if (manifest.get("refresh_through_exact_coverage") is not True
+                or manifest.get("refresh_through_missing_tickers") != []
+                or any(manifest.get(key) != count for key in ("ticker_count", "refresh_through_ticker_count",
+                                                             "refresh_through_exact_ticker_count"))):
+            raise CandidateInputError("price_cache_exact_coverage_invalid")
         try:
-            frame = pd.read_parquet(path) if path.suffix.lower() == ".parquet" else pd.read_csv(path, low_memory=False)
+            required_date = naive_normalized_timestamp(manifest["refresh_through_date"], field="adr_required_date")
+        except (ValueError, TypeError):
+            raise CandidateInputError("price_cache_exact_date_invalid") from None
+    rows: list[dict[str, Any]] = []
+    dates = []
+    for index, (ticker, path, identity) in enumerate(entries):
+        # Verify all claimed exact-date entries; only the requested bounded
+        # subset becomes candidates. Filename hashes are never ticker symbols.
+        if index >= max_files and required_date is None:
+            continue
+        try:
+            frame = pd.read_parquet(path)
+            require_file_identity(path, expected_sha256=identity["sha256"], expected_bytes=identity["bytes"], label="adr_price_input")
         except Exception:
+            raise CandidateInputError("price_cache_unreadable") from None
+        if frame.empty or not isinstance(frame.index, pd.DatetimeIndex) or frame.index.hasnans or not frame.index.is_unique:
+            raise CandidateInputError("price_cache_observation_invalid")
+        # Cache indices are session date labels, not instants. Preserve the
+        # producer's wall-clock date instead of shifting tomorrow into today.
+        observed_end = naive_datetime_index(frame.index).max()
+        if observed_end.normalize() > pd.Timestamp.now(tz="UTC").tz_localize(None).normalize():
+            raise CandidateInputError("price_cache_future_observation")
+        if required_date is not None and not has_valid_exact_close(frame, required_date):
+            raise CandidateInputError("price_cache_exact_close_missing")
+        if index >= max_files:
             continue
-        if frame.empty:
-            continue
+        frame = frame.sort_index()
+        dates.extend([frame.index.min().isoformat(), frame.index.max().isoformat()])
         price_col = first_col(frame, ["adj_close", "adjusted_close", "close", "price"])
         volume_col = first_col(frame, ["volume", "vol"])
         if not price_col:
-            continue
+            raise CandidateInputError("price_cache_close_missing")
         tail = frame.tail(20)
-        price = safe_float(tail[price_col].dropna().iloc[-1]) if not tail[price_col].dropna().empty else None
-        volume = safe_float(tail[volume_col].dropna().mean()) if volume_col and not tail[volume_col].dropna().empty else None
+        price = safe_float(tail[price_col].iloc[-1])
+        if price is None or price <= 0:
+            raise CandidateInputError("price_cache_close_invalid")
+        volume = safe_float(pd.to_numeric(tail[volume_col], errors="coerce").mean()) if volume_col else None
         dollar_volume = price * volume if price is not None and volume is not None else None
         rows.append(
             {
@@ -146,7 +249,19 @@ def scan_price_cache(price_cache: Path, max_files: int = 2000) -> pd.DataFrame:
                 "alpaca_tradable": None,
             }
         )
-    return pd.DataFrame(rows)
+    try:
+        require_file_identity(manifest_path, expected_sha256=digest, expected_bytes=size, label="adr_cache_manifest")
+        if (price_cache / "replay_price_cache_transaction.json").exists():
+            raise ValueError("new transaction")
+    except Exception:
+        raise CandidateInputError("price_cache_changed_during_scan") from None
+    result = pd.DataFrame(rows)
+    result.attrs["input_evidence"] = {"manifest_path": str(manifest_path), "sha256": digest, "bytes": size,
+        "manifest_entry_count": len(entries), "selected_entry_count": len(rows), "max_files": max_files,
+        "observation_start": min(dates) if dates else None, "observation_end": max(dates) if dates else None,
+        "refresh_through_date": manifest.get("refresh_through_date"),
+        "current_session_verified": False, "adr_identity_status": "MANUAL_REVIEW_REQUIRED"}
+    return result
 
 
 def score_candidates(
@@ -210,6 +325,8 @@ def render_markdown(review: pd.DataFrame, summary: dict[str, Any]) -> str:
         "# ADR Candidate Review",
         "",
         "- This artifact is review-only and does not edit adr_universe.yaml.",
+        f"- status: `{summary['status']}`",
+        f"- blockers: `{', '.join(summary['blockers']) or 'none'}`",
         f"- generated_at_utc: `{summary['generated_at_utc']}`",
         f"- candidates: `{summary['candidate_count']}`",
         f"- review_add: `{summary['review_add_count']}`",
@@ -314,6 +431,8 @@ def write_update_manifest(output_dir: Path, review: pd.DataFrame, summary: dict[
     records = proposed_adr_records(review)
     manifest = {
         "schema_version": "adr-universe-update-manifest-v1",
+        "status": summary["status"],
+        "blockers": summary["blockers"],
         "generated_at_utc": summary["generated_at_utc"],
         "production_mutation_allowed": False,
         "manual_review_required": True,
@@ -342,11 +461,29 @@ def run(args: argparse.Namespace) -> dict[str, Any]:
     output_dir.mkdir(parents=True, exist_ok=True)
     existing = read_existing_symbols(repo_path(args.adr_universe))
     frames: list[pd.DataFrame] = []
+    blockers: list[str] = []
+    input_sources = []
+    def collect(kind: str, path: Path, loader) -> None:
+        evidence = {"kind": kind, "path": str(path)}
+        try:
+            frame = loader()
+            evidence.update(frame.attrs.get("input_evidence", {}))
+            evidence["status"] = "INPUT_READ"
+            frames.append(frame)
+        except CandidateInputError as exc:
+            evidence.update(status="BLOCKED", blocker=str(exc))
+            blockers.append(str(exc))
+        input_sources.append(evidence)
     if args.candidate_csv:
-        frames.append(load_candidate_csv(repo_path(args.candidate_csv)))
+        path = repo_path(args.candidate_csv)
+        collect("candidate_csv", path, lambda: load_candidate_csv(path))
     if args.scan_price_cache:
-        frames.append(scan_price_cache(repo_path(args.price_cache), max_files=args.max_files))
-    candidates = pd.concat([f for f in frames if not f.empty], ignore_index=True) if frames else pd.DataFrame()
+        path = repo_path(args.price_cache)
+        collect("price_cache", path, lambda: scan_price_cache(path, max_files=args.max_files))
+    nonempty_frames = [frame for frame in frames if not frame.empty]
+    if not blockers and not nonempty_frames:
+        blockers.append("no_usable_candidate_input")
+    candidates = pd.concat(nonempty_frames, ignore_index=True) if nonempty_frames and not blockers else pd.DataFrame()
     review = score_candidates(
         candidates,
         existing,
@@ -356,6 +493,9 @@ def run(args: argparse.Namespace) -> dict[str, Any]:
     )
     summary = {
         "schema_version": "adr-candidate-scanner-v1",
+        "status": "BLOCKED" if blockers else "REVIEW_READY",
+        "blockers": sorted(set(blockers)),
+        "input_sources": input_sources,
         "generated_at_utc": datetime.now(timezone.utc).replace(microsecond=0).isoformat(),
         "production_mutation_allowed": False,
         "adr_universe_path": str(repo_path(args.adr_universe)),
@@ -399,8 +539,8 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
 
 
 def main(argv: list[str] | None = None) -> int:
-    run(parse_args(argv))
-    return 0
+    summary = run(parse_args(argv))
+    return 2 if summary["status"] == "BLOCKED" else 0
 
 
 if __name__ == "__main__":

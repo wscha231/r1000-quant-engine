@@ -926,6 +926,8 @@ def adr_manifest_state(latest_run: Path) -> dict[str, Any]:
         return {
             "manifest_path": str(manifest_path),
             "manifest_exists": False,
+            "input_status": None,
+            "input_blockers": [],
             "proposed_add_count": None,
             "placeholder_proposed_count": None,
             "manual_review_required": None,
@@ -945,6 +947,8 @@ def adr_manifest_state(latest_run: Path) -> dict[str, Any]:
     return {
         "manifest_path": str(manifest_path),
         "manifest_exists": True,
+        "input_status": manifest.get("status"),
+        "input_blockers": manifest.get("blockers") if isinstance(manifest.get("blockers"), list) else ["input_blockers_missing_or_invalid"],
         "proposed_add_count": int(manifest.get("proposed_add_count") or len(additions)),
         "placeholder_proposed_count": placeholder_count,
         "manual_review_required": manifest.get("manual_review_required"),
@@ -981,6 +985,10 @@ def evaluate_adr_automation(latest_run: Path) -> dict[str, Any]:
         status = "warn"
         summary = "ADR review automation is wired, but this run has no ADR candidate manifest"
         next_action = "Run the full rebuild ADR scanner sidecar or adr_candidate_monthly.yml so acceptance has current universe review evidence."
+    elif manifest_state.get("input_status") != "REVIEW_READY" or manifest_state.get("input_blockers"):
+        status = "warn"
+        summary = "ADR candidate input is blocked or lacks verified review status"
+        next_action = "Restore a verified candidate source and rerun the read-only scanner; zero additions from missing input is not a completed review."
     elif proposed_add_count and proposed_add_count > 0:
         status = "warn"
         summary = "ADR candidate manifest has proposed additions requiring metadata review"
@@ -1000,6 +1008,8 @@ def evaluate_adr_automation(latest_run: Path) -> dict[str, Any]:
             "updater_exists": updater.exists(),
             "run_manifest_exists": run_manifest.exists(),
             "run_manifest_path": str(run_manifest),
+            "input_status": manifest_state.get("input_status"),
+            "input_blockers": manifest_state.get("input_blockers"),
             "proposed_add_count": manifest_state.get("proposed_add_count"),
             "placeholder_proposed_count": manifest_state.get("placeholder_proposed_count"),
             "manual_review_required": manifest_state.get("manual_review_required"),
@@ -1130,6 +1140,20 @@ def collect_adr_review_tasks(latest_run: Path) -> list[dict[str, Any]]:
                 "metrics": {},
             }
         ]
+    if state.get("input_status") != "REVIEW_READY" or state.get("input_blockers"):
+        return [{
+            "task_id": "adr_candidate_input_blocked",
+            "source": "adr_universe_review_automation",
+            "portfolio": "",
+            "failure": "adr_candidate_input_blocked_or_unknown",
+            "description": "ADR review has no verified usable candidate input; zero additions does not close this task.",
+            "next_action": "Inspect the retained blockers, restore a verified candidate source, and rerun the read-only scanner.",
+            "review_artifacts": ["adr_candidates/summary.json", "adr_candidates/adr_universe_update_manifest.json"],
+            "dispatch_mode": "manual_review_no_workflow_dispatch",
+            "requires_user_approval": True,
+            "production_mutation_allowed": False,
+            "metrics": {"input_status": state.get("input_status"), "input_blockers": state.get("input_blockers")},
+        }]
     proposed = int(safe_float(state.get("proposed_add_count"), 0.0) or 0)
     if proposed <= 0:
         return []

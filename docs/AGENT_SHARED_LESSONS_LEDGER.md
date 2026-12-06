@@ -1,5 +1,19 @@
 # Agent Shared Lessons Ledger
 
+### 2026-12-06 — Diagnose absent ADR inputs before proposing universe edits
+
+- A monthly cache scan needs an explicit, verified input reader. A checkout of
+  ignored cache paths is not a data restore, and an empty concat is not evidence
+  of an API failure. Preserve BLOCKED review outputs and an exit code of 2.
+- Hash-named price files do not encode ticker symbols. Bind the producer's
+  ticker-to-file manifest, bytes and hashes, reject unfinished transactions,
+  and never recover or manufacture a transaction in a read-only consumer.
+- A missing explicit CSV must not silently select a different source. Preserve
+  missing identity, currentness and tradability as review gaps; do not mutate
+  the live ADR universe or turn source preparation into approval.
+- Consumers must preserve BLOCKED/unknown status and the source-repair task;
+  an empty proposed-additions list alone cannot make system acceptance pass.
+
 ### 2026-12-05 — Test the complete reviewed Source-to-A4 price path
 
 - Account for the complete 608-member roster as 606 observed members and two
