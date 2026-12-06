@@ -1,7 +1,9 @@
 # WORKBOARD — R1000 시스템 완성 진행판
 
 > **유일한 실행 계획/진행표.** 근거와 상세는 `docs/SYSTEM_COMPLETION_PROPOSAL_20261206.md`(계획)와 `docs/HYBRID_ENGINE_DESIGN_20261206.md`(설계: 엔진 결합, 누수 감사, A4, 자동 운용, 깨끗한 백테스트), 데이터 현황과 데이터 계층 계획은 `docs/DATA_AUDIT_20261206.md`.
-> Codex 지시는 총괄 프롬프트 `docs/CODEX_MASTER_PROMPT_20261206.md` 하나로 한다 (세션마다 전체를 붙여 넣는다).
+> Codex 지시는 중장기 프롬프트 `docs/CODEX_LONGTERM_PROMPT_20261206.md` 하나로 한다 (세션마다 전체를 붙여 넣는다). 작업별 세부 지시는 `docs/CODEX_MASTER_PROMPT_20261206.md` 5~8절, 12/06 Claude 세션 인계 보고는 `docs/WORK_REPORT_20261206.md`.
+>
+> **현재 단계: H0 인계 정리** (단계 H0~H5와 종료 기준은 중장기 프롬프트 3절)
 > `#670` 코멘트 스트림은 2026-12-06부로 동결(읽기 전용 이력)한다. 새 상태 보고는 이 파일과 자동 생성 `STATUS.md`로만 한다.
 > 모든 PR은 아래 한 줄(M#-n)에 대응해야 하며, 머지 시 해당 줄의 상태와 근거(run URL/PR)를 갱신한다.
 > 안전 경계(`AGENTS.md`): RESEARCH_ONLY · 실거래 금지 · 자동 승격 금지 · 사용자 승인 없는 fullrun 금지 — 변경 불가.
@@ -41,6 +43,7 @@
 - 2026-12-06 사용자가 대화에서 D1~D9 권장안을 일괄 승인했다.
 - 2026-12-06 데이터 점검 뒤 사용자가 "시스템에 필요한 데이터들을 파악후 업데이트되게 하고 codex에 아까꺼 까지 넘길 총괄 프롬포트작성"이라고 지시했다. 앞서 "우선 보류하고 … 데이터 수집과 저장 자동업데이트 등을 손보고싶다"는 지시와 함께 D10(데이터 계층 먼저)과 D11(시리즈 수집) 승인으로 기록한다. M5-10은 이 요청 범위(시스템에 필요한 데이터의 자동 갱신)에 들어가므로 TODO로 올렸고, 그중 저장소의 FRED·ALFRED 수집 범위 변경은 D13 승인 전에는 하지 않는다.
 - 2026-12-06 사용자가 "여기서 너가 진행해바"로 데이터 계층 1단계를 Claude가 직접 진행하도록 했고, 작업별 새 브랜치(`claude/<작업>-…`)와 작업별 draft PR을 승인했다. 문서 PR #864는 문서만 유지한다.
+- 2026-12-06 사용자가 사용량 문제로 오늘의 계획과 진행 중 작업을 Codex에 넘기도록 지시했다 ("작업보고서와 명령프롬포트 작성 단기적인 계획이 아닌 중장기"). Claude가 연 PR #864~#867은 Codex가 이어받는다 (중장기 프롬프트 H0). 실행 계획은 단계 H0~H5와 단계별 종료 기준으로 정리했다.
 - D2의 각 실행은 Codex가 사전 검사 통과와 대상 커밋을 보고한 뒤 `FULLRUN_APPROVED <SHA>`로 확정한다 (`AGENTS.md`: 사전 검사 통과 후, 대상 하나에 대한 명시 승인).
 - D8의 유료 데이터 구매와 D6의 저장소 private 전환은 조사·검토 결과를 본 뒤 따로 결정한다.
 
@@ -86,20 +89,19 @@
 | M5-6 | 일일 스냅샷 VIX 복구: `^VIX` 실패 시 FRED VIXCLS 대체 + source 표기, fail-closed 검사 유지 | 3거래일 연속 `regime_state` 산출 | DOING (PR #865 `claude/m5-6-vix-fallback`: 이력 실패 코드 기록 + FRED VIXCLS 대체, 머지 후 3거래일 확인) |
 | M5-7 | 재무 신선도: companyfacts 주 1회 자동, FSDS 2026q2·q3 백필 + 분기 자동, `cache_sec_actual` 재생성, Drive 사본 정리 (D12 승인 시에만) | companyfacts 나이 ≤7일, FSDS 최신 분기 포함, 사본 ≤2개 | TODO |
 | M5-8 | 이벤트: 추정치 커버리지 6% → ≥80% (M1-5 이후), 실적 발표일을 8-K Item 2.02 accepted 시각으로 수집 (FMP 대체), top manager 분기 갱신 | 추정치 ≥80% 5일 연속, 실적 발표일 최근 4분기 ≥95% | TODO |
-| M5-9 | 데이터 신선도 보드: 카탈로그에 매크로·종목별 가격·A4 원천·long-history 저장소 추가, 준비도는 `common_coverage_end` 기준, `STATUS.md` 데이터 표, STALE 판정 테스트 | fixture STALE 테스트 통과 + STATUS 표 3일 연속 | DOING (PR #866 `claude/m5-9-freshness-board`: fixture 테스트 통과, 보드는 `sec_form4_daily_refresh` 진단 단계, 머지 후 3거래일 확인) |
+| M5-9 | 데이터 신선도 보드: 카탈로그에 매크로·종목별 가격·A4 원천·long-history 저장소 추가, 준비도는 `common_coverage_end` 기준, `STATUS.md` 데이터 표, STALE 판정 테스트 | fixture STALE 테스트 통과 + STATUS 표 3일 연속 | DOING (PR #866 `claude/m5-9-freshness-board`: fixture 테스트 통과, 보드는 `sec_form4_daily_refresh` 진단 단계, 첫 CI의 카탈로그 해시 고정 실패는 해시 갱신 커밋으로 수정, 머지 후 3거래일 확인) |
 | M5-10 | 엔진 매크로 체인 복구: `long_history_research` 실패 원인 수정과 FRED·ALFRED 수집 재개(범위 승인은 D13), 엔진 13개 시리즈의 저장소 커버리지 확인, collector와 파이프라인 호출부에 저장소 객체와 매크로 가격 이력을 넘기는 최소 수정 (대체 경로 없음) | `long_history_research` 예약 실행 3회 연속 성공, 13개 시리즈 as-of 투영이 최근 발표일까지 존재, 소형 설정 `build_feature_store`가 `historical_macro_inputs_unbound` 없이 통과 | DOING (진단 완료: `docs/M5_10_LONG_HISTORY_DIAGNOSIS_20261206.md`. 수정은 D16, 9개 시리즈 수집은 D13 대기) |
 | M6-1 | 수익 극대화 연구 (Clean v2 위에서만): A4 노출 맵·재진입, 교체 규칙(A5 보유 vs 교체 + leader persistence), Concentrated 비중, V7 A/B/C | ship gate + 절대 MDD≤25% + 사용자 승인 | TODO |
 | M7-1 | A3/ER/A5/A8 산출 → shadow 장부로 하네스·일일 루프에 연결 (성공 조건 아님) | shadow NAV가 STATUS에 표시 | TODO |
 
-순서 (12/06 D10 승인, 세션별 지시는 `docs/CODEX_MASTER_PROMPT_20261206.md` 7절):
+순서 (12/06 D10 승인. 단계 H0~H5와 종료 기준은 `docs/CODEX_LONGTERM_PROMPT_20261206.md` 3절):
 
-1. 데이터 계층: M5-9 + M5-6 → M1-5 → M5-4 → M5-10 → M5-5 → M5-7 → M5-8 (+M1-7) → M5-1. D13 요청은 첫 세션에서 미리 올린다. M1-9는 사용자가 FRED 키 재발급을 알린 뒤.
-2. 운영 소음 제거: M1-4, M1-3 → M1-1 → M1-6 → M1-8 → M1-2
-3. 엔진 복구: M2-1 → M2-2 → M2-4 → M2-3 (`FULLRUN_APPROVED <SHA>`) → M2-5
-4. A4·모의 장부 (M3-1 → M3-4) ‖ 깨끗한 백테스트 (M2B-1 → M2B-5)
-5. 단순화·정기 재학습: M4-1 ~ M4-4, M5-3
-6. 수익 극대화: M6-1 (M2B·M3 완료 후)
-7. 연구 레인 통합: M7-1
+- H0 인계 정리: PR #864~#867 CI 확인·Codex 리뷰, D13 요청 내용 보고.
+- H1 데이터 계층: M5-9 + M5-6 → M1-5 → M5-4 → M5-10 → M5-5 → M5-7 → M5-8 (+M1-7) → M5-1. M1-9는 사용자가 FRED 키 재발급을 알린 뒤.
+- H2 운영 정상화 + 엔진 복구: M1-4, M1-3 → M1-1 → M1-6 → M1-8 → M1-2 ‖ M2-1 → M2-2 → M2-4 → M2-3 (`FULLRUN_APPROVED <SHA>`) → M2-5
+- H3 A4·forward 모의 장부 (M3-1 → M3-4) ‖ 깨끗한 백테스트 (M2B-1 → M2B-5)
+- H4 단순화·정기 재학습: M4-1 ~ M4-4, M5-3
+- H5 수익 극대화 M6-1 + 연구 레인 통합 M7-1 (분기 주기로 계속)
 
 M2-6은 보류 상태로 두되, M5-4·M5-5·M5-7이 그 데이터 단계를 채운다. 다음 full rebuild의 첫 단계 차단(`historical_macro_inputs_unbound`)은 M5-10이 푼다.
 

@@ -3,6 +3,8 @@
 > 아래 코드 블록 하나를 Codex 새 세션에 그대로 붙여 넣는다. 데이터 계층(M5)과 기존 계획(M1~M7)이 모두 들어 있다.
 > 근거: `docs/DATA_AUDIT_20261206.md`(데이터 점검, 10절 데이터 요구 목록) · `docs/HYBRID_ENGINE_DESIGN_20261206.md`(설계) · `docs/SYSTEM_COMPLETION_PROPOSAL_20261206.md`(계획) · 진행판 `WORKBOARD.md`.
 > 마일스톤별 배경 설명은 `docs/CODEX_COMPLETION_PROMPTS_20261206.md`에 있다. 내용이 다르면 이 총괄 프롬프트가 우선한다.
+>
+> **2026-12-06 인계 이후**: 세션마다 붙여 넣는 프롬프트는 `docs/CODEX_LONGTERM_PROMPT_20261206.md`(중장기, 단계 H0~H5)다. 이 문서는 작업별 세부 지시서(4~8절)로 쓴다. 두 문서가 다르면 중장기 프롬프트가 우선한다. 진행 중 작업과 발견 사항은 `docs/WORK_REPORT_20261206.md`.
 
 ## 사용법 (사용자)
 
@@ -84,8 +86,9 @@
   그래서 다음 full rebuild는 첫 데이터 단계에서 historical_macro_inputs_unbound 로 멈춘다.
   tests/walkforward_decision_clock_smoke.py 가 이 차단을 고정하고, causal 연구 세션은 use_macro_regime_features 를 끄는 것도 막는다.
 - long-history 저장소 수집 잡 long_history_research.yml (화~토 06:37 UTC): 10/24 이후 예약·수동 66회 중 성공 0 (취소 37, 실패 29).
-  12/05 로그: 자동 프로필에서 FRED 공급자가 꺼짐(FRED_RIGHTS_BLOCKED_OR_DISABLED_THIS_CYCLE), macro_regime_ready=false,
-  Drive 읽기·쓰기 단계 오류 다수, exit 2. 수집 범위는 소유자 승인 참조(vars.LONG_HISTORY_HYBRID_APPROVAL_REFERENCE)로 통제된다.
+  12/06 정정 (docs/M5_10_LONG_HISTORY_DIAGNOSIS_20261206.md): 예약 실행(LEGACY 경로)은 FRED 현재값 34개와 ALFRED 12개를 수집하고
+  Drive 검증까지 끝낸다. "FRED 꺼짐"은 HYBRID 자동 프로필 얘기다. 빨간 이유는 품질 PARTIAL이면 exit 2(D16), 120분 제한, SEC 재시도 없음이다.
+  엔진이 읽는 alfred/ 보관본은 13개 중 4개뿐이고 나머지 9개는 scoped ALFRED 요청으로만 수집된다(D13).
 - A4 신호 빌더 tools/run_crisis_signal_builder.py 는 cache_prices 와 cache_macro(HY OAS, DGS10, VIXCLS, SP500)를 읽는다. 지금은 4/20 값이다.
   일일 매크로 스냅샷 tools/macro_daily_snapshot.py 는 yfinance ^VIX 조회가 매일 실패해 regime_state 가 null이다.
 - 수집 캐시는 actions/cache(7일 미사용 시 삭제)에만 있고, full rebuild는 Drive에 outputs와 일부 manifest만 동기화한다. Drive가 원본 저장소가 아니다.
@@ -349,7 +352,8 @@
 
 ━━ 9. 사용자 결정 지점 (스스로 정하지 말고 예/아니오로 묻는다) ━━
 - 승인됨: D1~D11 (WORKBOARD 참고). D9 = A(hold), D7 = Clean v2 기준선 교체, D2b = 월간 재학습 상시 승인.
-- 질문 중: D12 (Drive companyfacts 중복 사본 정리), D13 (long-history 저장소 FRED·ALFRED 자동 수집 허용 — M5-10 요청 보고 후),
+- 질문 중: D12 (Drive companyfacts 중복 사본 정리), D13 (엔진 9개 시리즈 scoped ALFRED 요청 — 요청 보고 후),
+  D14 (free_data_daily_update.yml 변경 + A1 control 재발급), D15 (추정치 소유자 복구 실행), D16 (long-history exit 2 처리),
   FRED 키 재발급(사용자 작업, M1-9 전제).
 - 실행마다: FULLRUN_APPROVED <SHA> (M2-3 1회, M2B-5 rebuild 최대 2회).
 - 결과를 본 뒤: M3-2 A4 채택안, M6-1 채택안, D8 유료 데이터 구매, D6 저장소 private 전환, M2-6 재개 여부.

@@ -1,3 +1,15 @@
+# Session Handoff - 2026-12-06 KST (Claude → Codex 인계, 중장기 로드맵 H0~H5)
+
+## ACTIVE INBOX (2026-12-06 KST) — 이 블록이 아래 모든 블록보다 우선한다
+
+- 오늘 한 일, 발견 사항, 진행 중 PR(#864~#867): `docs/WORK_REPORT_20261206.md`
+- Codex 세션 프롬프트 (세션마다 붙여 넣음): `docs/CODEX_LONGTERM_PROMPT_20261206.md`
+- 진행표와 사용자 결정(D1~D16): `WORKBOARD.md` — 현재 단계 H0 인계 정리
+- 작업별 세부 지시: `docs/CODEX_MASTER_PROMPT_20261206.md` 5~8절
+- 아래 2026-06-22 이전 블록은 이력이다. 목표나 순서를 거기서 다시 해석하지 않는다.
+
+---
+
 # Session Handoff - 2026-06-22 KST (Forward-timing optimization + data gate #1 → Codex execution)
 
 > **WHO AM I**: r1000 Quant Engine (Russell 1000 Top-30 institutional).
