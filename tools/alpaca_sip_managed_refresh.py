@@ -173,6 +173,31 @@ def budget_renewal(control):
     return value
 
 
+def historical_recovery_profile(control):
+    """Opt in to one manual, adjacent archive close; never widen the daily gate."""
+    if "historical_recovery" not in control:
+        return None
+    profile = control["historical_recovery"]
+    require(isinstance(profile, dict) and set(profile) == {"schema", "session"}
+            and profile["schema"] == "a1-managed-adjacent-archive-recovery-v1",
+            "MANAGED_ARCHIVE_RECOVERY_PROFILE")
+    spec = control.get("reviewed_close_continuation")
+    require(isinstance(spec, dict) and "parent_control" in spec
+            and profile["session"] == spec.get("target_session")
+            and budget_renewal(control) is not None
+            and type(control.get("max_runs")) is int and control["max_runs"] == 1
+            and "cadence" not in control and "first_capture_identity" not in control
+            and control.get("benchmark_gap_recovery") is not True,
+            "MANAGED_ARCHIVE_RECOVERY_SCOPE")
+    return profile
+
+
+def validate_archive_event(control, context):
+    if historical_recovery_profile(control) is not None:
+        require(context.get("event") == "workflow_dispatch",
+                "MANAGED_ARCHIVE_RECOVERY_MANUAL_ONLY")
+
+
 def benchmark_gap_recovery(control, scope):
     if "benchmark_gap_recovery" not in control:
         return False
@@ -374,6 +399,7 @@ def validate_control(control, inventory_sha, policy_sha, now):
             and all(isinstance(h, str) and managed.SHA.fullmatch(h)
                     for h in control["code_pins"].values()), "MANAGED_DEPLOYMENT")
     budget_renewal(control)
+    historical_recovery_profile(control)
     # The actual comment ID is returned by GitHub after posting. Excluding only
     # that locator avoids predicting an ID or editing an immutable approval.
     return sha({k: v for k, v in control.items() if k != "approval_reference"})
@@ -402,6 +428,9 @@ def owner_grant(control, control_sha, gh, now):
     renewal = budget_renewal(control)
     if renewal is not None:
         expected["budget_renewal_sha256"] = sha(renewal)
+    archive = historical_recovery_profile(control)
+    if archive is not None:
+        expected["historical_recovery_sha256"] = sha(archive)
     require(record == expected, "MANAGED_OWNER_SCOPE")
     return created
 
@@ -491,10 +520,34 @@ def provider_endpoint_gate(session, now):
                 checked_at_utc=now.isoformat())
 
 
+def reviewed_archive_gate(control, ordinary, now):
+    profile = historical_recovery_profile(control)
+    if profile is None:
+        return None
+    session = profile["session"]
+    require(campaign.utc(control["not_before"]) <= now < campaign.utc(control["expires_at"]),
+            "MANAGED_ARCHIVE_RECOVERY_WINDOW")
+    require(ordinary.get("status") == "SKIP_STALE_SESSION"
+            and ordinary.get("ready") is False and ordinary.get("forced") is False
+            and ordinary.get("session_date") == ordinary.get("latest_completed_session_date") == session,
+            "MANAGED_ARCHIVE_RECOVERY_CALENDAR")
+    close = campaign.utc(ordinary["market_close_utc"])
+    require(timedelta(hours=18) < now - close <= timedelta(hours=72)
+            and provider_endpoint_gate(session, now)["ready"] is True,
+            "MANAGED_ARCHIVE_RECOVERY_CLOCK")
+    return dict(ordinary, status="READY_EXPLICIT_RETAINED_ARCHIVE_RECOVERY", ready=True,
+                forced=False, selected_session_explicit=True, catchup_mode=True,
+                archive_recovery_only=True, historical_recovery_sha256=sha(profile))
+
+
 def capture_market_gate(control, now):
     if control.get("benchmark_gap_recovery") is True:
+        require("historical_recovery" not in control, "MANAGED_ARCHIVE_RECOVERY_SCOPE")
         return benchmark_gap_market_gate(now)
     gate = managed.cadence_market_gate(now_utc=now, cadence=control.get("cadence"))
+    archive = reviewed_archive_gate(control, gate, now)
+    if archive is not None:
+        return archive
     continuation = control.get("reviewed_close_continuation")
     if continuation is None or not gate["ready"]:
         return gate
@@ -1052,6 +1105,7 @@ def load_cadence_roster(control, drive, now):
 def execute(control, control_sha, policy, bootstrap, history, drive, meter, context,
             key, secret, clock=campaign.utc, meter_verifier=None, *, market_preflight,
             gh=campaign.gh_json):
+    validate_archive_event(control, context)
     policy_tracked = set(policy["active_tickers"]) | set(policy["watch_tickers"])
     if control.get("benchmark_gap_recovery") is not True:
         require(policy_tracked <= set(control["authorized_tickers"]), "MANAGED_POLICY_SCOPE_CHANGED")
@@ -1116,6 +1170,9 @@ def execute(control, control_sha, policy, bootstrap, history, drive, meter, cont
                 "MANAGED_MARKET_SESSION_CHANGED")
         require(provider_endpoint_gate(gate["session_date"], observed)["ready"],
                 "MANAGED_PROVIDER_ENDPOINT_WINDOW")
+        if gate.get("archive_recovery_only") is True:
+            terminal["historical_recovery"] = dict(archive_recovery_only=True,
+                profile_sha256=gate["historical_recovery_sha256"], market_gate=gate)
         if reviewed_close is not None:
             require(observed < campaign.utc(reviewed_close["expires_at"]),
                     "MANAGED_REVIEWED_CLOSE_EXPIRY")
@@ -1147,6 +1204,15 @@ def execute(control, control_sha, policy, bootstrap, history, drive, meter, cont
                 and coverage.get(t, "") < gate["session_date"] for t in tracked)):
             terminal["reason"] = "MANAGED_ALL_COMPONENTS_HELD"
             raise Refused(terminal["reason"])
+        if "historical_recovery" in terminal:
+            finished = clock()
+            require(observed <= campaign.utc(terminal["completed_at"]) <= finished,
+                    "MANAGED_MARKET_CLOCK_REGRESSION")
+            final_gate = capture_market_gate(control, finished)
+            require(final_gate["ready"] is True and final_gate["session_date"] == gate["session_date"],
+                    "MANAGED_MARKET_SESSION_CHANGED")
+            terminal["historical_recovery"]["completion_market_gate"] = final_gate
+            terminal["completed_at"] = finished.isoformat()
         terminal.update(state="COMPLETE", reason=None)
     except BaseException:
         terminal.update(completed_at=clock().isoformat())
@@ -1179,6 +1245,8 @@ def execute(control, control_sha, policy, bootstrap, history, drive, meter, cont
                 economic_authority=False)
     if identity_kwargs:
         result["first_capture_identity_evidence"] = terminal["first_capture_identity_evidence"]
+    if "historical_recovery" in terminal:
+        result["historical_recovery"] = terminal["historical_recovery"]
     if scheduling is not None:
         result.update(cadence_binding_sha256=binding, tier_progress=terminal["tier_progress"],
                       holdings_status=roster["holdings_status"],
@@ -1228,6 +1296,7 @@ def run(args, *, gh=campaign.gh_json, drive_factory=OwnerDrive, clock=campaign.u
                    now + timedelta(seconds=control["max_active_seconds_per_run"]))
     gh = MetadataReader(gh, deadline, clock)
     ctx = context_from_env()
+    validate_archive_event(control, ctx)
     require(not gap or ctx["event"] == "workflow_dispatch", "MANAGED_BENCHMARK_GAP_ROUTE")
     deployed_at = deployed_source(control, gh, ctx)
     require(owner_grant(control, control_sha, gh, now) >= deployed_at, "MANAGED_GRANT_PREDATES_DEPLOYMENT")

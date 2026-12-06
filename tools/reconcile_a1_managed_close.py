@@ -377,6 +377,7 @@ def complete_parent(gh, original, reservation, terminal, spec, read_artifact):
             and run.get("head_branch") == "master" and run.get("path") == ".github/workflows/free_data_daily_update.yml"
             and run["repository"]["full_name"] == managed.REPO and run["head_repository"]["full_name"] == managed.REPO,
             "MANAGED_COMPLETE_PARENT_RUN")
+    managed.validate_archive_event(original, run)
     jobs = gh(f"{REPO}/actions/runs/{run_id}/jobs?per_page=100")
     matches = [job for job in jobs["jobs"] if job.get("name") == managed.JOB]
     require(jobs["total_count"] == len(jobs["jobs"]) <= 100 and len(matches) == 1

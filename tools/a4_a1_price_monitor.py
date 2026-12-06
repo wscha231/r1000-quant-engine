@@ -110,6 +110,7 @@ def verify_reviewed_current(drive, source_control, source_run, control, client, 
     from tools import alpaca_sip_managed_refresh as managed
     from tools import reconcile_a1_managed_close as reconciliation
 
+    managed.validate_archive_event(source_control, source_run)
     prefix = "repos/" + REPOSITORY
 
     def gh(path):
