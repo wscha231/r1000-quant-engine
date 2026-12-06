@@ -74,13 +74,14 @@ def download_with_retry(url: str, dest: Path, user_agent: str, retries: int = 4)
                             break
                         out.write(chunk)
             elapsed = time.time() - t0
-            size_mb = tmp.stat().st_size / (1024 * 1024)
+            size_bytes = tmp.stat().st_size
+            size_mb = size_bytes / (1024 * 1024)
             print(f"  downloaded {size_mb:.1f} MB in {elapsed:.1f}s", flush=True)
 
-            if tmp.stat().st_size < MIN_VALID_BYTES:
+            if size_bytes < MIN_VALID_BYTES:
                 tmp.unlink(missing_ok=True)
                 raise RuntimeError(
-                    f"download too small ({tmp.stat().st_size} bytes < {MIN_VALID_BYTES})"
+                    f"download too small ({size_bytes} bytes < {MIN_VALID_BYTES})"
                 )
             with zipfile.ZipFile(tmp) as zf:
                 bad = zf.testzip()

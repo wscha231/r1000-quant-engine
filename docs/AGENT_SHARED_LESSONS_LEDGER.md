@@ -1,5 +1,14 @@
 # Agent Shared Lessons Ledger
 
+### 2026-12-06 — Preserve the original small-download error through cleanup
+
+- Record the temporary download byte count before deleting an invalid file.
+  A second stat after unlink raises FileNotFoundError before the intended
+  bounded retry handler sees the source validation error.
+- Test exhaustion and later success with actual temporary files and ZIP CRCs,
+  while mocking only network I/O and sleep. Preserve the prior archive until
+  the replacement passes the existing size and member-count gates.
+
 ### 2026-12-05 — Test the complete reviewed Source-to-A4 price path
 
 - Account for the complete 608-member roster as 606 observed members and two
