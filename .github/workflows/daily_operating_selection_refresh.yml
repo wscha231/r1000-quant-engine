@@ -2098,6 +2098,9 @@ jobs:
 
       - name: Refresh daily macro snapshot
         if: steps.market.outputs.ready == 'yes' && steps.market.outputs.catchup_mode != 'yes'
+        env:
+          # Enables the FRED VIXCLS fallback when the yfinance ^VIX history is refused.
+          FRED_API_KEY: ${{ secrets.FRED_API_KEY }}
         run: |
           set -euo pipefail
           mkdir -p outputs/full_rebuild_logs data_pit/macro data_raw/free/macro/daily_snapshot
