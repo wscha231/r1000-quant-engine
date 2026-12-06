@@ -20,15 +20,19 @@
 
 | ID | 결정 | 권장 | 상태 |
 |---|---|---|---|
-| D1 | 모의 장부: 새 forward 장부 genesis(A) vs 92세션 catch-up(B) | A | PENDING |
-| D2 | (a) 엔진 full rebuild 1회 승인 (M2 준비 후, 현재 master 챔피언 설정) (b) 이후 챔피언 월간 정기 재학습 상시 승인 (c) 깨끗한 백테스트(M2B)용 연구 rebuild 최대 2회 (각 실행 직전 SHA 확인) | 모두 승인 | PENDING |
-| D3 | 연구용 가격 소스 = 무료 1차 + 교차검증 1개 (Alpaca SIP는 선택 보강) | 승인 | PENDING |
-| D4 | 관문 3단계 체계 (A 하드 / B 강등+표기 / C 절차) + 새 장부 5세션 이하 자동 순차 복구 | 승인 | PENDING |
-| D5 | 신규 레인·계약·레지스트리 동결 + 30일 이상 방치된 draft PR 정리 | 승인 | PENDING |
-| D6 | 개인 이메일 하드코딩 제거, 저장소 private 전환 검토 | 승인 | PENDING |
-| D7 | 공식 기준선을 깨끗한 백테스트 v2로 교체 (35%/50%는 역사 기록으로) | 승인 | PENDING |
-| D8 | 상장폐지 종목 과거 가격: 보유 키로 무료 확인 후, 부족하면 유료 1회 구매 허용 여부 | 조사 후 결정 | PENDING |
-| D9 | A4 데이터 장애(DEGRADED_DATA) 시: (A) 현재 노출 유지 + 신규 매수 차단 vs (B) 현행 정식 정책대로 주식 60%로 축소 | A | PENDING |
+| D1 | 모의 장부: 새 forward 장부 genesis(A) vs 92세션 catch-up(B) | A | APPROVED (12/06) |
+| D2 | (a) 엔진 full rebuild 1회 승인 (M2 준비 후, 현재 master 챔피언 설정) (b) 이후 챔피언 월간 정기 재학습 상시 승인 (c) 깨끗한 백테스트(M2B)용 연구 rebuild 최대 2회 (각 실행 직전 SHA 확인) | 모두 승인 | APPROVED (12/06) |
+| D3 | 연구용 가격 소스 = 무료 1차 + 교차검증 1개 (Alpaca SIP는 선택 보강) | 승인 | APPROVED (12/06) |
+| D4 | 관문 3단계 체계 (A 하드 / B 강등+표기 / C 절차) + 새 장부 5세션 이하 자동 순차 복구 | 승인 | APPROVED (12/06) |
+| D5 | 신규 레인·계약·레지스트리 동결 + 30일 이상 방치된 draft PR 정리 | 승인 | APPROVED (12/06) |
+| D6 | 개인 이메일 하드코딩 제거, 저장소 private 전환 검토 | 승인 | APPROVED (12/06) |
+| D7 | 공식 기준선을 깨끗한 백테스트 v2로 교체 (35%/50%는 역사 기록으로) | 승인 | APPROVED (12/06) |
+| D8 | 상장폐지 종목 과거 가격: 보유 키로 무료 확인 후, 부족하면 유료 1회 구매 허용 여부 | 조사 후 결정 | APPROVED (12/06) |
+| D9 | A4 데이터 장애(DEGRADED_DATA) 시: (A) 현재 노출 유지 + 신규 매수 차단 vs (B) 현행 정식 정책대로 주식 60%로 축소 | A | APPROVED (12/06) |
+
+- 2026-12-06 사용자가 대화에서 권장안을 일괄 승인했다.
+- D2의 각 실행은 Codex가 사전 검사 통과와 대상 커밋을 보고한 뒤 `FULLRUN_APPROVED <SHA>`로 확정한다 (`AGENTS.md`: 사전 검사 통과 후, 대상 하나에 대한 명시 승인).
+- D8의 유료 데이터 구매와 D6의 저장소 private 전환은 조사·검토 결과를 본 뒤 따로 결정한다.
 
 ## 마일스톤
 
@@ -46,10 +50,11 @@
 | M1-8 | 교훈 원장 12.6k줄 → `docs/RULES.md`(≤300줄), 핸드오프 문서 포인터화, CLAUDE.md 기준선 "재현 안 됨" 표기 | 필독 문서 총량 ≤1,000줄 | TODO |
 | M1-9 | 이메일 하드코딩 제거 → `SEC_USER_AGENT` 환경변수 (D6) | 저장소 내 개인 주소 0건 | TODO |
 | M2-1 | 준비도 순환 의존 진단 (`universe breadth scoped evidence`, `SEC enriched source manifest`) | 원인 문서 + 수정 PR | TODO |
-| M2-2 | full rebuild 실패 원인 재현·수정 (quick rescore로 선검증) | quick rescore 성공 run | TODO |
+| M2-2 | full rebuild 실패 원인 재현·수정 (quick rescore로 선검증). 8/1 실행은 346분으로 제한 350분에 근접 → 시간 여유 확보 포함 | quick rescore 성공 run | TODO |
 | M2-3 | 승인된 full rebuild 1회 (D2a) | `scored_latest` + target book + `official_metrics` | TODO |
-| M2-4 | 고정 스냅샷 하네스 (입력 해시 고정, replay 2회 동일) | 2회 동일 결과 | TODO |
+| M2-4 | 고정 스냅샷 하네스 (입력 해시 고정, replay 2회 동일). 기존 빠른 replay 워크플로 `alphaops_replay_sidecars_manual` 복구 포함 (6/11 이후 성공 0회, push마다 job 0개로 실패) | 2회 동일 결과 + replay 워크플로 성공 run | TODO |
 | M2-5 | 현행(편향 포함) 수치 귀속 분석 (6월 35.2% → 8월 21.2% → 이번), Concentrated MDD -51.5%·OOS -11.3% 해명 | 분석 문서 머지 | TODO |
+| M2-6 | full rebuild 단계 분리·체크포인트: 데이터 → 피처 → 학습 → 스코어 → replay 단계별 산출물을 Drive에 저장하고 실패한 단계부터 재시작 | 단계별 실행 시간 기록 + 중간 실패 후 재시작 1회 성공 | PROPOSED |
 | M2B-1 | PIT 유니버스: 상장·폐지 이력 + SEC 주식수 × 가격 → 월별 시총 상위 1,000. 상장폐지 종목 가격 확보 조사 (D8) | 월별 유니버스 + 커버리지·누락 보고 | TODO |
 | M2B-2 | 수동 리스트(themes/cycle play/ADR/하드웨어) 종목별 git 최초 추가일 → `available_from`, 이전 사용 금지 | 시점화 테이블 + 적용 테스트 | TODO |
 | M2B-3 | 정책 선택 nested화: 전 구간 `best_by_cagr` → expanding-window 선택 | nested 결과 재현 | TODO |

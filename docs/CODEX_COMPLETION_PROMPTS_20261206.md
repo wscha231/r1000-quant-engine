@@ -117,6 +117,10 @@ RESEARCH_ONLY 모의 운용. 새 버전(V12 등)이나 새 프레임을 선언�
 
 사실 관계:
 - full_rebuild_manual 마지막 성공 2026-06-23. 이후 10회 실패, 마지막 시도 2026-08-01 (run 30682637459, 로그 만료).
+  성공한 rebuild는 189~286분 걸렸다. 6/24 이후 긴 실패 6회는 258~355분을 돌고 끝에서 실패했다 (job 제한 350분).
+  8/1 실행은 346분 만에 exit 1로 끝났다. 짧은 실패(8~16분, exit 2)는 초기 사전 검사에서 막힌 것이다.
+- 빠른 replay 워크플로 alphaops_replay_sidecars_manual 은 6/11 이후 성공 0회다. push마다 job 0개로 실패한다 (GitHub가 파일 자체를 거부하는 상태).
+  72개 워크플로 중 이 파일만 UTF-8 BOM으로 시작한다. 원인 후보일 뿐 확정이 아니다. phase_ab_quick_rescore_manual 은 6/24 이후 실행 0회다.
 - data_readiness_preflight run 47500130055: ready_for_fullrun=false, effective_latest_target_date=2026-06-23,
   blockers = "universe breadth gate failed or missing scoped evidence: scored R1000 base=700; required floor=400",
   policy_replay_blockers 에 "SEC enriched candidate source/hash contract is not ready: missing_or_empty:source_manifest,...".
@@ -127,13 +131,14 @@ RESEARCH_ONLY 모의 운용. 새 버전(V12 등)이나 새 프레임을 선언�
 1) M2-1: 위 두 블로커가 "full rebuild만 생성하는 산출물"을 선행 요구하는 순환인지 코드로 확인하라
    (base=700 ≥ floor=400 인데 실패하는 이유 포함). 순환이면 첫 rebuild에서 해당 검사를 Tier B(경고+표기)로 강등하는
    최소 수정을 제안·구현하라. Tier A(look-ahead/PIT)는 손대지 마라.
-2) M2-2: 6~8월 full rebuild 실패 원인을 재현 가능한 최소 단계로 진단하라. 가능하면 quick rescore
+2) M2-2: 6~8월 full rebuild 실패 원인을 재현 가능한 최소 단계로 진단하라. 실행 시간이 350분 제한에 닿는 문제도 원인으로 다뤄라. 가능하면 quick rescore
    (pipeline_quick_rescore_cfg / phase_ab_quick_rescore_manual) 로 먼저 엔진 경로를 검증하라 (fullrun 아님).
 3) M2-3: 준비가 되면 "fullrun 승인 요청"을 보고하라: 대상 commit SHA, manifest 경로 (manifests/fullrun/ 아래),
    예상 실행 시간, 사전 검사 결과를 적어라. 사용자가 이 대화에서 "FULLRUN_APPROVED <SHA>" 라고 답하기 전에는 디스패치하지 마라.
 4) M2-4: 고정 스냅샷 하네스. rebuild 산출물(가격 스냅샷, 후보 북, 설정)의 해시를 고정하고 broker-ledger replay를
    두 번 실행해 동일한 metrics가 나오는지 확인하라. 기존 tools/run_broker_ledger_replay.py 와
    tools/run_alphaops_vnext_policy_replay.py 를 재사용하라. 새 하네스 프레임워크를 만들지 마라.
+   CI에서 돌리는 경로는 기존 alphaops_replay_sidecars_manual 워크플로를 복구해서 쓴다 (새 워크플로 금지).
    M2B, M3-2, M6가 이 하네스를 다시 쓴다. 유니버스 모드, 리스트 시점 적용, 정책 선택 방식, risk_state 적용 여부를
    인자로 바꿀 수 있게만 하라.
 5) M2-5: 귀속 분석 문서 (docs/PERFORMANCE_RECONCILIATION_<날짜>.md). 6월 → 8월 → 이번 결과의 차이를
@@ -142,6 +147,9 @@ RESEARCH_ONLY 모의 운용. 새 버전(V12 등)이나 새 프레임을 선언�
    CLAUDE.md 와 run_local.py 의 CURRENT_BASELINE 은 이번 결과로 갱신하되 "현행(편향 포함)"으로 표기하라.
    공식 기준선을 Clean v2로 바꾸는 일은 M2B-5(D7)에서 한다.
    MDD 25% 위반이면 그 사실을 STATUS와 WORKBOARD에 명시하라 (M6 입력). 이번 세션에서 파라미터 튜닝으로 맞추려 하지 마라.
+
+6) M2-6 (WORKBOARD에서 TODO로 바뀐 경우에만): full_rebuild_manual 을 데이터 → 피처 → 학습 → 스코어 → replay 단계로 나누고,
+   단계별 산출물을 Drive에 저장해 실패한 단계부터 다시 시작할 수 있게 하라. 학습 결과를 버리는 재실행을 없애는 것이 목적이다.
 
 수용: full rebuild 성공 run URL, 하네스 2회 동일 결과, 귀속 분석 문서 머지.
 ```
