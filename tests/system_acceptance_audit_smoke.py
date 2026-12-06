@@ -275,6 +275,8 @@ def seed_common_sidecars(root: Path) -> None:
         root / "adr_candidates" / "adr_universe_update_manifest.json",
         {
             "schema_version": "adr-universe-update-manifest-v1",
+            "status": "REVIEW_READY",
+            "blockers": [],
             "production_mutation_allowed": False,
             "manual_review_required": True,
             "proposed_add_count": 0,
@@ -871,6 +873,8 @@ def test_acceptance_audit_warns_when_adr_candidates_need_review() -> None:
             latest / "adr_candidates" / "adr_universe_update_manifest.json",
             {
                 "schema_version": "adr-universe-update-manifest-v1",
+                "status": "REVIEW_READY",
+                "blockers": [],
                 "production_mutation_allowed": False,
                 "manual_review_required": True,
                 "proposed_add_count": 1,
@@ -925,7 +929,32 @@ def test_acceptance_audit_blocks_when_attribution_package_missing() -> None:
         assert "concentrated:trade_mdd_window_missing" in attribution["evidence"]["failures"]
 
 
+def test_acceptance_adr_blocked_or_unknown_input_cannot_pass_as_zero_additions() -> None:
+    from tools.run_system_acceptance_audit import evaluate_adr_automation, collect_adr_review_tasks
+    with TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        path = root / "adr_candidates/adr_universe_update_manifest.json"
+        for state, blockers in (("BLOCKED", ["price_cache_missing"]), (None, []), ("REVIEW_READY", ["candidate_csv_missing"])):
+            write_json(path, {"schema_version": "adr-universe-update-manifest-v1", "status": state,
+                "blockers": blockers, "proposed_add_count": 0, "proposed_additions": [],
+                "production_mutation_allowed": False, "manual_review_required": True})
+            result = evaluate_adr_automation(root)
+            assert result["status"] == "warn", result
+            assert result["evidence"]["input_status"] == state
+            assert result["evidence"]["input_blockers"] == blockers
+            task = collect_adr_review_tasks(root)[0]
+            assert task["task_id"] == "adr_candidate_input_blocked"
+            assert task["production_mutation_allowed"] is False
+            assert task["dispatch_mode"] == "manual_review_no_workflow_dispatch"
+        write_json(path, {"schema_version": "adr-universe-update-manifest-v1", "status": "REVIEW_READY",
+            "blockers": [], "proposed_add_count": 0, "proposed_additions": [],
+            "production_mutation_allowed": False, "manual_review_required": True})
+        assert evaluate_adr_automation(root)["status"] == "pass"
+        assert collect_adr_review_tasks(root) == []
+
+
 if __name__ == "__main__":
+    test_acceptance_adr_blocked_or_unknown_input_cannot_pass_as_zero_additions()
     test_acceptance_audit_blocks_missing_numeric_mission_metric()
     test_acceptance_audit_recomputes_stale_target_pass_and_blocks_contract_mismatch()
     test_acceptance_audit_reports_not_ready_for_short_concentrated_fail()
