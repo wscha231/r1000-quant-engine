@@ -1,5 +1,18 @@
 # Agent Shared Lessons Ledger
 
+### 2026-12-06 — Inject provider credentials without a repository fallback
+
+- A provider credential embedded as a configuration default survives missing
+  environment injection and can mask a failed secret rotation. Read FRED and
+  Alpha Vantage credentials at configuration construction, preserve explicit
+  caller injection, and leave missing credentials empty. Exclude both fields
+  from the configuration representation; never print old values in diagnostics.
+- Keep missing-environment, per-instance injection and legacy-alias regressions
+  in the existing credential smoke entrypoint. Refresh only active reuse
+  dependency digests for the changed config bytes; historical evidence and
+  Source owner pins remain unchanged. Removing defaults does not revoke old
+  credentials: the owner still rotates them and updates the injected secrets.
+
 ### 2026-12-05 — Test the complete reviewed Source-to-A4 price path
 
 - Account for the complete 608-member roster as 606 observed members and two

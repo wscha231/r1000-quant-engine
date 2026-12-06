@@ -4,6 +4,7 @@ import io
 import importlib.util
 import json
 import os
+import sys
 from pathlib import Path
 import tempfile
 import unittest
@@ -12,6 +13,8 @@ from unittest.mock import patch
 import yaml
 
 ROOT = Path(__file__).resolve().parents[1]
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
 WORKFLOW = yaml.safe_load((ROOT / '.github/workflows/api_credentials_check.yml').read_text())
 STEP = WORKFLOW['jobs']['probe']['steps'][0]
 SOURCE = STEP['run'].split('\n', 1)[1].rsplit('PYTHON', 1)[0]
@@ -118,6 +121,34 @@ class CredentialCheckTests(unittest.TestCase):
         self.assertTrue(all(r['result'] == 'PASS' for r in json.loads(out.getvalue())['results']))
         self.assertNotIn('alternate-canary', out.getvalue())
         self.assertNotIn('primary-canary', out.getvalue())
+
+
+class EngineCredentialDefaultsTests(unittest.TestCase):
+    def test_missing_environment_has_no_embedded_provider_keys(self):
+        from r1000_config import EngineConfig
+        with patch.dict(os.environ, {}, clear=True):
+            config = EngineConfig()
+        self.assertFalse(config.fred_api_key, 'FRED default must be empty without an environment credential')
+        self.assertFalse(config.alpha_vantage_api_key, 'Alpha Vantage default must be empty without an environment credential')
+
+    def test_environment_is_read_when_each_config_is_constructed(self):
+        from r1000_config import EngineConfig
+        with patch.dict(os.environ, {'FRED_API_KEY': 'fred-test-one', 'ALPHAVANTAGE_API_KEY': 'av-test-one'}, clear=True):
+            first = EngineConfig()
+        with patch.dict(os.environ, {'FRED_API_KEY': 'fred-test-two', 'ALPHAVANTAGE_API_KEY': 'av-test-two'}, clear=True):
+            second = EngineConfig()
+        self.assertTrue(first.fred_api_key == 'fred-test-one' and second.fred_api_key == 'fred-test-two')
+        self.assertTrue(first.alpha_vantage_api_key == 'av-test-one' and second.alpha_vantage_api_key == 'av-test-two')
+
+    def test_legacy_alias_explicit_override_and_repr(self):
+        from r1000_config import EngineConfig
+        with patch.dict(os.environ, {'ALPHA_VANTAGE_API_KEY': 'legacy-alias-canary'}, clear=True):
+            alias = EngineConfig()
+            explicit = EngineConfig(fred_api_key='explicit-fred-canary', alpha_vantage_api_key='explicit-av-canary')
+        self.assertTrue(alias.alpha_vantage_api_key == 'legacy-alias-canary')
+        self.assertTrue(explicit.fred_api_key == 'explicit-fred-canary')
+        self.assertTrue(explicit.alpha_vantage_api_key == 'explicit-av-canary')
+        self.assertNotIn('canary', repr(alias) + repr(explicit))
 
 
 def load_tests(loader, standard_tests, pattern):
