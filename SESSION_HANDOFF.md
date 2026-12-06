@@ -1,3 +1,17 @@
+# Session Handoff — 2026-12-06 KST · V11 Claude 인계 교정
+
+## ACTIVE INBOX — 기존 #448→#670에서 재개
+
+- 사용자의 현재 V11, 최신 [#670](https://github.com/wscha231/r1000-quant-engine/issues/670) 포인터·후속 검증 delta, 정확한 master·owner·AGENTS/도메인 계약을 먼저 읽는다.
+- 12/06 R3 재개점: [7449390233](https://github.com/wscha231/r1000-quant-engine/issues/670#issuecomment-7449390233). MCK 현재 입력 증분: [7449905743](https://github.com/wscha231/r1000-quant-engine/issues/670#issuecomment-7449905743). 이후 새 delta가 있으면 최신 검증 근거를 따른다.
+- Claude 인계 교정 작업: [7455897334](https://github.com/wscha231/r1000-quant-engine/issues/670#issuecomment-7455897334). PR #864~#867의 현재 head·실제 checks/review는 전환 직전 확인한다.
+- `WORKBOARD.md`는 보조 진행표, `docs/WORK_REPORT_20261206.md`는 검토·원보고, `docs/CODEX_LONGTERM_PROMPT_20261206.md`와 `docs/CODEX_MASTER_PROMPT_20261206.md`는 재사용할 실행 지침이다. 사용자의 수동 복사·채팅 간 인계를 요구하지 않는다.
+- 즉시 우선순위는 적격 A1→A4, A3→ER→A5와 AI Context 연결이다. 원본→판단→A5/A6→저장·재조회→다음 실행 소비를 증명하고 기존 Source/Main 작업과 중복하지 않는다.
+- 문서의 과거 승인 요약은 원문 범위와 대조한다. Fullrun·Target·장부·Champion·위험한도·보호 gate·Source grant 변경은 정확한 기존 권한 없이 실행하지 않는다.
+- 아래 과거 블록은 보존 이력이며 현재 상태·실행 권한이 아니다.
+
+---
+
 # Session Handoff - 2026-06-22 KST (Forward-timing optimization + data gate #1 → Codex execution)
 
 > **WHO AM I**: r1000 Quant Engine (Russell 1000 Top-30 institutional).

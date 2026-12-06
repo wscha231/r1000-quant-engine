@@ -667,6 +667,51 @@ def test_board_prices_without_completed_sessions_are_unknown(tmp: Path) -> None:
     print("PASS test_board_prices_without_completed_sessions_are_unknown")
 
 
+def test_board_calendar_failure_cannot_admit_a_holiday_price(tmp: Path) -> None:
+    from unittest.mock import patch
+
+    fixture = board_fixture(tmp, common_end="2026-07-03", bbb_last="2026-07-03")
+    fixture["now"] = dfc.parse_dt("2026-07-03T22:00:00+00:00")
+    for ticker in ("AAA", "BBB", "CCC"):
+        write_price_file(fixture["price_cache"] / dfc.price_cache_file_name(ticker), "2026-07-03")
+    manifest_path = fixture["price_cache"] / "replay_price_cache_manifest.json"
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    write_json(manifest_path, {**manifest, "end": "2026-07-03"})
+
+    actual = dfc.build_freshness_board(**fixture)
+    assert actual["latest_completed_session"] == "2026-07-02", actual
+    for name in ("prices/replay_manifest", "prices/universe_cache"):
+        assert board_items(actual)[name]["status"] == "FAILED", actual
+
+    parsed = type("Args", (), {
+        "price_cache": str(fixture["price_cache"]),
+        "board_output": str(tmp / "reports" / "data_freshness.json"),
+        "board_only": True,
+        "board_root": [str(tmp)],
+        "board_now": fixture["now"].isoformat(),
+        "board_universe_csv": str(fixture["universe_csv"]),
+        "board_workflow_dir": str(fixture["workflow_dir"]),
+        "board_workflow_runs": str(fixture["workflow_runs"]),
+        "board_long_history_quality": "",
+        "board_max_price_lag_sessions": 1,
+        "board_max_price_stale_ratio": 0.02,
+        "list_scheduled_workflows": False,
+    })()
+    with patch("pandas_market_calendars.get_calendar", side_effect=RuntimeError("calendar unavailable")):
+        with patch.object(dfc, "parse_args", return_value=parsed):
+            assert dfc.main() == 0
+    board = json.loads((tmp / "reports" / "data_freshness.json").read_text(encoding="utf-8"))
+    assert board["calendar"] == "UNAVAILABLE", board
+    assert board["latest_completed_session"] == "", board
+    for name in ("prices/replay_manifest", "prices/universe_cache"):
+        assert board_items(board)[name]["status"] == "UNKNOWN", board
+    assert "job/broken_job.yml" in board_items(board)
+    assert board["changes_selection_gate"] is False
+    assert (tmp / "reports" / "data_freshness.md").exists()
+    assert not (tmp / "contract" / "status.json").exists()
+    print("PASS test_board_calendar_failure_cannot_admit_a_holiday_price")
+
+
 def test_board_without_universe_judges_median_file(tmp: Path) -> None:
     fixture = board_fixture(tmp)
     fixture["universe_csv"] = None
@@ -805,6 +850,7 @@ def main() -> int:
         test_board_future_price_dates_fail_closed,
         test_board_common_coverage_requires_a_consistent_end,
         test_board_prices_without_completed_sessions_are_unknown,
+        test_board_calendar_failure_cannot_admit_a_holiday_price,
         test_board_without_universe_judges_median_file,
         test_board_only_main_never_blocks,
         test_long_history_quality_rows,

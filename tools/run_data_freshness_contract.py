@@ -1201,14 +1201,10 @@ def completed_nyse_sessions(now: datetime, count: int = 40) -> tuple[list[date],
         sessions = [pd.Timestamp(value).date() for value in done]
         return sessions[-count:], "NYSE"
     except Exception:
-        sessions = []
-        day = start
-        while day <= now.date():
-            close = datetime(day.year, day.month, day.day, 21, 0, tzinfo=timezone.utc)
-            if day.weekday() < 5 and close <= now:
-                sessions.append(day)
-            day += timedelta(days=1)
-        return sessions[-count:], "WEEKDAY_FALLBACK"
+        # Weekdays cannot establish exchange sessions: holidays, early closes
+        # and daylight saving all change the completed-session boundary.
+        # Keep the diagnostic available without inventing freshness evidence.
+        return [], "UNAVAILABLE"
 
 
 def sessions_behind(last: date | None, sessions: list[date]) -> int | None:

@@ -860,6 +860,121 @@ class MacroSnapshotInputTests(unittest.TestCase):
             telegram.assert_not_called()
             self.assertEqual(list(Path(tmp).glob(".macro-*.tmp")),[])
 
+    # ---- M5-6: FRED VIXCLS fallback when the yfinance ^VIX history is refused
+    def fred_vix(self, now=None, lag=0, mutate=None):
+        from tools import macro_daily_snapshot as daily
+        now = now or self.NOW
+        session = clock.completed_session_clock(now.isoformat())["expected_session"]
+        sessions = [item.date().isoformat() for item in clock.mcal.get_calendar("NYSE").schedule(
+            start_date=now.date()-timedelta(days=500), end_date=session).index]
+        kept = sessions[:len(sessions)-lag][-100:]
+        rows = {date: f"{30-i/10:.2f}" for i, date in enumerate(kept)}
+        rows["2026-09-07"] = "."  # Labor Day: FRED's missing marker on a closed NYSE day
+        if mutate:
+            mutate(rows)
+        ordered = sorted(rows.items(), reverse=True)
+        return dict(series_id=daily.VIX_FRED_SERIES, rows=ordered,
+                    collected_at_utc=(now-timedelta(minutes=1)).isoformat(),
+                    payload_sha256=hashlib.sha256(json.dumps(ordered).encode()).hexdigest())
+
+    def compute_fallback(self, record, frames=None, now=None, native_vix=False):
+        from tools import macro_daily_snapshot as daily
+        frames = self.frames(now) if frames is None else frames
+        if not native_vix:
+            frames[daily.VIX_TICKER] = None
+        with patch.object(daily, "fetch_yfinance_history", side_effect=lambda ticker, **kw:frames.get(ticker)), \
+             patch.object(daily, "fetch_fred_history", return_value=record), \
+             patch.object(daily, "fetch_fred_observation", return_value=dict(value=None, status="UNAVAILABLE")), \
+             patch.object(clock, "trusted_now", return_value=now or self.NOW), \
+             patch.dict(daily.os.environ, {"FRED_API_KEY":"fixture-not-real"}):
+            return daily.compute_snapshot()
+
+    def test_vix_history_refusal_records_exact_code(self):
+        data=self.frames();data["^VIX"]=None
+        snap=self.blocked(data)
+        self.assertEqual(snap["history_failure_details"],{"VIX":"HISTORY_REQUIRED"})
+        self.assertNotIn("vix_source",snap)
+
+    def test_fred_vixcls_fallback_is_labelled_and_accepted(self):
+        from tools import macro_daily_snapshot as daily
+        snap=self.compute_fallback(self.fred_vix())
+        self.assertEqual(snap["input_quality"],"OBSERVED_RESEARCH_PROXY")
+        self.assertIn(snap["regime_state"],daily.REGIMES)
+        self.assertEqual(snap["vix_source"],"fred:VIXCLS")
+        self.assertEqual(snap["vix"],20.1)
+        self.assertEqual(snap["source_clocks"]["^VIX"]["lag_sessions"],0)
+        self.assertEqual(snap["source_clocks"]["^VIX"]["observation_date"],snap["report_session"])
+        self.assertEqual(snap["history_failure_details"],{"VIX":"HISTORY_REQUIRED"})
+        self.assertEqual(daily.current_snapshot_reasons(snap,decision=self.NOW),[])
+        self.assertNotIn("fixture-not-real",json.dumps(snap))
+        self.assertIs(snap["orders_allowed"],False)
+
+    def test_native_vix_keeps_native_source_when_key_is_set(self):
+        snap=self.compute_fallback(self.fred_vix(),native_vix=True)
+        self.assertEqual(snap["vix_source"],"yfinance:^VIX")
+        self.assertNotIn("history_failure_details",snap)
+
+    def test_fred_fallback_lag_limit(self):
+        from tools import macro_daily_snapshot as daily
+        for lag in (1,2):
+            with self.subTest(lag=lag):
+                snap=self.compute_fallback(self.fred_vix(lag=lag))
+                self.assertEqual(snap["input_quality"],"OBSERVED_RESEARCH_PROXY")
+                self.assertEqual(snap["source_clocks"]["^VIX"]["lag_sessions"],lag)
+                self.assertEqual(daily.current_snapshot_reasons(snap,decision=self.NOW),[])
+        snap=self.compute_fallback(self.fred_vix(lag=3))
+        self.assertEqual(snap["input_quality"],"BLOCKED_INPUT");self.assertIsNone(snap["regime_state"])
+        self.assertEqual(snap["history_failure_details"]["VIX_FRED"],"FALLBACK_STALE")
+
+    def test_fred_fallback_never_skips_or_invents_session_values(self):
+        session="2026-10-19"
+        cases=(("FALLBACK_SESSION_COVERAGE",0,lambda r:r.update({"2026-10-01":"."})),
+               ("FALLBACK_SESSION_COVERAGE",0,lambda r:r.pop("2026-10-01")),
+               ("FALLBACK_NON_SESSION_OBSERVATION",0,lambda r:r.update({"2026-09-07":"25.0"})),
+               ("FALLBACK_MISSING_SESSION_VALUE",1,lambda r:r.update({session:"."})),
+               ("FALLBACK_FUTURE_OBSERVATION",0,lambda r:r.update({"2026-10-21":"20.0"})),
+               ("FALLBACK_VALUE",0,lambda r:r.update({session:"5000"})),
+               ("ValueError",0,lambda r:r.update({session:"abc"})))
+        for code,lag,mutate in cases:
+            with self.subTest(code=code):
+                snap=self.compute_fallback(self.fred_vix(lag=lag,mutate=mutate))
+                self.assertEqual(snap["input_quality"],"BLOCKED_INPUT")
+                self.assertIsNone(snap["regime_state"])
+                self.assertEqual(snap["history_failure_details"]["VIX_FRED"],code)
+        snap=self.compute_fallback(None)
+        self.assertEqual(snap["history_failure_details"]["VIX_FRED"],"FALLBACK_FETCH_FAILED")
+
+    def test_fallback_without_key_is_not_attempted(self):
+        data=self.frames();data["^VIX"]=None
+        snap=self.blocked(data)
+        self.assertNotIn("VIX_FRED",snap["history_failure_details"])
+
+    def test_consumer_rejects_tampered_fallback_identity(self):
+        from tools import macro_daily_snapshot as daily
+        valid=self.compute_fallback(self.fred_vix())
+        for mutate in (lambda s:s["source_clocks"]["^VIX"].update(lag_sessions=1),
+                       lambda s:s["source_clocks"]["^VIX"].update(lag_sessions=3),
+                       lambda s:s["source_clocks"]["^VIX"].update(adjustment="AUTO_ADJUSTED"),
+                       lambda s:s.update(vix_source="yfinance:^VIX"),
+                       lambda s:s["source_clocks"]["SPY"].update(source_id="fred:VIXCLS")):
+            snap=copy.deepcopy(valid);mutate(snap)
+            self.assertTrue(daily.current_snapshot_reasons(snap,decision=self.NOW))
+
+    def test_fred_history_fetch_keeps_key_out_of_record(self):
+        from tools import macro_daily_snapshot as daily
+        raw=json.dumps(dict(observations=[dict(date="2026-10-19",value="18.5")])).encode()
+        with patch.object(daily.urllib.request,"urlopen",return_value=io.BytesIO(raw)) as opened, \
+             patch.object(clock,"trusted_now",return_value=self.NOW):
+            record=daily.fetch_fred_history("VIXCLS","fixture-not-real")
+        self.assertEqual(record["rows"],[("2026-10-19","18.5")])
+        self.assertEqual(record["payload_sha256"],hashlib.sha256(raw).hexdigest())
+        self.assertNotIn("fixture-not-real",json.dumps(record))
+        url=opened.call_args[0][0]
+        self.assertIn("series_id=VIXCLS",url);self.assertIn("sort_order=desc",url)
+        with patch.object(daily.urllib.request,"urlopen",side_effect=OSError("network")):
+            self.assertIsNone(daily.fetch_fred_history("VIXCLS","fixture-not-real"))
+        self.assertIsNone(daily.fetch_fred_history("VIXCLS",""))
+
 
 class OrchestratorRegimeInputTests(unittest.TestCase):
     @classmethod
