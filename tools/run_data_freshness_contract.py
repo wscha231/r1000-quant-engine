@@ -21,8 +21,9 @@ import hashlib
 import json
 import math
 import os
+import re
 import sys
-from datetime import date, datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
@@ -385,6 +386,46 @@ def source_watermark(spec: dict[str, Any], today: date) -> dict[str, Any]:
         "hard_required_for_selection": hard,
         "stats": stats,
     }
+
+
+def price_common_coverage(
+    watermarks: list[dict[str, Any]],
+    *,
+    today: date,
+) -> tuple[dict[str, Any], list[str]]:
+    """Report the price manifest's common_coverage_end next to its end.
+
+    ``end`` is the newest bar of any ticker, so one fresh ticker hides every
+    stale one. The selection gate keeps judging ``end`` (changing a hard gate
+    is an owner decision); this adds the all-ticker view as a warning only.
+    """
+    item = next((w for w in watermarks if w.get("source_name") == "prices"), None)
+    if not item or not str(item.get("resolved_path") or "").endswith(".json"):
+        return {}, []
+    manifest = read_json(Path(str(item["resolved_path"])))
+    if not manifest:
+        return {}, []
+    cadence = int(item.get("cadence_days") or 0)
+    common = manifest.get("common_coverage_end")
+    age = days_old(common, today=today) if common else None
+    out = {
+        "manifest_path": str(item["resolved_path"]),
+        "end": manifest.get("end") or "",
+        "common_coverage_end": common,
+        "common_coverage_age_days": age,
+        "cadence_days": cadence,
+        "gate_judged_by": "end",
+    }
+    warnings: list[str] = []
+    if "common_coverage_end" not in manifest:
+        warnings.append("prices manifest has no common_coverage_end; per-ticker coverage is not visible")
+    elif not common:
+        warnings.append("prices common_coverage_end is empty: at least one manifest ticker has no cached bars")
+    elif age is not None and cadence > 0 and age > cadence:
+        warnings.append(
+            f"prices common_coverage_end is stale (common_coverage_end={common}, end={manifest.get('end') or ''})"
+        )
+    return out, warnings
 
 
 def operating_book_status(latest_run: Path, require_current: bool) -> tuple[dict[str, Any], list[str], list[str]]:
@@ -942,6 +983,8 @@ def build_payload(args: argparse.Namespace) -> dict[str, Any]:
                 blockers.append(msg)
             else:
                 warnings.append(msg)
+    price_coverage, price_warnings = price_common_coverage(watermarks, today=today)
+    warnings.extend(price_warnings)
 
     readiness_gate = str(
         getattr(args, "readiness_gate", READINESS_GATE_POLICY_REPLAY)
@@ -1032,6 +1075,7 @@ def build_payload(args: argparse.Namespace) -> dict[str, Any]:
         "evidence_coverage": coverage,
         "core_candidate_coverage": core_candidate_coverage,
         "watermarks": watermarks,
+        "price_common_coverage": price_coverage,
         "blockers": sorted(set(blockers)),
         "warnings": sorted(set(warnings)),
         "promotion_blockers": sorted(set(promotion_blockers)),
@@ -1044,6 +1088,779 @@ def build_payload(args: argparse.Namespace) -> dict[str, Any]:
     }
     payload["data_snapshot_manifest"] = snapshot
     return payload
+
+
+# ---------------------------------------------------------------------------
+# Data freshness board (Tier B diagnostic, M5-9)
+# ---------------------------------------------------------------------------
+# The board lists every data feed the system reads with one status each:
+# OK, STALE, FAILED, MISSING or UNKNOWN. It is a diagnostic only: it never
+# changes selection_allowed, promotion_allowed or any gate above. A feed this
+# job did not restore is UNKNOWN or MISSING, never OK. Dates are the last
+# observed value in the data itself wherever the format allows; a file
+# modification time is used only when labelled as such.
+
+BOARD_SCHEMA = "data-freshness-board-v1"
+BOARD_STATUSES = ("FAILED", "STALE", "MISSING", "UNKNOWN", "OK")
+PRICE_FILE_RE = re.compile(r"^[0-9a-f]{16}\.parquet$")
+FREQUENCY_MAX_AGE_DAYS = {"daily": 7, "weekly": 14, "monthly": 100}
+FAILED_CONCLUSIONS = {"failure", "cancelled", "timed_out", "startup_failure", "action_required"}
+
+# Engine current-value macro cache: r1000_config.MACRO_FRED_SERIES written by
+# r1000_pipeline.load_fred_series as cache_macro/fred_<name>_<SERIES>.parquet
+# (columns date, value). tests/data_freshness_contract_smoke.py keeps this
+# tuple equal to the engine config.
+CACHE_MACRO_FRED_SERIES: tuple[tuple[str, str, str], ...] = (
+    ("vix", "VIXCLS", "daily"),
+    ("dgs3mo", "DGS3MO", "daily"),
+    ("dgs10", "DGS10", "daily"),
+    ("dxy", "DTWEXBGS", "daily"),
+    ("m2", "M2SL", "monthly"),
+    ("fed_assets", "WALCL", "weekly"),
+    ("reverse_repo", "RRPTSYD", "daily"),
+    ("tga", "WDTGAL", "weekly"),
+    ("sp500", "SP500", "daily"),
+    ("hy_oas", "BAMLH0A0HYM2", "daily"),
+    ("cpi", "CPIAUCSL", "monthly"),
+    ("core_cpi", "CPILFESL", "monthly"),
+    ("ppi", "PPIFDG", "monthly"),
+    ("unrate", "UNRATE", "monthly"),
+    ("sahm", "SAHMREALTIME", "monthly"),
+)
+
+# File-backed feeds. kind: json_date (date key in a JSON file), parquet_date
+# (max of a date column), dir_glob_date (date in the newest file name),
+# dir_any (any file; modification time only), mtime (file modification time).
+BOARD_FILE_ITEMS: list[dict[str, Any]] = [
+    {"item": "daily_macro_snapshot", "group": "macro_current", "path": "data_pit/macro/latest.json",
+     "kind": "json_date", "keys": ("asof_date", "date"), "max_age_days": 4,
+     "owner_workflow": "daily_operating_selection_refresh.yml", "work_item": "M5-6"},
+    {"item": "fred_forward_series", "group": "macro_extended", "path": "data_pit/macro/series",
+     "kind": "dir_any", "max_age_days": 4, "owner_workflow": "free_data_daily_update.yml", "work_item": "M5-5"},
+    {"item": "fiscal_series", "group": "macro_extended", "path": "data_pit/fiscal",
+     "kind": "dir_any", "max_age_days": 7, "owner_workflow": "free_data_daily_update.yml", "work_item": "M5-5"},
+    {"item": "sec_companyfacts", "group": "fundamentals", "path": "data_raw/free/sec/companyfacts.zip",
+     "kind": "mtime", "max_age_days": 7, "owner_workflow": "data_readiness_preflight.yml/free_data_daily_update.yml",
+     "work_item": "M5-7"},
+    {"item": "form4_transactions", "group": "events", "path": "data_pit/sec/form4_transactions.parquet",
+     "kind": "parquet_date", "column": "available_from", "max_age_days": 5,
+     "owner_workflow": "sec_form4_daily_refresh.yml", "work_item": "keep"},
+    {"item": "institutional_13f_holdings", "group": "events", "path": "data_pit/sec/institutional_13f_holdings.parquet",
+     "kind": "parquet_date", "column": "available_from", "max_age_days": 100,
+     "owner_workflow": "sec_13f_quarterly_refresh.yml", "work_item": "M1-7"},
+    {"item": "etf_holdings", "group": "events", "path": "data_pit/etf_holdings/etf_holdings.parquet",
+     "kind": "parquet_date", "column": "available_from", "max_age_days": 40,
+     "owner_workflow": "etf_holdings_monthly_refresh.yml", "work_item": "keep"},
+    {"item": "earnings_estimate_snapshots", "group": "estimates", "path": "data_pit/events/earnings_estimates",
+     "kind": "dir_glob_date", "glob": "estimates_*.parquet", "max_age_days": 4,
+     "owner_workflow": "earnings_estimates_daily.yml", "work_item": "M1-5"},
+    {"item": "earnings_dates_8k", "group": "estimates", "path": "data_pit/events/earnings_8k",
+     "kind": "dir_any", "max_age_days": 4, "owner_workflow": "free_data_daily_update.yml", "work_item": "M5-8"},
+    {"item": "free_data_manifest", "group": "manifest", "path": "manifests/free_data/latest_manifest.json",
+     "kind": "json_date", "keys": ("generated_at_utc",), "max_age_days": 3,
+     "owner_workflow": "free_data_daily_update.yml", "work_item": "keep"},
+]
+
+# Feeds kept in content-addressed stores that only their own verified Reader
+# may open. The board never reads them directly; their owning job row below
+# carries the evidence, and the lake quality report fills per-series rows
+# when it is supplied.
+READER_ONLY_ITEMS: list[dict[str, Any]] = [
+    {"item": "long_history_lake", "group": "macro_history", "owner_workflow": "long_history_research.yml",
+     "work_item": "M5-10", "path": "drive:long-history-v1"},
+    {"item": "a4_primary_sources", "group": "a4", "owner_workflow": "scheduled macro research",
+     "work_item": "M5-5", "path": "drive:research/macro_technical_evidence/v1"},
+]
+
+
+def price_cache_file_name(ticker: str) -> str:
+    """Same name as r1000_helpers.px_cache_name (checked by the smoke test)."""
+    return f"{hashlib.sha1(ticker.encode('utf-8')).hexdigest()[:16]}.parquet"
+
+
+def board_resolve(roots: list[Path], relative: str) -> Path:
+    for root in roots:
+        candidate = root / relative
+        if candidate.exists():
+            return candidate
+    return roots[0] / relative
+
+
+def completed_nyse_sessions(now: datetime, count: int = 40) -> tuple[list[date], str]:
+    """Completed NYSE sessions up to ``now``, oldest first."""
+    start = (now - timedelta(days=int(count * 1.6) + 10)).date()
+    try:
+        import pandas as pd
+        import pandas_market_calendars as mcal
+
+        schedule = mcal.get_calendar("NYSE").schedule(start_date=start, end_date=now.date())
+        stamp = pd.Timestamp(now)
+        stamp = stamp.tz_localize("UTC") if stamp.tzinfo is None else stamp.tz_convert("UTC")
+        closes = pd.to_datetime(schedule["market_close"], utc=True)
+        done = schedule.index[closes <= stamp]
+        sessions = [pd.Timestamp(value).date() for value in done]
+        return sessions[-count:], "NYSE"
+    except Exception:
+        # Weekdays cannot establish exchange sessions: holidays, early closes
+        # and daylight saving all change the completed-session boundary.
+        # Keep the diagnostic available without inventing freshness evidence.
+        return [], "UNAVAILABLE"
+
+
+def sessions_behind(last: date | None, sessions: list[date]) -> int | None:
+    """Completed sessions after ``last``; None when ``last`` is unknown."""
+    if last is None:
+        return None
+    return sum(1 for session in sessions if session > last)
+
+
+def board_row(item: str, group: str, **fields: Any) -> dict[str, Any]:
+    row = {
+        "item": item,
+        "group": group,
+        "status": "UNKNOWN",
+        "last_value_date": "",
+        "age_days": None,
+        "max_age_days": None,
+        "basis": "",
+        "path": "",
+        "owner_workflow": "",
+        "work_item": "",
+        "detail": {},
+    }
+    row.update(fields)
+    if row["status"] not in BOARD_STATUSES:
+        raise ValueError(f"invalid_board_status:{row['status']}")
+    return row
+
+
+def age_status(last: date | None, today: date, max_age_days: int) -> tuple[str, float | None]:
+    if last is None:
+        return "UNKNOWN", None
+    age = float((today - last).days)
+    if age < 0:
+        return "FAILED", age
+    return ("STALE" if age > max_age_days else "OK"), age
+
+
+def parquet_last_index_date(path: Path) -> date | None:
+    import pandas as pd
+
+    frame = pd.read_parquet(path, columns=[])
+    index = frame.index
+    if not isinstance(index, pd.DatetimeIndex):
+        full = pd.read_parquet(path)
+        for column in ("Date", "date", "Datetime", "datetime"):
+            if column in full.columns:
+                index = pd.DatetimeIndex(pd.to_datetime(full[column], errors="coerce", utc=True))
+                break
+        else:
+            return None
+    if index.tz is not None:
+        index = index.tz_convert("UTC").tz_localize(None)
+    index = index.dropna()
+    if index.empty:
+        return None
+    return pd.Timestamp(index.max()).date()
+
+
+def parquet_column_last_date(path: Path, column: str, *, value_column: str = "") -> date | None:
+    import pandas as pd
+
+    columns = [column] + ([value_column] if value_column else [])
+    frame = pd.read_parquet(path, columns=columns)
+    if value_column:
+        frame = frame[pd.to_numeric(frame[value_column], errors="coerce").notna()]
+    values = pd.to_datetime(frame[column], errors="coerce", utc=True).dropna()
+    if values.empty:
+        return None
+    return values.max().date()
+
+
+def read_ticker_list(path: Path) -> list[str]:
+    tickers: list[str] = []
+    with path.open("r", encoding="utf-8", errors="ignore", newline="") as handle:
+        for row in csv.DictReader(handle):
+            ticker = str(row.get("ticker") or "").strip().upper()
+            if ticker and ticker not in {"CASH", "__CASH__"} and ticker not in tickers:
+                tickers.append(ticker)
+    return tickers
+
+
+def last_date_distribution(values: list[date]) -> dict[str, Any]:
+    if not values:
+        return {}
+    ordered = sorted(values)
+
+    def quantile(q: float) -> str:
+        return ordered[min(len(ordered) - 1, int(q * (len(ordered) - 1)))].isoformat()
+
+    counts: dict[str, int] = {}
+    for value in ordered:
+        counts[value.isoformat()] = counts.get(value.isoformat(), 0) + 1
+    top = sorted(counts.items(), key=lambda kv: (-kv[1], kv[0]))[:5]
+    return {
+        "min": ordered[0].isoformat(),
+        "p05": quantile(0.05),
+        "p25": quantile(0.25),
+        "median": quantile(0.5),
+        "p75": quantile(0.75),
+        "max": ordered[-1].isoformat(),
+        "most_common_last_dates": [{"date": d, "files": n} for d, n in top],
+    }
+
+
+def price_manifest_row(price_cache: Path, sessions: list[date], max_lag: int) -> dict[str, Any]:
+    manifest_path = price_cache / "replay_price_cache_manifest.json"
+    base = dict(path=str(manifest_path), owner_workflow="free_data_daily_update.yml",
+                work_item="M5-4", max_age_days=None)
+    if not manifest_path.exists():
+        return board_row("prices/replay_manifest", "prices", status="MISSING", basis="manifest", **base)
+    manifest = read_json(manifest_path)
+    if not manifest:
+        return board_row("prices/replay_manifest", "prices", status="FAILED", basis="manifest",
+                         detail={"reason": "unreadable_manifest"}, **base)
+    cache_files = manifest.get("cache_files") if isinstance(manifest.get("cache_files"), dict) else {}
+    behind: list[str] = []
+    future: list[str] = []
+    latest = sessions[-1] if sessions else None
+    for ticker, entry in sorted(cache_files.items()):
+        name = str((entry or {}).get("file") or price_cache_file_name(ticker))
+        try:
+            last = parquet_last_index_date(price_cache / name) if (price_cache / name).exists() else None
+        except Exception:
+            last = None
+        if last is not None and latest is not None and last > latest:
+            future.append(ticker)
+        lag = sessions_behind(last, sessions)
+        if lag is None or lag > max_lag:
+            behind.append(ticker)
+    detail = {
+        "manifest_end": manifest.get("end") or "",
+        "common_coverage_end": manifest.get("common_coverage_end"),
+        "manifest_tickers": len(cache_files),
+        "tickers_behind": len(behind),
+        "tickers_behind_sample": behind[:20],
+        "future_tickers": len(future),
+        "future_tickers_sample": future[:20],
+        "latest_completed_session": sessions[-1].isoformat() if sessions else "",
+        "max_lag_sessions": max_lag,
+        "judged_by": "common_coverage_end and tickers_behind, not manifest end",
+    }
+    if latest is None:
+        return board_row("prices/replay_manifest", "prices", status="UNKNOWN",
+                         basis="completed sessions unavailable", detail=detail, **base)
+    future_fields = [key for key in ("end", "common_coverage_end")
+                     if (value := parse_date(manifest.get(key))) is not None and value > latest]
+    if future or future_fields:
+        detail.update(reason="price_date_after_latest_completed_session", future_manifest_fields=future_fields)
+        return board_row("prices/replay_manifest", "prices", status="FAILED",
+                         basis="observed dates exceed completed session", detail=detail, **base)
+    if "common_coverage_end" not in manifest:
+        return board_row("prices/replay_manifest", "prices", status="UNKNOWN",
+                         basis="manifest predates common_coverage_end", detail=detail, **base)
+    common = parse_date(manifest.get("common_coverage_end"))
+    if common is None:
+        detail["reason"] = "a manifest ticker has no cached bars"
+        return board_row("prices/replay_manifest", "prices", status="FAILED",
+                         basis="manifest:common_coverage_end", detail=detail, **base)
+    end = parse_date(manifest.get("end"))
+    if end is None:
+        detail["reason"] = "manifest_end_missing_or_invalid"
+        return board_row("prices/replay_manifest", "prices", status="FAILED",
+                         basis="manifest:end", detail=detail, **base)
+    if common > end:
+        detail["reason"] = "common_coverage_end_exceeds_end"
+        return board_row("prices/replay_manifest", "prices", status="FAILED",
+                         basis="manifest coverage consistency", detail=detail, **base)
+    lag = sessions_behind(common, sessions) or 0
+    detail["common_coverage_lag_sessions"] = lag
+    status = "STALE" if lag > max_lag or behind else "OK"
+    return board_row("prices/replay_manifest", "prices", status=status, last_value_date=common.isoformat(),
+                     basis="manifest:common_coverage_end", detail=detail, **base)
+
+
+def price_universe_row(
+    price_cache: Path,
+    sessions: list[date],
+    *,
+    universe_csv: Path | None,
+    max_lag: int,
+    max_stale_ratio: float,
+) -> dict[str, Any]:
+    base = dict(path=str(price_cache), owner_workflow="free_data_daily_update.yml", work_item="M5-4")
+    if not price_cache.is_dir():
+        return board_row("prices/universe_cache", "prices", status="MISSING", basis="price files", **base)
+    tickers = read_ticker_list(universe_csv) if universe_csv and universe_csv.exists() else []
+    if tickers:
+        targets = [(ticker, price_cache / price_cache_file_name(ticker)) for ticker in tickers]
+        basis = "universe tickers"
+    else:
+        targets = [(path.name, path) for path in sorted(price_cache.iterdir()) if PRICE_FILE_RE.match(path.name)]
+        basis = "all price files (no universe list)"
+    if not targets:
+        return board_row("prices/universe_cache", "prices", status="MISSING", basis=basis, **base)
+    last_dates: list[date] = []
+    stale: list[str] = []
+    future: list[str] = []
+    latest = sessions[-1] if sessions else None
+    missing_files = 0
+    unreadable = 0
+    for name, path in targets:
+        if not path.exists():
+            missing_files += 1
+            stale.append(name)
+            continue
+        try:
+            last = parquet_last_index_date(path)
+        except Exception:
+            last = None
+        if last is None:
+            unreadable += 1
+            stale.append(name)
+            continue
+        last_dates.append(last)
+        if latest is not None and last > latest:
+            future.append(name)
+        lag = sessions_behind(last, sessions) or 0
+        if lag > max_lag:
+            stale.append(name)
+    behind_latest = sum(1 for value in last_dates if latest is not None and value < latest)
+    distribution = last_date_distribution(last_dates)
+    detail = {
+        "targets": len(targets),
+        "files_read": len(last_dates),
+        "missing_files": missing_files,
+        "unreadable_files": unreadable,
+        "future_tickers": len(future),
+        "future_tickers_sample": future[:20],
+        "missing_latest_session_bar": behind_latest + missing_files + unreadable,
+        "stale_tickers": len(stale),
+        "stale_ratio": round(len(stale) / len(targets), 6),
+        "max_stale_ratio": max_stale_ratio,
+        "max_lag_sessions": max_lag,
+        "latest_completed_session": latest.isoformat() if latest else "",
+        "last_date_distribution": distribution,
+        "stale_sample": stale[:20] if tickers else [],
+        "universe_csv": str(universe_csv) if tickers and universe_csv else "",
+    }
+    if latest is None:
+        status = "UNKNOWN"
+        detail["reason"] = "completed sessions unavailable"
+        last_value = distribution.get("max", "")
+    elif future:
+        # A future bar is invalid, regardless of the allowed stale ratio or
+        # whether the universe list is available. Never average it away.
+        status = "FAILED"
+        detail["reason"] = "price_date_after_latest_completed_session"
+        last_value = distribution.get("max", "")
+    elif tickers:
+        status = "STALE" if detail["stale_ratio"] > max_stale_ratio else "OK"
+        last_value = distribution.get("p05", "")
+    else:
+        # Without a universe list, delisted names would read as stale
+        # forever. Judge by the median file instead, and say so.
+        median = parse_date(distribution.get("median")) if distribution else None
+        lag = sessions_behind(median, sessions)
+        status = "UNKNOWN" if lag is None else ("STALE" if lag > max_lag else "OK")
+        last_value = distribution.get("median", "")
+    return board_row("prices/universe_cache", "prices", status=status, last_value_date=last_value,
+                     basis=basis, detail=detail, **base)
+
+
+def cache_macro_rows(roots: list[Path], today: date) -> list[dict[str, Any]]:
+    rows: list[dict[str, Any]] = []
+    specs = [(f"fred_{name}_{series}", "date", "value", frequency) for name, series, frequency in CACHE_MACRO_FRED_SERIES]
+    specs.append(("cnn_fear_greed", "date", "", "daily"))
+    for stem, date_column, value_column, frequency in specs:
+        path = board_resolve(roots, f"cache_macro/{stem}.parquet")
+        max_age = FREQUENCY_MAX_AGE_DAYS[frequency]
+        base = dict(path=str(path), max_age_days=max_age, owner_workflow="free_data_daily_update.yml",
+                    work_item="M5-5", basis=f"observation_date ({frequency})")
+        if not path.exists():
+            rows.append(board_row(f"cache_macro/{stem}", "macro_current", status="MISSING", **base))
+            continue
+        try:
+            last = parquet_column_last_date(path, date_column, value_column=value_column)
+        except Exception as exc:
+            rows.append(board_row(f"cache_macro/{stem}", "macro_current", status="FAILED",
+                                  detail={"error_type": type(exc).__name__}, **base))
+            continue
+        status, age = age_status(last, today, max_age)
+        rows.append(board_row(f"cache_macro/{stem}", "macro_current", status=status,
+                              last_value_date=last.isoformat() if last else "", age_days=age, **base))
+    return rows
+
+
+def file_item_row(
+    spec: dict[str, Any],
+    roots: list[Path],
+    today: date,
+    remote_mtimes: dict[str, str] | None = None,
+) -> dict[str, Any]:
+    path = board_resolve(roots, spec["path"])
+    max_age = int(spec["max_age_days"])
+    base = dict(path=str(path), max_age_days=max_age, owner_workflow=spec["owner_workflow"],
+                work_item=spec["work_item"])
+    remote = (remote_mtimes or {}).get(spec["path"])
+    if not path.exists() and remote and spec["kind"] in {"mtime", "dir_any"}:
+        # Large or many-file feeds are listed on Drive, not downloaded.
+        last = parse_date(remote)
+        status, age = age_status(last, today, max_age)
+        return board_row(spec["item"], spec["group"], status=status,
+                         last_value_date=last.isoformat() if last else "", age_days=age,
+                         basis="Drive modification time (proxy)", **{**base, "path": "drive:" + spec["path"]})
+    if not path.exists():
+        return board_row(spec["item"], spec["group"], status="MISSING", basis=spec["kind"], **base)
+    detail: dict[str, Any] = {}
+    try:
+        kind = spec["kind"]
+        if kind == "json_date":
+            payload = read_json(path)
+            last = next((parse_date(payload.get(key)) for key in spec["keys"] if parse_date(payload.get(key))), None)
+            basis = "json:" + "/".join(spec["keys"])
+        elif kind == "parquet_date":
+            last = parquet_column_last_date(path, spec["column"])
+            basis = f"max {spec['column']}"
+        elif kind == "dir_glob_date":
+            files = sorted(path.glob(spec["glob"]))
+            detail["files"] = len(files)
+            last = None
+            for candidate in reversed(files):
+                digits = re.sub(r"\D", "", candidate.stem)
+                if len(digits) >= 8:
+                    try:
+                        last = datetime.strptime(digits[:8], "%Y%m%d").date()
+                        detail["latest_file"] = candidate.name
+                        break
+                    except ValueError:
+                        continue
+            basis = "date in newest file name"
+        elif kind in {"dir_any", "mtime"}:
+            files = [p for p in path.rglob("*") if p.is_file()] if path.is_dir() else [path]
+            detail["files"] = len(files)
+            mtime = max((p.stat().st_mtime for p in files), default=None)
+            last = datetime.fromtimestamp(mtime, tz=timezone.utc).date() if mtime else None
+            basis = "file modification time (proxy)"
+            if not files:
+                return board_row(spec["item"], spec["group"], status="MISSING", basis="empty directory",
+                                 detail=detail, **base)
+        else:
+            raise ValueError("unsupported_board_kind")
+    except Exception as exc:
+        return board_row(spec["item"], spec["group"], status="FAILED", basis=spec["kind"],
+                         detail={"error_type": type(exc).__name__}, **base)
+    status, age = age_status(last, today, max_age)
+    return board_row(spec["item"], spec["group"], status=status, last_value_date=last.isoformat() if last else "",
+                     age_days=age, basis=basis, detail=detail, **base)
+
+
+def estimate_coverage(roots: list[Path], universe_csv: Path | None) -> dict[str, Any]:
+    directory = board_resolve(roots, "data_pit/events/earnings_estimates")
+    files = sorted(directory.glob("estimates_*.parquet")) if directory.is_dir() else []
+    if not files:
+        return {}
+    import pandas as pd
+
+    try:
+        frame = pd.read_parquet(files[-1])
+    except Exception as exc:
+        return {"latest_file": files[-1].name, "error_type": type(exc).__name__}
+    tickers = set(frame["ticker"].dropna().astype(str).str.upper()) if "ticker" in frame.columns else set()
+    with_estimate = tickers
+    if "has_forward_estimate" in frame.columns and "ticker" in frame.columns:
+        flag = pd.to_numeric(frame["has_forward_estimate"], errors="coerce").fillna(0).gt(0)
+        with_estimate = set(frame.loc[flag, "ticker"].dropna().astype(str).str.upper())
+    universe = set(read_ticker_list(universe_csv)) if universe_csv and universe_csv.exists() else set()
+    out: dict[str, Any] = {
+        "latest_file": files[-1].name,
+        "tickers_in_snapshot": len(tickers),
+        "tickers_with_forward_estimate": len(with_estimate),
+    }
+    if universe:
+        out["universe_tickers"] = len(universe)
+        out["universe_coverage_ratio"] = round(len(with_estimate & universe) / len(universe), 6)
+    return out
+
+
+def scheduled_workflows(workflow_dir: Path) -> dict[str, list[str]]:
+    """Workflow file name -> cron expressions, for files with a schedule."""
+    out: dict[str, list[str]] = {}
+    for path in sorted(workflow_dir.glob("*.yml")):
+        text = path.read_text(encoding="utf-8", errors="ignore")
+        crons = re.findall(r"^\s*-\s*cron:\s*['\"]([^'\"]+)['\"]", text, flags=re.M)
+        if crons:
+            out[path.name] = crons
+    return out
+
+
+def cron_field_values(field: str, low: int, high: int) -> set[int]:
+    values: set[int] = set()
+    for part in field.split(","):
+        step = 1
+        if "/" in part:
+            part, step_text = part.split("/", 1)
+            step = int(step_text)
+        if part in ("*", ""):
+            start, stop = low, high
+        elif "-" in part:
+            start_text, stop_text = part.split("-", 1)
+            start, stop = int(start_text), int(stop_text)
+        else:
+            start = stop = int(part)
+        values.update(range(start, stop + 1, step))
+    return values
+
+
+def cron_fire_days(cron: str, start: date, end: date) -> list[date]:
+    """Calendar days on which a 5-field cron fires (time of day ignored)."""
+    fields = cron.split()
+    if len(fields) != 5:
+        raise ValueError(f"unsupported_cron:{cron}")
+    _minute, _hour, dom, month, dow = fields
+    doms = cron_field_values(dom, 1, 31)
+    months = cron_field_values(month, 1, 12)
+    dows = {value % 7 for value in cron_field_values(dow, 0, 7)}
+    days: list[date] = []
+    day = start
+    while day <= end:
+        cron_dow = (day.weekday() + 1) % 7
+        dom_hit = day.day in doms
+        dow_hit = cron_dow in dows
+        if dom != "*" and dow != "*":
+            hit = dom_hit or dow_hit
+        else:
+            hit = dom_hit and dow_hit
+        if day.month in months and hit:
+            days.append(day)
+        day += timedelta(days=1)
+    return days
+
+
+def schedule_limit_days(crons: list[str], today: date) -> int:
+    """Longest gap between scheduled days over the past year, plus slack."""
+    start = today - timedelta(days=400)
+    days = sorted({d for cron in crons for d in cron_fire_days(cron, start, today)})
+    if len(days) < 2:
+        return 400
+    gap = max((later - earlier).days for earlier, later in zip(days, days[1:]))
+    return gap + 2
+
+
+def load_workflow_runs(path: Path | None) -> dict[str, dict[str, Any]]:
+    if path is None or not path.exists():
+        return {}
+    text = path.read_text(encoding="utf-8").strip()
+    if not text:
+        return {}
+    try:
+        payload = json.loads(text)
+        records = payload if isinstance(payload, list) else [payload]
+    except json.JSONDecodeError:
+        records = [json.loads(line) for line in text.splitlines() if line.strip()]
+    return {str(r.get("workflow")): r for r in records if isinstance(r, dict) and r.get("workflow")}
+
+
+def workflow_rows(workflow_dir: Path, runs_path: Path | None, now: datetime) -> list[dict[str, Any]]:
+    runs = load_workflow_runs(runs_path)
+    rows: list[dict[str, Any]] = []
+    for name, crons in scheduled_workflows(workflow_dir).items():
+        max_age = schedule_limit_days(crons, now.date())
+        base = dict(path=f".github/workflows/{name}", owner_workflow=name, work_item="",
+                    max_age_days=max_age, basis="last successful run vs longest schedule gap")
+        record = runs.get(name)
+        if record is None:
+            rows.append(board_row(f"job/{name}", "jobs", status="UNKNOWN",
+                                  detail={"reason": "run history not supplied"}, **base))
+            continue
+        success = record.get("last_success") or {}
+        latest = record.get("latest") or {}
+        success_at = parse_dt(success.get("created_at") or success.get("run_started_at"))
+        detail = {
+            "last_success_run_id": success.get("id"),
+            "latest_run_id": latest.get("id"),
+            "latest_conclusion": latest.get("conclusion") or latest.get("status") or "",
+            "crons": crons,
+        }
+        if success_at is None:
+            rows.append(board_row(f"job/{name}", "jobs", status="FAILED",
+                                  detail={**detail, "reason": "no successful run on record"}, **base))
+            continue
+        age = round((now - success_at).total_seconds() / 86400.0, 2)
+        status = "OK"
+        if age > max_age:
+            status = "FAILED" if str(detail["latest_conclusion"]) in FAILED_CONCLUSIONS else "STALE"
+        if detail["latest_conclusion"]:
+            # A job still inside its window but failing now is worth seeing.
+            base = {**base, "basis": f"{base['basis']}; latest run {detail['latest_conclusion']}"}
+        rows.append(board_row(f"job/{name}", "jobs", status=status, last_value_date=success_at.date().isoformat(),
+                              age_days=age, detail=detail, **base))
+    return rows
+
+
+def long_history_rows(quality_path: Path | None, today: date) -> list[dict[str, Any]]:
+    spec = READER_ONLY_ITEMS[0]
+    base = dict(path=spec["path"], owner_workflow=spec["owner_workflow"], work_item=spec["work_item"])
+    quality = read_json(quality_path) if quality_path else {}
+    coverage = quality.get("macro_coverage") if isinstance(quality.get("macro_coverage"), dict) else {}
+    if not coverage:
+        return [board_row(spec["item"], spec["group"], status="UNKNOWN", basis="reader required",
+                          detail={"reason": "lake quality report not supplied; see job/long_history_research.yml"},
+                          **base)]
+    rows = []
+    for key, entry in sorted(coverage.items()):
+        if not key.startswith("alfred/") or not isinstance(entry, dict):
+            continue
+        last = parse_date(entry.get("latest"))
+        lake_status = str(entry.get("status") or "")
+        status, age = age_status(last, today, FREQUENCY_MAX_AGE_DAYS["monthly"])
+        if lake_status == "BLOCKED":
+            status = "FAILED"
+        elif lake_status == "STALE_RETAINED" and status == "OK":
+            status = "STALE"
+        rows.append(board_row(f"long_history/{key}", spec["group"], status=status,
+                              last_value_date=last.isoformat() if last else "", age_days=age,
+                              max_age_days=FREQUENCY_MAX_AGE_DAYS["monthly"], basis="lake quality: latest observation",
+                              detail={"lake_status": lake_status, "first_vintage_date": entry.get("first_vintage_date")},
+                              **base))
+    return rows
+
+
+def load_remote_mtimes(path: Path | None) -> dict[str, str]:
+    """``{relative_path: newest modification time}`` from a Drive listing."""
+    if path is None or not path.exists():
+        return {}
+    try:
+        payload = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    if not isinstance(payload, dict):
+        return {}
+    return {str(k): str(v) for k, v in payload.items() if isinstance(v, str) and v}
+
+
+def board_price_files(price_cache: Path, universe_csv: Path | None) -> list[str]:
+    """Price cache file names the board reads: manifest, its tickers, universe."""
+    names = ["replay_price_cache_manifest.json"]
+    manifest = read_json(price_cache / "replay_price_cache_manifest.json")
+    cache_files = manifest.get("cache_files") if isinstance(manifest.get("cache_files"), dict) else {}
+    for ticker, entry in sorted(cache_files.items()):
+        names.append(str((entry or {}).get("file") or price_cache_file_name(ticker)))
+    if universe_csv is not None and universe_csv.exists():
+        names.extend(price_cache_file_name(ticker) for ticker in read_ticker_list(universe_csv))
+    return list(dict.fromkeys(name for name in names if "/" not in name and name))
+
+
+def build_freshness_board(
+    *,
+    roots: list[Path],
+    price_cache: Path,
+    now: datetime,
+    universe_csv: Path | None = None,
+    workflow_dir: Path | None = None,
+    workflow_runs: Path | None = None,
+    long_history_quality: Path | None = None,
+    remote_mtimes: Path | None = None,
+    max_price_lag_sessions: int = 1,
+    max_price_stale_ratio: float = 0.02,
+) -> dict[str, Any]:
+    today = now.date()
+    sessions, calendar = completed_nyse_sessions(now)
+    rows: list[dict[str, Any]] = [
+        price_manifest_row(price_cache, sessions, max_price_lag_sessions),
+        price_universe_row(price_cache, sessions, universe_csv=universe_csv,
+                           max_lag=max_price_lag_sessions, max_stale_ratio=max_price_stale_ratio),
+    ]
+    rows.extend(cache_macro_rows(roots, today))
+    listed = load_remote_mtimes(remote_mtimes)
+    rows.extend(file_item_row(spec, roots, today, listed) for spec in BOARD_FILE_ITEMS)
+    for row in rows:
+        if row["item"] == "earnings_estimate_snapshots":
+            row["detail"]["coverage"] = estimate_coverage(roots, universe_csv)
+    rows.extend(long_history_rows(long_history_quality, today))
+    a4 = READER_ONLY_ITEMS[1]
+    rows.append(board_row(a4["item"], a4["group"], status="UNKNOWN", basis="reader required", path=a4["path"],
+                          owner_workflow=a4["owner_workflow"], work_item=a4["work_item"],
+                          detail={"reason": "primary-source store is read by its own Reader; see the job rows"}))
+    if workflow_dir is not None and workflow_dir.is_dir():
+        rows.extend(workflow_rows(workflow_dir, workflow_runs, now))
+    counts = {status: sum(1 for row in rows if row["status"] == status) for status in BOARD_STATUSES}
+    return {
+        "schema_version": BOARD_SCHEMA,
+        "generated_at_utc": now.isoformat(),
+        "asof_date": today.isoformat(),
+        "calendar": calendar,
+        "latest_completed_session": sessions[-1].isoformat() if sessions else "",
+        "tier": "B_DIAGNOSTIC",
+        "changes_selection_gate": False,
+        "status_counts": counts,
+        "items": rows,
+    }
+
+
+def render_board_markdown(board: dict[str, Any]) -> str:
+    counts = board.get("status_counts") or {}
+    lines = [
+        "## Data freshness board",
+        "",
+        f"- as of `{board.get('asof_date')}` (latest completed {board.get('calendar')} session "
+        f"`{board.get('latest_completed_session')}`)",
+        "- " + ", ".join(f"{status} {counts.get(status, 0)}" for status in BOARD_STATUSES),
+        "- Tier B diagnostic: this table never changes the selection gate.",
+        "",
+        "| item | last value date | age (days) | limit (days) | basis | status | work item |",
+        "| --- | --- | ---: | ---: | --- | --- | --- |",
+    ]
+    order = {status: index for index, status in enumerate(BOARD_STATUSES)}
+    for row in sorted(board.get("items") or [], key=lambda r: (order.get(r["status"], 9), r["group"], r["item"])):
+        age = row.get("age_days")
+        limit = row.get("max_age_days")
+        lines.append(
+            f"| {row['item']} | {row.get('last_value_date') or ''} | {'' if age is None else f'{float(age):.1f}'} "
+            f"| {'' if limit is None else limit} | {row.get('basis') or ''} | {row['status']} | {row.get('work_item') or ''} |"
+        )
+    for row in board.get("items") or []:
+        if row["item"].startswith("prices/"):
+            detail = row.get("detail") or {}
+            lines.append("")
+            lines.append(
+                f"- `{row['item']}`: stale/behind {detail.get('stale_tickers', detail.get('tickers_behind'))}, "
+                f"missing latest-session bar {detail.get('missing_latest_session_bar', '')}, "
+                f"common_coverage_end `{detail.get('common_coverage_end', '')}`, "
+                f"distribution {json.dumps(detail.get('last_date_distribution', {}), sort_keys=True)}"
+            )
+    lines.append("")
+    return "\n".join(lines)
+
+
+def run_board(args: argparse.Namespace) -> dict[str, Any]:
+    def option(name: str, default: Any = "") -> Any:
+        return getattr(args, name, default)
+
+    def optional_path(name: str) -> Path | None:
+        value = option(name)
+        return repo_path(value) if value else None
+
+    roots = [repo_path(value) for value in (option("board_root", None) or ["."])]
+    now = parse_dt(option("board_now")) if option("board_now") else now_utc()
+    if now is None:
+        raise SystemExit("--board-now must be an ISO timestamp")
+    board = build_freshness_board(
+        roots=roots,
+        price_cache=repo_path(args.price_cache),
+        now=now,
+        universe_csv=optional_path("board_universe_csv"),
+        workflow_dir=optional_path("board_workflow_dir"),
+        workflow_runs=optional_path("board_workflow_runs"),
+        long_history_quality=optional_path("board_long_history_quality"),
+        remote_mtimes=optional_path("board_remote_mtimes"),
+        max_price_lag_sessions=int(option("board_max_price_lag_sessions", 1)),
+        max_price_stale_ratio=float(option("board_max_price_stale_ratio", 0.02)),
+    )
+    output = repo_path(args.board_output)
+    write_json(output, board)
+    output.with_suffix(".md").write_text(render_board_markdown(board), encoding="utf-8")
+    return board
 
 
 def parse_args() -> argparse.Namespace:
@@ -1083,11 +1900,55 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--max-etf-holdings-stale-days", type=int, default=40)
     parser.add_argument("--max-free-data-manifest-stale-days", type=int, default=3)
     parser.add_argument("--max-daily-market-snapshot-stale-days", type=int, default=3)
+    board = parser.add_argument_group("data freshness board (Tier B diagnostic, never a gate)")
+    board.add_argument("--board-output", default="", help="write the board JSON here (and a .md next to it)")
+    board.add_argument("--board-only", action="store_true", help="write only the board; skip the selection gate")
+    board.add_argument("--board-root", action="append", default=None,
+                       help="directory to resolve board paths in; repeat for fallbacks (first hit wins)")
+    board.add_argument("--board-now", default="", help="ISO timestamp for tests; default is now")
+    board.add_argument("--board-universe-csv", default="", help="CSV with a ticker column (active universe)")
+    board.add_argument("--board-workflow-dir", default="", help="workflow directory, e.g. .github/workflows")
+    board.add_argument("--board-workflow-runs", default="", help="JSON/JSONL of last runs per workflow")
+    board.add_argument("--board-long-history-quality", default="", help="long-history lake quality.json")
+    board.add_argument("--board-max-price-lag-sessions", type=int, default=1)
+    board.add_argument("--board-max-price-stale-ratio", type=float, default=0.02)
+    board.add_argument("--board-remote-mtimes", default="",
+                       help="JSON {relative path: Drive modification time} for feeds not downloaded")
+    board.add_argument("--list-scheduled-workflows", action="store_true",
+                       help="print scheduled workflow file names, one per line, and exit")
+    board.add_argument("--list-price-files", action="store_true",
+                       help="print the price cache file names the board reads (for rclone --files-from)")
     return parser.parse_args()
+
+
+def board_summary(board: dict[str, Any]) -> dict[str, Any]:
+    return {
+        "board_schema": board["schema_version"],
+        "board_status_counts": board["status_counts"],
+        "board_not_ok": [
+            f"{row['item']}={row['status']}" for row in board["items"] if row["status"] != "OK"
+        ][:40],
+    }
 
 
 def main() -> int:
     args = parse_args()
+    if getattr(args, "list_scheduled_workflows", False):
+        directory = repo_path(getattr(args, "board_workflow_dir", "") or ".github/workflows")
+        for name in scheduled_workflows(directory):
+            print(name)
+        return 0
+    if getattr(args, "list_price_files", False):
+        universe = getattr(args, "board_universe_csv", "")
+        for name in board_price_files(repo_path(args.price_cache), repo_path(universe) if universe else None):
+            print(name)
+        return 0
+    if getattr(args, "board_only", False):
+        if not getattr(args, "board_output", ""):
+            raise SystemExit("--board-only requires --board-output")
+        board = run_board(args)
+        print(json.dumps(board_summary(board), indent=2, sort_keys=True))
+        return 0
     if not 0.0 <= float(args.minimum_core_candidate_coverage) <= 1.0:
         raise SystemExit("--minimum-core-candidate-coverage must be between 0 and 1")
     output_dir = repo_path(args.output_dir)
@@ -1113,6 +1974,12 @@ def main() -> int:
             sort_keys=True,
         )
     )
+    if getattr(args, "board_output", ""):
+        # The board is diagnostic. Its failure must never decide the gate.
+        try:
+            print(json.dumps(board_summary(run_board(args)), indent=2, sort_keys=True))
+        except Exception as exc:  # pragma: no cover - defensive
+            print(f"[freshness-board] not written: {type(exc).__name__}: {exc}", file=sys.stderr)
     if args.strict_selection and not payload["selection_allowed"]:
         return 2
     if args.strict_promotion and not payload["promotion_allowed"]:
