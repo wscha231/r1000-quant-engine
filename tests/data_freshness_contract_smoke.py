@@ -607,6 +607,44 @@ def test_board_manifest_without_common_end_fails_closed(tmp: Path) -> None:
     print("PASS test_board_manifest_without_common_end_fails_closed")
 
 
+def test_board_future_price_dates_fail_closed(tmp: Path) -> None:
+    fixture = board_fixture(tmp, common_end="2026-12-04", bbb_last="2026-12-04")
+    cache = fixture["price_cache"]
+    write_price_file(cache / dfc.price_cache_file_name("CCC"), "2026-12-04")
+    sessions = [dfc.parse_date("2026-12-03"), dfc.parse_date("2026-12-04")]
+    manifest_path = cache / "replay_price_cache_manifest.json"
+    manifest = json.loads(manifest_path.read_text())
+    for key in ("end", "common_coverage_end"):
+        write_json(manifest_path, {**manifest, key: "2026-12-07"})
+        row = dfc.price_manifest_row(cache, sessions, 1)
+        assert row["status"] == "FAILED", (key, row)
+        assert key in row["detail"]["future_manifest_fields"], row
+    write_json(manifest_path, manifest)
+    write_price_file(cache / dfc.price_cache_file_name("BBB"), "2026-12-07")
+    row = dfc.price_manifest_row(cache, sessions, 1)
+    assert row["status"] == "FAILED", row
+    assert row["detail"]["future_tickers_sample"] == ["BBB"], row
+    for universe in (fixture["universe_csv"], None):
+        row = dfc.price_universe_row(cache, sessions, universe_csv=universe,
+                                     max_lag=1, max_stale_ratio=1.0)
+        assert row["status"] == "FAILED", row
+        assert row["detail"]["future_tickers"] == 1, row
+        assert row["detail"]["reason"] == "price_date_after_latest_completed_session", row
+    print("PASS test_board_future_price_dates_fail_closed")
+
+
+def test_board_prices_without_completed_sessions_are_unknown(tmp: Path) -> None:
+    fixture = board_fixture(tmp, common_end="2026-12-04", bbb_last="2026-12-04")
+    cache = fixture["price_cache"]
+    write_price_file(cache / dfc.price_cache_file_name("CCC"), "2026-12-04")
+    assert dfc.price_manifest_row(cache, [], 1)["status"] == "UNKNOWN"
+    for universe in (fixture["universe_csv"], None):
+        row = dfc.price_universe_row(cache, [], universe_csv=universe,
+                                     max_lag=1, max_stale_ratio=0.02)
+        assert row["status"] == "UNKNOWN", row
+    print("PASS test_board_prices_without_completed_sessions_are_unknown")
+
+
 def test_board_without_universe_judges_median_file(tmp: Path) -> None:
     fixture = board_fixture(tmp)
     fixture["universe_csv"] = None
@@ -742,6 +780,8 @@ def main() -> int:
         test_board_marks_stale_fixture_feeds,
         test_board_fresh_prices_are_ok,
         test_board_manifest_without_common_end_fails_closed,
+        test_board_future_price_dates_fail_closed,
+        test_board_prices_without_completed_sessions_are_unknown,
         test_board_without_universe_judges_median_file,
         test_board_only_main_never_blocks,
         test_long_history_quality_rows,

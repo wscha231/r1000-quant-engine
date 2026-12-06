@@ -4,7 +4,9 @@ import json
 import sys
 import tempfile
 from argparse import Namespace
+from datetime import datetime, timezone
 from pathlib import Path
+from unittest.mock import patch
 
 import pandas as pd
 
@@ -12,7 +14,7 @@ ROOT = Path(__file__).resolve().parent.parent
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from tools.check_10y_backtest_readiness import run
+from tools.check_10y_backtest_readiness import build_payload, run
 
 
 def write_json(path: Path, payload: dict) -> None:
@@ -292,12 +294,113 @@ def test_price_window_uses_common_coverage_end() -> None:
         assert any("lags end" in warning for warning in payload["warnings"]), payload["warnings"]
 
 
+def test_present_invalid_common_coverage_blocks_readiness() -> None:
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        write_json(root / "data_pit/free/coverage_audit.json", {
+            "readiness": "ready_for_proxy_replay",
+            "pit_label": "pit_proxy_universe",
+            "sources": {"prices": {"cache_data_file_count": 1}},
+        })
+        manifest = root / "data_raw/free/prices/replay_price_cache_manifest.json"
+        legacy = {"start": "2016-01-01", "end": "2026-12-04", "book_ticker_count": 1, "ticker_count": 1}
+        write_json(manifest, legacy)
+        payload = run(args(root))
+        assert payload["proxy_price_ready"] is True, payload["price_cache"]
+        assert payload["price_cache"]["window_end_basis"] == "end"
+        for value in (None, "", "not-a-date"):
+            write_json(manifest, {**legacy, "common_coverage_end": value})
+            payload = run(args(root))
+            assert payload["proxy_price_ready"] is False, (value, payload["price_cache"])
+            assert payload["price_cache"]["window_end_basis"] == "common_coverage_end"
+            assert any("common_coverage_end" in item for item in payload["blockers"]), payload["blockers"]
+            assert payload["workflow_dispatch_payloads"][0]["workflow_id"] == "free_data_lake_bootstrap.yml"
+
+
+def readiness_price_fixture(root: Path, manifest: dict) -> Namespace:
+    write_json(root / "data_pit/free/coverage_audit.json", {
+        "readiness": "ready_for_proxy_replay",
+        "pit_label": "pit_proxy_universe",
+        "sources": {"prices": {"cache_data_file_count": 1}},
+    })
+    write_json(root / "data_raw/free/prices/replay_price_cache_manifest.json", manifest)
+    return args(root)
+
+
+def test_extension_plan_keeps_observed_target_separate_from_common_cutoff() -> None:
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        legacy = {"start": "2016-01-01", "end": "2026-12-04", "book_ticker_count": 1, "ticker_count": 1}
+        now = datetime(2026, 12, 6, 12, tzinfo=timezone.utc)
+        for common in ("2026-07-02", None, "", "invalid"):
+            payload = build_payload(readiness_price_fixture(root, {**legacy, "common_coverage_end": common}), now_utc=now)
+            plan = payload["data_extension_plan"]
+            assert plan["target_end_date"] == "2026-12-04", (common, plan)
+            current_end = "2026-07-02" if common == "2026-07-02" else None
+            assert plan["tasks"][0]["current"]["end_date"] == current_end, (common, plan)
+            if current_end is None:
+                assert payload["proxy_price_ready"] is False, payload
+                assert plan["tasks"][0]["hard_blocker"] is True, plan
+
+
+def test_price_readiness_reuses_completed_close_upper_bound_only() -> None:
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        legacy = {"start": "2016-01-01", "end": "2026-12-04", "book_ticker_count": 1, "ticker_count": 1}
+        before = datetime(2026, 12, 4, 20, 59, tzinfo=timezone.utc)
+        closed = datetime(2026, 12, 4, 21, 0, tzinfo=timezone.utc)
+        # Absence of common_coverage_end still uses end for valid legacy files.
+        for extra in ({}, {"common_coverage_end": "2026-12-04"}):
+            fixture_args = readiness_price_fixture(root, {**legacy, **extra})
+            pending = build_payload(fixture_args, now_utc=before)
+            assert pending["proxy_price_ready"] is False, pending
+            assert pending["price_cache"]["latest_completed_session_date"] == "2026-12-03", pending
+            assert "end" in pending["price_cache"]["future_date_fields"], pending
+            complete = build_payload(fixture_args, now_utc=closed)
+            assert complete["proxy_price_ready"] is True, complete
+            assert complete["price_cache"]["latest_completed_session_date"] == "2026-12-04", complete
+        # A historical window is valid even while the daily workflow would be
+        # stale or waiting for a settlement buffer; no freshness rule is added.
+        historical = {**legacy, "end": "2026-07-02"}
+        payload = build_payload(readiness_price_fixture(root, historical), now_utc=before)
+        assert payload["proxy_price_ready"] is True, payload
+        assert payload["price_cache"]["window_end_basis"] == "end", payload
+        assert payload["data_extension_plan"]["target_end_date"] == "2026-07-02", payload
+
+
+def test_future_manifest_ends_and_unavailable_clock_block_readiness() -> None:
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        legacy = {"start": "2016-01-01", "end": "2026-12-04", "book_ticker_count": 1, "ticker_count": 1}
+        now = datetime(2026, 12, 6, 12, tzinfo=timezone.utc)
+        for manifest, expected_field in (({**legacy, "end": "2030-01-01"}, "end"),
+                                         ({**legacy, "common_coverage_end": "2030-01-01"}, "common_coverage_end")):
+            payload = build_payload(readiness_price_fixture(root, manifest), now_utc=now)
+            assert payload["proxy_price_ready"] is False, payload
+            assert expected_field in payload["price_cache"]["future_date_fields"], payload
+            assert any("latest completed NYSE" in item for item in payload["blockers"]), payload
+            assert payload["data_extension_plan"]["tasks"][0]["hard_blocker"] is True, payload
+            assert payload["data_extension_plan"]["target_end_date"] == "2026-12-04", payload
+        fixture_args = readiness_price_fixture(root, legacy)
+        for clock_result in ({"latest_completed_session_date": ""}, RuntimeError("calendar unavailable")):
+            kwargs = {"side_effect": clock_result} if isinstance(clock_result, Exception) else {"return_value": clock_result}
+            with patch("tools.run_daily_market_session_gate.evaluate_market_session", **kwargs):
+                payload = build_payload(fixture_args, now_utc=now)
+            assert payload["proxy_price_ready"] is False, payload
+            assert payload["price_cache"]["clock_error"] == "completed NYSE session unavailable", payload
+            assert "completed NYSE session unavailable" in payload["blockers"], payload
+
+
 def main() -> int:
     test_ten_year_readiness_distinguishes_proxy_from_official()
     test_ten_year_readiness_can_pass_official_gate()
     test_eight_year_readiness_reports_official_window_separately()
     test_eight_year_readiness_emits_bootstrap_dependency_when_price_not_ready()
     test_price_window_uses_common_coverage_end()
+    test_present_invalid_common_coverage_blocks_readiness()
+    test_extension_plan_keeps_observed_target_separate_from_common_cutoff()
+    test_price_readiness_reuses_completed_close_upper_bound_only()
+    test_future_manifest_ends_and_unavailable_clock_block_readiness()
     print("ten year backtest readiness smoke passed")
     return 0
 

@@ -1326,12 +1326,16 @@ def price_manifest_row(price_cache: Path, sessions: list[date], max_lag: int) ->
                          detail={"reason": "unreadable_manifest"}, **base)
     cache_files = manifest.get("cache_files") if isinstance(manifest.get("cache_files"), dict) else {}
     behind: list[str] = []
+    future: list[str] = []
+    latest = sessions[-1] if sessions else None
     for ticker, entry in sorted(cache_files.items()):
         name = str((entry or {}).get("file") or price_cache_file_name(ticker))
         try:
             last = parquet_last_index_date(price_cache / name) if (price_cache / name).exists() else None
         except Exception:
             last = None
+        if last is not None and latest is not None and last > latest:
+            future.append(ticker)
         lag = sessions_behind(last, sessions)
         if lag is None or lag > max_lag:
             behind.append(ticker)
@@ -1341,10 +1345,21 @@ def price_manifest_row(price_cache: Path, sessions: list[date], max_lag: int) ->
         "manifest_tickers": len(cache_files),
         "tickers_behind": len(behind),
         "tickers_behind_sample": behind[:20],
+        "future_tickers": len(future),
+        "future_tickers_sample": future[:20],
         "latest_completed_session": sessions[-1].isoformat() if sessions else "",
         "max_lag_sessions": max_lag,
         "judged_by": "common_coverage_end and tickers_behind, not manifest end",
     }
+    if latest is None:
+        return board_row("prices/replay_manifest", "prices", status="UNKNOWN",
+                         basis="completed sessions unavailable", detail=detail, **base)
+    future_fields = [key for key in ("end", "common_coverage_end")
+                     if (value := parse_date(manifest.get(key))) is not None and value > latest]
+    if future or future_fields:
+        detail.update(reason="price_date_after_latest_completed_session", future_manifest_fields=future_fields)
+        return board_row("prices/replay_manifest", "prices", status="FAILED",
+                         basis="observed dates exceed completed session", detail=detail, **base)
     if "common_coverage_end" not in manifest:
         return board_row("prices/replay_manifest", "prices", status="UNKNOWN",
                          basis="manifest predates common_coverage_end", detail=detail, **base)
@@ -1382,6 +1397,8 @@ def price_universe_row(
         return board_row("prices/universe_cache", "prices", status="MISSING", basis=basis, **base)
     last_dates: list[date] = []
     stale: list[str] = []
+    future: list[str] = []
+    latest = sessions[-1] if sessions else None
     missing_files = 0
     unreadable = 0
     for name, path in targets:
@@ -1398,10 +1415,11 @@ def price_universe_row(
             stale.append(name)
             continue
         last_dates.append(last)
+        if latest is not None and last > latest:
+            future.append(name)
         lag = sessions_behind(last, sessions) or 0
         if lag > max_lag:
             stale.append(name)
-    latest = sessions[-1] if sessions else None
     behind_latest = sum(1 for value in last_dates if latest is not None and value < latest)
     distribution = last_date_distribution(last_dates)
     detail = {
@@ -1409,6 +1427,8 @@ def price_universe_row(
         "files_read": len(last_dates),
         "missing_files": missing_files,
         "unreadable_files": unreadable,
+        "future_tickers": len(future),
+        "future_tickers_sample": future[:20],
         "missing_latest_session_bar": behind_latest + missing_files + unreadable,
         "stale_tickers": len(stale),
         "stale_ratio": round(len(stale) / len(targets), 6),
@@ -1419,7 +1439,17 @@ def price_universe_row(
         "stale_sample": stale[:20] if tickers else [],
         "universe_csv": str(universe_csv) if tickers and universe_csv else "",
     }
-    if tickers:
+    if latest is None:
+        status = "UNKNOWN"
+        detail["reason"] = "completed sessions unavailable"
+        last_value = distribution.get("max", "")
+    elif future:
+        # A future bar is invalid, regardless of the allowed stale ratio or
+        # whether the universe list is available. Never average it away.
+        status = "FAILED"
+        detail["reason"] = "price_date_after_latest_completed_session"
+        last_value = distribution.get("max", "")
+    elif tickers:
         status = "STALE" if detail["stale_ratio"] > max_stale_ratio else "OK"
         last_value = distribution.get("p05", "")
     else:
