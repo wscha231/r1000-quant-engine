@@ -1587,6 +1587,38 @@ def test_incremental_tolerance_and_new_ticker_full_history() -> None:
         assert payload["tickers_behind_latest_bar_count"] == 0
 
 
+def test_incremental_replacement_preserves_every_cached_bar() -> None:
+    cases = {
+        "leading_week": "full_history_starts_after_cache",
+        "trailing_bar": "full_history_missing_cached_dates",
+        "interior_bar": "full_history_missing_cached_dates",
+        "invalid_adjusted_value": "full_history_missing_cached_values",
+    }
+    for case, expected_reason in cases.items():
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            cache = root / "cache_prices"
+            cache.mkdir()
+            path = cache / px_cache_name("AAA")
+            cached = daily_history("2025-12-01", "2026-02-06", close=1000.0)
+            cached.to_parquet(path)
+            original = path.read_bytes()
+            fresh = daily_history("2025-12-01", "2026-02-20", close=100.0)
+            if case == "leading_week":
+                fresh = fresh.loc["2025-12-08":]
+            elif case == "trailing_bar":
+                fresh = fresh.loc[:"2026-02-05"]
+            elif case == "interior_bar":
+                fresh = fresh.drop(pd.Timestamp("2026-01-05"))
+            else:
+                fresh.loc[pd.Timestamp("2026-01-05"), "Adj Close"] = float("nan")
+            payload = run(universe_args(root), download_fn=FakeProvider({"AAA": fresh}))
+            assert payload["adjustment_break_unresolved"] == {"AAA": expected_reason}, (case, payload)
+            assert payload["adjustment_break_replaced"] == [], case
+            assert payload["failed"] == ["AAA"], case
+            assert path.read_bytes() == original, case
+
+
 def test_adjustment_break_reason_reports_missing_overlap() -> None:
     cached = daily_history("2025-12-01", "2025-12-31")
     fresh = daily_history("2026-01-05", "2026-01-30")
@@ -1628,5 +1660,6 @@ if __name__ == "__main__":
     test_incremental_dividend_adj_close_rebase_is_detected()
     test_incremental_break_without_full_history_keeps_cache()
     test_incremental_tolerance_and_new_ticker_full_history()
+    test_incremental_replacement_preserves_every_cached_bar()
     test_adjustment_break_reason_reports_missing_overlap()
     print("replay_price_cache_smoke: PASS")

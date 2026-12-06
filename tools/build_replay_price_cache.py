@@ -52,7 +52,6 @@ PRICE_CACHE_MANIFEST_NAMES = (
 # so the cached history is replaced by a full provider history instead of
 # being stitched to bars on a different scale.
 ADJUSTMENT_BREAK_REL_TOL = 1e-6
-FULL_HISTORY_START_TOLERANCE_DAYS = 7
 
 DownloadFn = Callable[
     [list[str], str, str],
@@ -1639,10 +1638,30 @@ def download_prices_incremental(
             provider_first, _ = frame_date_bounds(provider)
             first_cached = cached_bounds[ticker][0]
             assert first_cached is not None
-            if provider_first is None or provider_first > first_cached + pd.Timedelta(
-                days=FULL_HISTORY_START_TOLERANCE_DAYS
-            ):
+            if provider_first is None or provider_first > first_cached:
                 unresolved[ticker] = "full_history_starts_after_cache"
+                continue
+            # Replacing the whole file may not silently discard an existing
+            # bar at either edge or inside the history. Comparing only the
+            # first date admits truncated responses and interior gaps.
+            cached_dates = naive_datetime_index(
+                existing_frames[ticker].index
+            ).dropna().normalize().unique()
+            provider_dates = naive_datetime_index(
+                provider.index
+            ).dropna().normalize().unique()
+            if not cached_dates.difference(provider_dates).empty:
+                unresolved[ticker] = "full_history_missing_cached_dates"
+                continue
+            if any(
+                not date_indexed_positive_closes(
+                    existing_frames[ticker], column
+                ).index.difference(
+                    date_indexed_positive_closes(provider, column).index
+                ).empty
+                for column in ("Close", "Adj Close")
+            ):
+                unresolved[ticker] = "full_history_missing_cached_values"
                 continue
             replaced[ticker] = provider
 
