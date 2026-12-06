@@ -1,5 +1,18 @@
 # Agent Shared Lessons Ledger
 
+### 2026-12-06 — Resolve one daily session and bind both price passes
+
+- Make daily refresh explicit. Resolve the existing NYSE gate once without
+  force, pass the same exact session to book and universe collection, and use
+  exact-close evidence instead of calendar-age skips for that daily request.
+- Bind latest targets, actual account positions and pending orders with their
+  input bytes. Missing or corrupt state cannot stand for an empty account.
+  A same-ticker quantity change still invalidates the planned input snapshot.
+- Recheck book cache bytes after broad collection. Do not re-download already
+  exact-session book data solely because a weekend increased calendar age.
+  Daily price readiness is distinct from historical replay and does not grant
+  state/target approval or activate a Source-pinned workflow.
+
 ### 2026-12-06 — Keep adjusted history coherent without losing execution observations
 
 - Matching raw closes do not prove comparable adjusted history. A changed or

@@ -10,6 +10,8 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
+import re
 import shutil
 import subprocess
 import sys
@@ -207,6 +209,7 @@ def universe_price_command(
     books: list[Path],
     universe_files: list[Path],
     cache_dir: Path,
+    refresh_context: dict[str, Any] | None = None,
 ) -> list[str]:
     command = [
         sys.executable,
@@ -228,6 +231,8 @@ def universe_price_command(
     ]
     for path in universe_files:
         command += ["--universe-file", str(path)]
+    if refresh_context:
+        command += daily_price_options(refresh_context, include_required=False)
     return command
 
 
@@ -242,11 +247,176 @@ def target_book_paths(latest_run: Path) -> list[Path]:
     return [reports / "main_monthly_weights.csv", reports / "concentrated_strategy_holdings.csv"]
 
 
+class DailyPricePreparationError(ValueError):
+    """A daily input/session refusal; no approval or state mutation is implied."""
+
+
+def requested_price_books(args: argparse.Namespace) -> list[Path]:
+    explicit = getattr(args, "price_book", None) or []
+    return [repo_path(path) for path in explicit] if explicit else target_book_paths(repo_path(args.latest_run))
+
+
+def daily_price_requested(args: argparse.Namespace) -> bool:
+    return bool(getattr(args, "daily_price_refresh", False) or getattr(args, "price_refresh_through_date", ""))
+
+
+def _state_price_inputs(state: Path) -> list[Path]:
+    return sorted([*state.glob("*/account_state_latest.json"), *state.glob("*/pending_orders.csv")])
+
+
+def resolve_price_refresh_context(args: argparse.Namespace, *, now_utc=None) -> dict[str, Any] | None:
+    if not daily_price_requested(args):
+        if any(getattr(args, key, None) for key in ("price_book", "price_account", "price_state_dir")):
+            raise DailyPricePreparationError("operating_price_paths_require_daily_mode")
+        return None
+    if str(REPO_ROOT) not in sys.path:
+        sys.path.insert(0, str(REPO_ROOT))
+    from tools import build_replay_price_cache as prices
+    from tools.run_daily_market_session_gate import evaluate_market_session
+    from tools.validate_daily_close_prices import collect_required_tickers, DATE_COLUMNS
+
+    def validate_tickers(frame, column, *, allow_cash=False, require_rows=False):
+        raw = frame[column]
+        if raw.isna().any() or (require_rows and frame.empty):
+            raise DailyPricePreparationError("daily_price_ticker_rows_invalid")
+        valid = []
+        for value in raw:
+            text = str(value).strip().upper()
+            if allow_cash and text in prices.CASH_TICKERS:
+                continue
+            ticker = prices.normalize_ticker(value)
+            if not re.fullmatch(r"[A-Z0-9^][A-Z0-9^._-]{0,20}", ticker):
+                raise DailyPricePreparationError("daily_price_ticker_rows_invalid")
+            valid.append(ticker)
+        return valid
+
+    try:
+        # Do not pass the assertion date as --force/--session-date. The same
+        # existing freshness, holiday and settlement policy governs both passes.
+        gate = evaluate_market_session(now_utc=now_utc, force=False, session_date=None)
+        if gate.get("ready") is not True or gate.get("calendar") != "NYSE" or gate.get("forced"):
+            raise DailyPricePreparationError("daily_market_session_not_ready")
+        session = str(gate.get("latest_completed_session_date") or "")
+        date = prices.naive_normalized_timestamp(session, field="daily_session")
+        if date.strftime("%Y-%m-%d") != session or gate.get("session_date") != session:
+            raise DailyPricePreparationError("daily_market_session_invalid")
+        requested = str(getattr(args, "price_refresh_through_date", "") or "")
+        if requested and requested != session:
+            raise DailyPricePreparationError("daily_requested_session_mismatch")
+        if args.price_mode == "none":
+            raise DailyPricePreparationError("daily_price_mode_required")
+
+        books = requested_price_books(args)
+        accounts = [repo_path(path) for path in (getattr(args, "price_account", None) or [])]
+        state_arg = str(getattr(args, "price_state_dir", "") or "")
+        if not accounts or not state_arg or not repo_path(state_arg).is_dir():
+            raise DailyPricePreparationError("daily_operating_account_or_state_missing")
+        state = repo_path(state_arg)
+        state_files = _state_price_inputs(state)
+        state_accounts = [path for path in state_files if path.name == "account_state_latest.json"]
+        if not state_accounts or any(not (path.parent / "pending_orders.csv").is_file() for path in state_accounts):
+            raise DailyPricePreparationError("daily_operating_state_files_missing")
+        if len({path.name for path in accounts}) != len(accounts) or len({path.name for path in books}) != len(books):
+            raise DailyPricePreparationError("daily_price_input_names_ambiguous")
+        explicit_universe = (getattr(args, "universe_file", None) or []) if args.price_mode == "universe" else []
+        for path in explicit_universe:
+            if not repo_path(path).is_file():
+                raise DailyPricePreparationError("daily_universe_input_missing")
+        universe_candidates = ([repo_path(args.latest_run) / "scored_latest.csv",
+            repo_path(args.latest_run) / "reports/candidate_replay_book.csv",
+            *(repo_path(path) for path in explicit_universe)] if args.price_mode == "universe" else [])
+        universe_files = [path for path in universe_candidates if path.is_file()]
+        inputs = sorted(set([*books, *accounts, *state_files, *universe_files]))
+        identities = [{"path": str(path), "bytes": path.stat().st_size, "sha256": prices.sha256_file(path)} for path in inputs]
+        for path in [*accounts, *state_accounts]:
+            payload = json.loads(path.read_text(encoding="utf-8"))
+            if not isinstance(payload, dict) or not isinstance(payload.get("positions"), list):
+                raise DailyPricePreparationError("daily_account_positions_invalid")
+            for row in payload["positions"]:
+                if not isinstance(row, dict) or not prices.normalize_ticker(row.get("ticker")):
+                    raise DailyPricePreparationError("daily_account_position_invalid")
+                quantity = row.get("shares", row.get("quantity", row.get("current_shares")))
+                if isinstance(quantity, bool) or not math.isfinite(float(quantity)) or float(quantity) < 0:
+                    raise DailyPricePreparationError("daily_account_quantity_invalid")
+        for path in state_files:
+            if path.name == "pending_orders.csv":
+                frame = prices.pd.read_csv(path)
+                if not {"ticker", "pending_status"}.issubset(frame.columns):
+                    raise DailyPricePreparationError("daily_pending_schema_invalid")
+                if frame["ticker"].isna().any() or frame["pending_status"].isna().any():
+                    raise DailyPricePreparationError("daily_pending_rows_invalid")
+                validate_tickers(frame, "ticker")
+                # This is the existing pending ledger contract, not a new
+                # catch-all status policy (see run_daily_simulated_fill_ledger).
+                if not frame["pending_status"].eq("PENDING_NEXT_CLOSE").all():
+                    raise DailyPricePreparationError("daily_pending_status_invalid")
+        for path in books:
+            frame = prices.pd.read_csv(path)
+            column = next((c for c in DATE_COLUMNS if c in frame.columns), None)
+            if frame.empty or "ticker" not in frame or not column or frame["ticker"].isna().any():
+                raise DailyPricePreparationError("daily_target_book_invalid")
+            validate_tickers(frame, "ticker", allow_cash=True, require_rows=True)
+            dates = prices.naive_datetime_index(frame[column])
+            if dates.hasnans or not (dates.normalize() <= date).any():
+                raise DailyPricePreparationError("daily_target_book_date_invalid")
+        for path in universe_files:
+            frame = prices.pd.read_parquet(path) if path.suffix.lower() == ".parquet" else prices.pd.read_csv(path)
+            columns = {str(column).strip().lower(): column for column in frame.columns}
+            column = columns.get("ticker", columns.get("symbol"))
+            if column is None or not validate_tickers(frame, column, allow_cash=True, require_rows=True):
+                raise DailyPricePreparationError("daily_universe_tickers_missing_or_invalid")
+        required, sources = collect_required_tickers(targets=books, accounts=accounts, state_dir=state,
+            required_tickers=UNIVERSE_EXTRA_TICKERS, session_date=date)
+        book_tickers = set().union(*(set(v) for k, v in sources.items() if k.startswith("target:")))
+        context = {"status": "READY_DAILY_PRICE_PREPARATION", "session_date": session, "market_gate": gate,
+            "books": [str(path) for path in books], "accounts": [str(path) for path in accounts],
+            "state_dir": str(state), "state_input_paths": [str(path) for path in state_files],
+            "input_identities": identities, "required_tickers": sorted(required),
+            "book_tickers": sorted(book_tickers), "operating_ticker_sources": sources,
+            "universe_files": [str(path) for path in universe_files],
+            "universe_candidate_paths": [str(path) for path in universe_candidates],
+            "universe_tickers": sorted(prices.collect_universe_file_tickers(universe_files)),
+            "state_authority_verified": False, "target_approval_verified": False,
+            "production_mutation_allowed": False}
+        verify_price_refresh_inputs(context)
+        return context
+    except DailyPricePreparationError:
+        raise
+    except Exception:
+        raise DailyPricePreparationError("daily_price_preparation_inputs_or_calendar_invalid") from None
+
+
+def verify_price_refresh_inputs(context: dict[str, Any]) -> None:
+    from tools import build_replay_price_cache as prices
+    try:
+        if [str(path) for path in _state_price_inputs(Path(context["state_dir"]))] != context["state_input_paths"]:
+            raise ValueError("state inventory changed")
+        if [path for path in context["universe_candidate_paths"] if Path(path).is_file()] != context["universe_files"]:
+            raise ValueError("universe inventory changed")
+        for entry in context["input_identities"]:
+            prices.require_file_identity(Path(entry["path"]), expected_bytes=entry["bytes"],
+                                         expected_sha256=entry["sha256"], label="daily_price_input")
+    except Exception:
+        raise DailyPricePreparationError("daily_price_inputs_changed") from None
+
+
+def daily_price_options(context: dict[str, Any], *, include_required: bool = True) -> list[str]:
+    options = ["--refresh-through-date", context["session_date"], "--refresh-stale-days", "-1",
+               "--exact-operating-universe", "--state-dir", context["state_dir"]]
+    for path in context["accounts"]:
+        options += ["--account", path]
+    if include_required:
+        options += ["--required-tickers", *UNIVERSE_EXTRA_TICKERS]
+    return options
+
+
 def bound_price_coverage(
     books: list[Path],
     cache_dir: Path,
     manifest_path: Path,
     actions: list[CommandResult],
+    *,
+    refresh_context: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Verify the requested book set; unrelated cache files are inventory only."""
     if str(REPO_ROOT) not in sys.path:
@@ -266,8 +436,13 @@ def bound_price_coverage(
             if frame.empty or "ticker" not in frame.columns:
                 raise ValueError("target_book_rows_missing_or_invalid")
         required, _, _ = prices.collect_book_tickers(books)
+        if refresh_context:
+            required = set(refresh_context["required_tickers"])
+            verify_price_refresh_inputs(refresh_context)
         if not required:
             raise ValueError("target_book_tickers_missing")
+    except DailyPricePreparationError as exc:
+        blockers.append(str(exc))
     except Exception:
         blockers.append("target_books_missing_or_invalid")
 
@@ -277,8 +452,16 @@ def bound_price_coverage(
         blockers.append("price_action_not_successful")
     if type(payload.get("failed_count")) is not int or payload["failed_count"] != 0 or payload.get("failed"):
         blockers.append("price_manifest_has_failed_or_unknown_downloads")
-    if type(payload.get("book_ticker_count")) is not int or payload["book_ticker_count"] != len(required):
+    book_count = len(refresh_context["book_tickers"]) if refresh_context else len(required)
+    if type(payload.get("book_ticker_count")) is not int or payload["book_ticker_count"] != book_count:
         blockers.append("price_manifest_book_count_mismatch")
+    if refresh_context and (payload.get("refresh_through_date") != refresh_context["session_date"]
+            or payload.get("exact_operating_universe") is not True
+            or payload.get("operating_required_ticker_count") != len(required)
+            or payload.get("operating_ticker_sources") != refresh_context["operating_ticker_sources"]
+            or payload.get("accounts") != refresh_context["accounts"]
+            or payload.get("state_dir") != refresh_context["state_dir"]):
+        blockers.append("daily_price_manifest_scope_or_session_mismatch")
 
     inputs = payload.get("book_inputs")
     books_verified = isinstance(inputs, list) and len(inputs) == len(books)
@@ -330,6 +513,8 @@ def bound_price_coverage(
     return {
         "ready": bool(required) and not blockers,
         "required_ticker_count": len(required),
+        "book_ticker_count": book_count,
+        "verified_book_ticker_count": len(set(verified) & set(refresh_context["book_tickers"])) if refresh_context else len(verified),
         "verified_required_ticker_count": len(verified),
         "coverage_ratio": round(len(verified) / len(required), 6) if required else 0.0,
         "missing_required_sample": missing[:20],
@@ -338,10 +523,12 @@ def bound_price_coverage(
         "manifest_verified": manifest_verified,
         "book_inputs_verified": books_verified,
         "blockers": blockers,
-        "scope": "target_books_only",
+        "scope": "daily_operating_price_preparation" if refresh_context else "target_books_only",
         "basis": "current_book_bytes_and_manifest_bound_price_observations",
         "historical_pit_certified": False,
-        "current_session_certified": False,
+        "current_session_certified": bool(refresh_context) and bool(required) and not blockers,
+        "state_authority_verified": False,
+        "requested_session": refresh_context["session_date"] if refresh_context else None,
     }
 
 
@@ -349,6 +536,8 @@ def build_coverage_audit(
     args: argparse.Namespace,
     actions: list[CommandResult],
     latest_summary: dict[str, Any],
+    *,
+    refresh_context: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     data_root = repo_path(args.data_root)
     cache_dir = repo_path(args.price_cache)
@@ -362,7 +551,7 @@ def build_coverage_audit(
         price_manifest_payload = {}
     price_cache_files = price_cache_data_file_count(cache_dir)
     price_proof = bound_price_coverage(
-        target_book_paths(repo_path(args.latest_run)), cache_dir, price_manifest, actions
+        requested_price_books(args), cache_dir, price_manifest, actions, refresh_context=refresh_context
     )
     required_price_tickers = price_proof["required_ticker_count"]
     requested_price_tickers = safe_int(price_manifest_payload.get("ticker_count"))
@@ -379,6 +568,20 @@ def build_coverage_audit(
         "failed_count": universe_payload.get("failed_count"),
         "coverage_verified": False,
     }
+    if refresh_context and universe_action and universe_action.status == "passed" and universe_action.exit_code == 0:
+        try:
+            from tools import build_replay_price_cache as prices
+            verify_price_refresh_inputs(refresh_context)
+            prices.verify_price_cache_manifest(cache_dir, universe_payload)
+            expected = set(refresh_context["required_tickers"]) | set(refresh_context["universe_tickers"])
+            if (universe_payload.get("refresh_through_date") != refresh_context["session_date"]
+                    or universe_payload.get("failed_count") != 0
+                    or set(universe_payload.get("cache_files", {})) != expected
+                    or universe_payload.get("operating_ticker_sources") != refresh_context["operating_ticker_sources"]):
+                raise ValueError("daily universe scope mismatch")
+            universe_refresh["coverage_verified"] = True
+        except Exception:
+            universe_refresh["verification_blocker"] = "daily_universe_scope_or_cache_unverified"
     latest_exists = bool(latest_summary.get("exists"))
     has_target_books = (
         int(latest_summary.get("main_monthly_weight_rows") or 0) > 0
@@ -399,9 +602,14 @@ def build_coverage_audit(
     if universe_action and (universe_action.status != "passed" or universe_action.exit_code != 0
                             or universe_payload.get("failed_count") != 0):
         known_gaps.append("broad universe refresh incomplete or unverified; book coverage has separate scope")
+    if refresh_context and universe_action and not universe_refresh["coverage_verified"]:
+        known_gaps.append("daily_universe_scope_or_cache_unverified")
     if not has_target_books:
         known_gaps.append("monthly target books are missing, so proxy replay cannot run")
     readiness = "ready_for_proxy_replay" if latest_exists and has_target_books and price_ready else "manifest_only"
+    if refresh_context:
+        # Daily latest-target coverage cannot certify the full historical book.
+        readiness = "ready_for_daily_price_preparation" if price_ready else "manifest_only"
     return {
         "schema_version": "free-data-coverage-v1",
         "generated_at_utc": now_utc(),
@@ -438,8 +646,9 @@ def build_coverage_audit(
                 "cache_path": rel(cache_dir),
                 "manifest_path": rel(price_manifest),
                 "cache_data_file_count": price_cache_files,
-                "required_target_book_ticker_count": required_price_tickers,
-                "verified_target_book_ticker_count": price_proof["verified_required_ticker_count"],
+                "required_target_book_ticker_count": price_proof["book_ticker_count"],
+                "verified_target_book_ticker_count": price_proof["verified_book_ticker_count"],
+                "required_operating_ticker_count": required_price_tickers if refresh_context else None,
                 "requested_ticker_count": requested_price_tickers,
                 "coverage_ratio": round(price_coverage_ratio, 6),
                 "verification": price_proof,
@@ -453,6 +662,7 @@ def build_coverage_audit(
         },
         "actions": [asdict(action) for action in actions],
         "known_gaps": known_gaps,
+        "daily_price_preparation": refresh_context,
     }
 
 
@@ -550,6 +760,14 @@ def run(args: argparse.Namespace) -> dict[str, Any]:
     latest_run = repo_path(args.latest_run)
     latest_summary = latest_run_summary(latest_run)
     actions: list[CommandResult] = []
+    try:
+        refresh_context = resolve_price_refresh_context(args)
+    except DailyPricePreparationError as exc:
+        write_json(output_dir / "daily_price_preflight.json", {"status": "BLOCKED", "blockers": [str(exc)],
+            "production_mutation_allowed": False, "collection_started": False})
+        raise
+    if refresh_context:
+        write_json(output_dir / "daily_price_preflight.json", refresh_context)
 
     if args.sec_companyfacts:
         command = [
@@ -608,7 +826,7 @@ def run(args: argparse.Namespace) -> dict[str, Any]:
         actions.append(run_command("macro_snapshot", command, required=False))
 
     if args.price_mode != "none":
-        books = target_book_paths(latest_run)
+        books = requested_price_books(args)
         missing_books = [str(path) for path in books if not path.exists()]
         if missing_books:
             actions.append(
@@ -626,12 +844,11 @@ def run(args: argparse.Namespace) -> dict[str, Any]:
                 sys.executable,
                 str(REPO_ROOT / "tools" / "build_replay_price_cache.py"),
                 "--books",
-                str(books[0]),
-                str(books[1]),
+                *(str(book) for book in books),
                 "--scored",
                 str(latest_run / "scored_latest.csv"),
                 "--max-scored",
-                str(args.max_scored),
+                "0" if refresh_context else str(args.max_scored),
                 "--output-dir",
                 str(cache_dir),
                 "--start",
@@ -641,6 +858,9 @@ def run(args: argparse.Namespace) -> dict[str, Any]:
             ]
             if int(args.max_price_tickers) > 0:
                 command += ["--max-tickers", str(args.max_price_tickers)]
+            if refresh_context:
+                verify_price_refresh_inputs(refresh_context)
+                command += daily_price_options(refresh_context)
             if args.price_mode == "dry_run":
                 command.append("--dry-run")
             if args.price_mode == "universe":
@@ -657,9 +877,10 @@ def run(args: argparse.Namespace) -> dict[str, Any]:
                 )
             )
             if args.price_mode == "universe":
-                universe_files = universe_price_files(args, latest_run)
+                universe_files = ([Path(path) for path in refresh_context["universe_files"]]
+                                  if refresh_context else universe_price_files(args, latest_run))
                 book_proof = bound_price_coverage(
-                    books, cache_dir, cache_dir / REPLAY_PRICE_MANIFEST, actions
+                    books, cache_dir, cache_dir / REPLAY_PRICE_MANIFEST, actions, refresh_context=refresh_context
                 )
                 if not book_proof["ready"]:
                     actions.append(
@@ -692,13 +913,14 @@ def run(args: argparse.Namespace) -> dict[str, Any]:
                                 books=books,
                                 universe_files=universe_files,
                                 cache_dir=cache_dir,
+                                refresh_context=refresh_context,
                             ),
                             required=False,
                         )
                     )
             copy_price_manifest(cache_dir, raw_price_dir)
 
-    coverage = build_coverage_audit(args, actions, latest_summary)
+    coverage = build_coverage_audit(args, actions, latest_summary, refresh_context=refresh_context)
     manifest = build_manifest(args, actions, latest_summary, coverage)
 
     coverage_path = pit_dir / "coverage_audit.json"
@@ -736,6 +958,11 @@ def parse_args() -> argparse.Namespace:
         help="universe = target books first, then every scored ticker plus benchmark/sector/macro ETFs (incremental, own manifest)",
     )
     parser.add_argument("--universe-file", action="append", default=[], help="extra CSV/parquet ticker list for --price-mode universe")
+    parser.add_argument("--daily-price-refresh", action="store_true", help="opt-in current session price preparation; requires explicit account/state inputs")
+    parser.add_argument("--price-refresh-through-date", default="", help="assert the existing market gate's latest completed session; never forces a date")
+    parser.add_argument("--price-book", action="append", default=[], help="explicit daily target book; defaults retain existing latest-run books")
+    parser.add_argument("--price-account", action="append", default=[], help="explicit daily account JSON; repeat for each account")
+    parser.add_argument("--price-state-dir", default="", help="restored account/pending input directory; read only")
     parser.add_argument("--universe-overlap-sessions", type=int, default=10)
     parser.add_argument("--universe-batch-size", type=int, default=100)
     parser.add_argument("--price-start", default="2016-01-01")
@@ -747,7 +974,18 @@ def parse_args() -> argparse.Namespace:
 
 
 def main() -> int:
-    run(parse_args())
+    args = parse_args()
+    try:
+        result = run(args)
+    except DailyPricePreparationError as exc:
+        print(json.dumps({"status": "BLOCKED", "blockers": [str(exc)], "production_mutation_allowed": False}))
+        return 2
+    if daily_price_requested(args):
+        proof = result["coverage"]["sources"]["prices"]
+        if not proof["verification"]["current_session_certified"]:
+            return 2
+        if args.price_mode == "universe" and not proof["universe_refresh"]["coverage_verified"]:
+            return 2
     return 0
 
 

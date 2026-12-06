@@ -3,6 +3,10 @@
 from __future__ import annotations
 
 import argparse
+import contextlib
+import io
+import unittest
+from unittest.mock import patch
 import json
 import sys
 import tempfile
@@ -401,6 +405,246 @@ def test_universe_extra_tickers_cover_engine_macro_prices() -> None:
     assert "^GSPC" in bootstrap.UNIVERSE_EXTRA_TICKERS
 
 
+class DailyPriceContractTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.root = Path(self.tmp.name)
+        self.latest = self.root / "latest"
+        write_latest_run(self.latest)
+        self.account = self.root / "main_account.json"
+        self.account.write_text(json.dumps({"positions": [{"ticker": "HELD", "shares": 1}]}))
+        self.state = self.root / "state"
+        (self.state / "main").mkdir(parents=True)
+        (self.state / "main/account_state_latest.json").write_bytes(self.account.read_bytes())
+        pd.DataFrame({"ticker": ["PEND"], "pending_status": ["PENDING_NEXT_CLOSE"]}).to_csv(
+            self.state / "main/pending_orders.csv", index=False)
+        self.args = universe_bootstrap_args(self.root, self.latest, daily_price_refresh=True,
+            price_refresh_through_date="2026-12-04", price_account=[str(self.account)],
+            price_state_dir=str(self.state), price_book=[], price_start="2026-12-01", max_price_tickers=1)
+        self.gate = {"ready": True, "status": "READY_COMPLETED_SESSION", "calendar": "NYSE",
+            "forced": False, "session_date": "2026-12-04", "latest_completed_session_date": "2026-12-04"}
+
+    def quiet_run(self):
+        with contextlib.redirect_stdout(io.StringIO()):
+            return run(self.args)
+
+    def test_daily_stale_gate_blocks_before_any_collection(self):
+        calls = {}
+        with patch('tools.run_daily_market_session_gate.evaluate_market_session',
+                   return_value={**self.gate, "ready": False, "status": "SKIP_STALE_SESSION"}), \
+             patch.object(bootstrap, 'run_command', capture_commands(calls)):
+            try:
+                self.quiet_run()
+            except ValueError:
+                pass
+        self.assertEqual(calls, {}, "daily session refusal must precede both price passes")
+
+    def test_daily_book_and_universe_get_same_exact_session(self):
+        calls = {}
+        # A legacy manifest is sufficient to reproduce the missing options;
+        # the post-fix integration test below uses the real lower producer.
+        with patch('tools.run_daily_market_session_gate.evaluate_market_session', return_value=self.gate), \
+             patch.object(bootstrap, 'run_command', capture_commands(calls)):
+            self.quiet_run()
+        command = calls["price_cache"][0]
+        self.assertEqual(option_values(command, "--refresh-through-date"), ["2026-12-04"])
+        self.assertEqual(option_values(command, "--refresh-stale-days"), ["-1"])
+
+
+    def real_producer(self, *, after_book=None, fail_broad=False):
+        calls, downloads, book_hashes = {}, [], {}
+        def provider(tickers, start, end):
+            downloads.append(list(tickers))
+            return {ticker: pd.DataFrame({"Open": [99., 100.], "High": [101., 102.],
+                "Low": [98., 99.], "Close": [100., 101.], "Adj Close": [100., 101.], "Volume": [1000., 1100.]},
+                index=pd.to_datetime(["2026-12-03", "2026-12-04"])) for ticker in tickers}, {"provider": "offline_fixture"}
+        def execute(name, command, required):
+            calls.setdefault(name, []).append(command)
+            if name == "universe_price_cache" and fail_broad:
+                return bootstrap.CommandResult(name, command, 2, "failed", required, "fixture broad failure")
+            with patch.object(sys, 'argv', [command[1], *command[2:]]):
+                lower_args = replay_prices.parse_args()
+            payload = replay_prices.run(lower_args, download_fn=provider)
+            if name == "price_cache":
+                book_hashes.update({ticker: row["sha256"] for ticker, row in payload["cache_files"].items()})
+                if after_book:
+                    after_book(payload)
+            code = replay_prices.exit_code_for_payload(payload)
+            return bootstrap.CommandResult(name, command, code, "passed" if code == 0 else "failed", required, "offline real producer")
+        return execute, calls, downloads, book_hashes
+
+    def test_real_two_passes_bind_exact_union_and_do_not_redownload_current_books(self):
+        main_book = self.latest / "reports/main_monthly_weights.csv"
+        pd.DataFrame({"ticker": ["OLD", "NVDA"], "rebalance_date": ["2026-02-27", "2026-03-31"], "weight": [1., 1.]}).to_csv(main_book, index=False)
+        cache = Path(self.args.price_cache)
+        cache.mkdir()
+        pd.DataFrame({"Open": [99.], "High": [101.], "Low": [98.], "Close": [100.],
+                      "Adj Close": [100.], "Volume": [1000.]}, index=pd.to_datetime(["2026-12-03"])).to_parquet(
+                          cache / replay_prices.px_cache_name("NVDA"))
+        execute, calls, downloads, book_hashes = self.real_producer()
+        with patch('tools.run_daily_market_session_gate.evaluate_market_session', return_value=self.gate) as gate, \
+             patch.object(bootstrap, 'run_command', execute):
+            result = self.quiet_run()
+        self.assertEqual(gate.call_count, 1)
+        self.assertFalse(gate.call_args.kwargs["force"])
+        self.assertEqual(list(calls), ["price_cache", "universe_price_cache"])
+        for name in calls:
+            command = calls[name][0]
+            self.assertEqual(option_values(command, "--refresh-through-date"), ["2026-12-04"])
+            self.assertEqual(option_values(command, "--refresh-stale-days"), ["-1"])
+            self.assertEqual(option_values(command, "--account"), [str(self.account)])
+            self.assertIn("--exact-operating-universe", command)
+        self.assertTrue({"NVDA", "HELD", "PEND"} <= set(downloads[0]))
+        self.assertNotIn("OLD", set().union(*map(set, downloads)))
+        self.assertFalse(set(downloads[0]) & set().union(*map(set, downloads[1:])))
+        for ticker, digest in book_hashes.items():
+            self.assertEqual(replay_prices.sha256_file(cache / replay_prices.px_cache_name(ticker)), digest)
+        prices = result["coverage"]["sources"]["prices"]
+        self.assertTrue(prices["verification"]["current_session_certified"])
+        self.assertTrue(prices["universe_refresh"]["coverage_verified"])
+        self.assertEqual(result["coverage"]["readiness"], "ready_for_daily_price_preparation")
+        self.assertFalse(result["coverage"]["daily_price_preparation"]["state_authority_verified"])
+        self.assertEqual(prices["required_target_book_ticker_count"], 1)
+        self.assertGreater(prices["required_operating_ticker_count"], self.args.max_price_tickers)
+
+    def test_real_calendar_and_requested_date_assertion(self):
+        context = bootstrap.resolve_price_refresh_context(self.args, now_utc="2026-12-04T23:00:00Z")
+        self.assertEqual(context["session_date"], "2026-12-04")
+        self.assertFalse(context["market_gate"]["forced"])
+        for requested in ("2026-12-03", "2026-12-05", "2026-12-07", "2026-12-4"):
+            with self.subTest(requested=requested):
+                self.args.price_refresh_through_date = requested
+                with self.assertRaises(ValueError):
+                    bootstrap.resolve_price_refresh_context(self.args, now_utc="2026-12-04T23:00:00Z")
+        self.args.price_refresh_through_date = "2026-12-04"
+        for when in ("2026-12-04T21:10:00Z", "2026-12-06T01:00:00Z"):
+            with self.assertRaises(ValueError):
+                bootstrap.resolve_price_refresh_context(self.args, now_utc=when)
+
+    def test_missing_or_corrupt_accounts_and_pending_cannot_be_empty_union(self):
+        for raw in ("not json", '{"positions": {}}', '{"positions": [{"ticker": "HELD", "shares": "NaN"}]}'):
+            self.account.write_text(raw)
+            with patch('tools.run_daily_market_session_gate.evaluate_market_session', return_value=self.gate), \
+                 patch.object(bootstrap, 'run_command') as runner:
+                with self.assertRaises(ValueError):
+                    self.quiet_run()
+                runner.assert_not_called()
+        self.account.unlink()
+        with patch('tools.run_daily_market_session_gate.evaluate_market_session', return_value=self.gate):
+            with self.assertRaises(ValueError):
+                self.quiet_run()
+        self.account.write_text('{"positions": []}')
+        (self.state / "main/pending_orders.csv").unlink()
+        with patch('tools.run_daily_market_session_gate.evaluate_market_session', return_value=self.gate):
+            with self.assertRaises(ValueError):
+                self.quiet_run()
+
+    def test_same_ticker_account_byte_change_after_books_blocks_broad(self):
+        def mutate(payload):
+            self.account.write_text(json.dumps({"positions": [{"ticker": "HELD", "shares": 2}]}))
+        execute, calls, _, _ = self.real_producer(after_book=mutate)
+        with patch('tools.run_daily_market_session_gate.evaluate_market_session', return_value=self.gate), \
+             patch.object(bootstrap, 'run_command', execute):
+            result = self.quiet_run()
+        self.assertEqual(list(calls), ["price_cache"])
+        self.assertIn("daily_price_inputs_changed", result["coverage"]["known_gaps"])
+        self.assertFalse(result["coverage"]["sources"]["prices"]["verification"]["current_session_certified"])
+
+    def test_old_exact_manifest_cannot_replace_requested_session(self):
+        execute, _, _, _ = self.real_producer()
+        with patch('tools.run_daily_market_session_gate.evaluate_market_session', return_value=self.gate), \
+             patch.object(bootstrap, 'run_command', execute):
+            result = self.quiet_run()
+        context = result["coverage"]["daily_price_preparation"]
+        path = Path(self.args.price_cache) / bootstrap.REPLAY_PRICE_MANIFEST
+        payload = json.loads(path.read_text())
+        payload["refresh_through_date"] = "2026-12-03"
+        bootstrap.write_json(path, payload)
+        proof = bootstrap.bound_price_coverage([Path(p) for p in context["books"]], Path(self.args.price_cache),
+                                               path, [], refresh_context=context)
+        self.assertFalse(proof["ready"])
+        self.assertIn("daily_price_manifest_scope_or_session_mismatch", proof["blockers"])
+
+    def test_broad_failure_preserves_price_scope_but_cli_is_nonzero(self):
+        execute, _, _, _ = self.real_producer(fail_broad=True)
+        with patch('tools.run_daily_market_session_gate.evaluate_market_session', return_value=self.gate), \
+             patch.object(bootstrap, 'run_command', execute), patch.object(bootstrap, 'parse_args', return_value=self.args), \
+             contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(bootstrap.main(), 2)
+        summary = json.loads((Path(self.args.output_dir) / "summary.json").read_text())
+        price = summary["coverage"]["sources"]["prices"]
+        self.assertTrue(price["verification"]["current_session_certified"])
+        self.assertFalse(price["universe_refresh"]["coverage_verified"])
+
+    def test_legacy_history_does_not_call_daily_gate_or_change_options(self):
+        self.args = universe_bootstrap_args(self.root, self.latest)
+        calls = {}
+        with patch('tools.run_daily_market_session_gate.evaluate_market_session') as gate, \
+             patch.object(bootstrap, 'run_command', capture_commands(calls)):
+            result = self.quiet_run()
+        gate.assert_not_called()
+        self.assertNotIn("--refresh-through-date", calls["price_cache"][0])
+        self.assertNotIn("--refresh-stale-days", calls["universe_price_cache"][0])
+        self.assertEqual(result["coverage"]["readiness"], "ready_for_proxy_replay")
+
+
+    def test_invalid_universe_is_not_silently_reduced_to_operating_only(self):
+        scored = self.latest / "scored_latest.csv"
+        for content in ("broken_column\ninvalid\n", "ticker\n", 'ticker\n" "\n', 'ticker\n"NOT A TICKER"\n'):
+            scored.write_text(content)
+            with patch('tools.run_daily_market_session_gate.evaluate_market_session', return_value=self.gate), \
+                 patch.object(bootstrap, 'run_command') as runner:
+                with self.assertRaises(ValueError):
+                    self.quiet_run()
+                runner.assert_not_called()
+        scored.write_text("ticker\nNVDA\n")
+        invalid_parquet = self.root / "bad.parquet"
+        invalid_parquet.write_bytes(b"invalid parquet")
+        self.args.universe_file = [str(invalid_parquet)]
+        with patch('tools.run_daily_market_session_gate.evaluate_market_session', return_value=self.gate), \
+             patch.object(bootstrap, 'run_command') as runner:
+            with self.assertRaises(ValueError):
+                self.quiet_run()
+            runner.assert_not_called()
+        # target_books does not consume optional universe files.
+        self.args.price_mode = "target_books"
+        execute, _, _, _ = self.real_producer()
+        with patch('tools.run_daily_market_session_gate.evaluate_market_session', return_value=self.gate), \
+             patch.object(bootstrap, 'run_command', execute):
+            result = self.quiet_run()
+        self.assertTrue(result["coverage"]["sources"]["prices"]["verification"]["current_session_certified"])
+
+    def test_unknown_pending_status_and_blank_tickers_block_before_collection(self):
+        pending = self.state / "main/pending_orders.csv"
+        for ticker, status in (("PEND", " "), ("PEND", "UNRECOGNIZED"), ("PEND", "PENDING_LIMIT"), (" ", "PENDING_NEXT_CLOSE")):
+            pd.DataFrame({"ticker": [ticker], "pending_status": [status]}).to_csv(pending, index=False)
+            with patch('tools.run_daily_market_session_gate.evaluate_market_session', return_value=self.gate), \
+                 patch.object(bootstrap, 'run_command') as runner:
+                with self.assertRaises(ValueError):
+                    self.quiet_run()
+                runner.assert_not_called()
+        pending.write_text("ticker,pending_status\n")
+        with patch('tools.run_daily_market_session_gate.evaluate_market_session', return_value=self.gate):
+            context = bootstrap.resolve_price_refresh_context(self.args)
+        self.assertNotIn("PEND", context["required_tickers"])
+        (self.latest / "reports/main_monthly_weights.csv").write_text('ticker,rebalance_date,weight\n" ",2026-03-31,1\n')
+        with patch('tools.run_daily_market_session_gate.evaluate_market_session', return_value=self.gate):
+            with self.assertRaises(ValueError):
+                self.quiet_run()
+
+    def test_new_universe_file_after_books_does_not_trigger_provider_requests(self):
+        def mutate(payload):
+            (self.latest / "reports/candidate_replay_book.csv").write_text("ticker\nUNPLANNED\n")
+        execute, calls, downloads, _ = self.real_producer(after_book=mutate)
+        with patch('tools.run_daily_market_session_gate.evaluate_market_session', return_value=self.gate), \
+             patch.object(bootstrap, 'run_command', execute):
+            result = self.quiet_run()
+        self.assertEqual(list(calls), ["price_cache"])
+        self.assertNotIn("UNPLANNED", set().union(*map(set, downloads)))
+        self.assertIn("daily_price_inputs_changed", result["coverage"]["known_gaps"])
+
+
 def main() -> int:
     test_free_data_lake_bootstrap_dry_run_outputs_manifest()
     test_universe_price_mode_runs_books_then_universe()
@@ -414,6 +658,8 @@ def main() -> int:
     test_universe_never_follows_failed_or_partial_books()
     test_universe_cannot_hide_a_changed_book_cache_after_first_pass()
     test_optional_broad_failure_preserves_verified_book_scope()
+    result = unittest.TextTestRunner().run(unittest.defaultTestLoader.loadTestsFromTestCase(DailyPriceContractTests))
+    assert result.wasSuccessful()
     print("free data lake bootstrap smoke passed")
     return 0
 
