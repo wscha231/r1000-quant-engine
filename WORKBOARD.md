@@ -1,25 +1,34 @@
 # WORKBOARD — R1000 시스템 완성 진행판
 
-> **유일한 실행 계획/진행표.** 근거와 상세는 `docs/SYSTEM_COMPLETION_PROPOSAL_20261206.md`.
+> **유일한 실행 계획/진행표.** 근거와 상세는 `docs/SYSTEM_COMPLETION_PROPOSAL_20261206.md`(계획)와 `docs/HYBRID_ENGINE_DESIGN_20261206.md`(설계: 엔진 결합, 누수 감사, A4, 자동 운용, 깨끗한 백테스트).
 > `#670` 코멘트 스트림은 2026-12-06부로 동결(읽기 전용 이력)한다. 새 상태 보고는 이 파일과 자동 생성 `STATUS.md`로만 한다.
 > 모든 PR은 아래 한 줄(M#-n)에 대응해야 하며, 머지 시 해당 줄의 상태와 근거(run URL/PR)를 갱신한다.
 > 안전 경계(`AGENTS.md`): RESEARCH_ONLY · 실거래 금지 · 자동 승격 금지 · 사용자 승인 없는 fullrun 금지 — 변경 불가.
 
-## 목표 (고정, 재해석 금지)
+## 목표와 운영 방향 (고정, 재해석 금지)
 
-비용 차감 후 장기 복리수익률 최대화. 제약: Main·Concentrated 각각 MDD 절대 25% 이내.
-CAGR 35%/50%는 참고치. 운용은 RESEARCH_ONLY 모의 장부, 실거래는 사용자 수동 결정.
+- 목표: 비용 차감 후 장기 복리수익률 최대화. 제약: Main·Concentrated 각각 MDD 절대 25% 이내. CAGR 35%/50%는 참고치.
+- 운영 방향 4축:
+  1. 최고 수익률
+  2. 위험 감지 시 A4로 현금 비중 조절과 종목 교체
+  3. 자동 데이터 갱신에 의한 자동 운용
+  4. 백테스트로 성과 검증
+- 결합 원칙: 구 엔진의 실행 기계 + 신규 엔진의 검증 규율. 두 엔진의 백테스트 결과 중 좋은 쪽을 고르지 않는다.
+- 운용: RESEARCH_ONLY 모의 장부. 실거래는 사용자 수동 결정.
 
 ## 사용자 결정 (M0)
 
 | ID | 결정 | 권장 | 상태 |
 |---|---|---|---|
 | D1 | 모의 장부: 새 forward 장부 genesis(A) vs 92세션 catch-up(B) | A | PENDING |
-| D2 | 엔진 full rebuild 1회 승인 (M2 준비 완료 후, 현재 master 챔피언 설정) | 승인 | PENDING |
+| D2 | (a) 엔진 full rebuild 1회 승인 (M2 준비 후, 현재 master 챔피언 설정) (b) 이후 챔피언 월간 정기 재학습 상시 승인 (c) 깨끗한 백테스트(M2B)용 연구 rebuild 최대 2회 (각 실행 직전 SHA 확인) | 모두 승인 | PENDING |
 | D3 | 연구용 가격 소스 = 무료 1차 + 교차검증 1개 (Alpaca SIP는 선택 보강) | 승인 | PENDING |
-| D4 | 관문 3단계 체계 (A 하드 / B 강등+표기 / C 절차) | 승인 | PENDING |
+| D4 | 관문 3단계 체계 (A 하드 / B 강등+표기 / C 절차) + 새 장부 5세션 이하 자동 순차 복구 | 승인 | PENDING |
 | D5 | 신규 레인·계약·레지스트리 동결 + 30일 이상 방치된 draft PR 정리 | 승인 | PENDING |
 | D6 | 개인 이메일 하드코딩 제거, 저장소 private 전환 검토 | 승인 | PENDING |
+| D7 | 공식 기준선을 깨끗한 백테스트 v2로 교체 (35%/50%는 역사 기록으로) | 승인 | PENDING |
+| D8 | 상장폐지 종목 과거 가격: 보유 키로 무료 확인 후, 부족하면 유료 1회 구매 허용 여부 | 조사 후 결정 | PENDING |
+| D9 | A4 데이터 장애(DEGRADED_DATA) 시: (A) 현재 노출 유지 + 신규 매수 차단 vs (B) 현행 정식 정책대로 주식 60%로 축소 | A | PENDING |
 
 ## 마일스톤
 
@@ -30,7 +39,7 @@ CAGR 35%/50%는 참고치. 운용은 RESEARCH_ONLY 모의 장부, 실거래는 �
 | M1-1 | 일일 `STATUS.md` 자동 생성 (기존 `run_agent_board.py` 재사용 우선) | 3거래일 연속 자동 갱신 | TODO |
 | M1-2 | `docs/GATE_TIERS.md` + `AGENTS.md` 관문 절 수정 (D4 후) | 문서 머지, Tier A 목록 불변 | TODO |
 | M1-3 | `after_close_daily` BLOCKED 보고 후 정상 종료 | 2회 연속 성공 | TODO |
-| M1-4 | `daily_crisis_monitor` 입력 부재 시 `UNKNOWN` 기록 후 성공 (자동 현금화 금지) | 2회 연속 성공 | TODO |
+| M1-4 | `daily_crisis_monitor`: 선택 입력(NATIVE/PRIMARY) 실패는 Tier B 표기, 상태(데이터 장애 포함)를 기록하고 잡은 성공. 모니터는 표시 전용 유지 | 2회 연속 성공 | TODO |
 | M1-5 | `earnings_estimates_daily` `missing_collector_transaction_marker` 수정 | 2회 연속 성공 | TODO |
 | M1-6 | `adr_candidate_monthly` 빈 결과 방어, `weekly_data_refresh` commit 단계 수정 | 각 1회 이상 성공 | TODO |
 | M1-7 | 13F 2026Q3 파싱 커버리지(14.7%) 원인 수정 또는 partial 표기 진행 | 13F/smart money 성공 또는 PARTIAL 성공 | TODO |
@@ -38,19 +47,29 @@ CAGR 35%/50%는 참고치. 운용은 RESEARCH_ONLY 모의 장부, 실거래는 �
 | M1-9 | 이메일 하드코딩 제거 → `SEC_USER_AGENT` 환경변수 (D6) | 저장소 내 개인 주소 0건 | TODO |
 | M2-1 | 준비도 순환 의존 진단 (`universe breadth scoped evidence`, `SEC enriched source manifest`) | 원인 문서 + 수정 PR | TODO |
 | M2-2 | full rebuild 실패 원인 재현·수정 (quick rescore로 선검증) | quick rescore 성공 run | TODO |
-| M2-3 | 승인된 full rebuild 1회 (D2) | `scored_latest` + target book + `official_metrics` | TODO |
+| M2-3 | 승인된 full rebuild 1회 (D2a) | `scored_latest` + target book + `official_metrics` | TODO |
 | M2-4 | 고정 스냅샷 하네스 (입력 해시 고정, replay 2회 동일) | 2회 동일 결과 | TODO |
-| M2-5 | 성과 귀속 분석 (6월 35.2% → 8월 21.2% → 이번), Concentrated MDD -51.5% 해명 | 분석 문서 + `CURRENT_BASELINE` 갱신 | TODO |
-| M3-1 | `R1000_FORWARD_V2` 장부 genesis (D1=A), 7/27 장부 읽기 전용 보존 | genesis run + Drive readback | TODO |
-| M3-2 | 일일 루프가 새 장부 frontier 사용, catch-up 기본 비활성 | 10거래일 연속 성공 + 1회 실패 후 자동 복구 | TODO |
+| M2-5 | 현행(편향 포함) 수치 귀속 분석 (6월 35.2% → 8월 21.2% → 이번), Concentrated MDD -51.5%·OOS -11.3% 해명 | 분석 문서 머지 | TODO |
+| M2B-1 | PIT 유니버스: 상장·폐지 이력 + SEC 주식수 × 가격 → 월별 시총 상위 1,000. 상장폐지 종목 가격 확보 조사 (D8) | 월별 유니버스 + 커버리지·누락 보고 | TODO |
+| M2B-2 | 수동 리스트(themes/cycle play/ADR/하드웨어) 종목별 git 최초 추가일 → `available_from`, 이전 사용 금지 | 시점화 테이블 + 적용 테스트 | TODO |
+| M2B-3 | 정책 선택 nested화: 전 구간 `best_by_cagr` → expanding-window 선택 | nested 결과 재현 | TODO |
+| M2B-4 | 다중검정·재현성: trial 수, Deflated Sharpe/PBO, 스냅샷 2회 동일 | 보고서 | TODO |
+| M2B-5 | ablation 결과표 (현행 / B1 수정 / B1~B3·B6 수정 / +B4 nested = Clean v2), 재학습 rebuild 2회 (D2c) → D7 시 기준선 교체 | 결과표 머지, `CURRENT_BASELINE` 갱신 | TODO |
+| M3-1 | A4 v1 연결: 일일 피처(`run_crisis_signal_builder`) 매일 갱신 → 정식 정책(`run287_crisis_policy`) → `risk_state.json`, 채택 전에는 표시만. D9용 `degraded_data_mode` 옵션 | 매일 `risk_state` 산출 + STATUS 표시 | TODO |
+| M3-2 | A4 사전 등록 비교: `build_crisis_governed_target_books --mode off / conservative / aggressive` (M2 하네스), 채택 안만 챔피언에 적용 | 비교표 + 채택 결정 (사용자) | TODO |
+| M3-3 | `R1000_FORWARD_V2` 장부 genesis (D1=A), 7/27 장부 읽기 전용 보존 | genesis run + Drive readback | TODO |
+| M3-4 | 일일 루프가 새 장부 frontier + `risk_state` 사용, 92세션 catch-up 기본 비활성, 5세션 이하 자동 복구 (D4) | 10거래일 연속 성공 + 1회 실패 후 자동 복구 | TODO |
 | M4-1 | 업무 로직 → Python CLI (`daily-data`/`daily-paper`/`monthly-engine`/`status`) | 로컬과 CI가 같은 명령 | TODO |
 | M4-2 | 워크플로 55 → ≤12 (나머지 `.github/workflows_archive/`) | 개수 ≤12, YAML 각 ≤200줄 | TODO |
 | M4-3 | PR 빠른 CI(≤10분) / 야간 전체 검사 분리 | PR CI 중앙값 ≤10분 | TODO |
 | M4-4 | `tools/` CORE/SUPPORT/RESEARCH/ARCHIVE manifest, ARCHIVE 이동 | manifest 머지 | TODO |
 | M5-1 | 가격 교차검증 소스 1개 + 커버리지 리포트 (D3) | `daily_data` 10/10, 커버리지 ≥98% | TODO |
-| M5-2 | companyfacts 정기 갱신, estimates/13F 정상화 확인 | 각 정기 잡 성공 | TODO |
-| M6-1 | 사전 등록 실험: MDD≤25% 하 CAGR 개선 (V7 A/B/C, leader persistence, Concentrated 과잉 방어) | ship gate + 절대 MDD≤25% + 사용자 승인 | TODO |
+| M5-2 | companyfacts 정기 갱신, estimates/13F 정상화, A4용 FRED·ALFRED 자동 갱신 | 각 정기 잡 성공 | TODO |
+| M5-3 | 월간 정기 재학습 자동화 (D2b) | 월간 잡 1회 성공 | TODO |
+| M6-1 | 수익 극대화 연구 (Clean v2 위에서만): A4 노출 맵·재진입, 교체 규칙(A5 보유 vs 교체 + leader persistence), Concentrated 비중, V7 A/B/C | ship gate + 절대 MDD≤25% + 사용자 승인 | TODO |
 | M7-1 | A3/ER/A5/A8 산출 → shadow 장부로 하네스·일일 루프에 연결 (성공 조건 아님) | shadow NAV가 STATUS에 표시 | TODO |
+
+순서: M0 → M1 → M2 → M3 (A4 v1 + genesis + 10거래일 관찰) → M6 → M7. M2B는 M3와 병행하며 M6의 전제다. M4·M5는 M1 이후 병행한다.
 
 ## 막힘 / 사용자 질문 (예·아니오로)
 
