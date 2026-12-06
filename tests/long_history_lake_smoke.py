@@ -26,6 +26,78 @@ def source():
     return dict(cik=1,facts={'us-gaap':{'Revenues':{'units':{'USD':[base,amendment]}}}})
 
 
+class PublicTransportTests(unittest.TestCase):
+    class Response:
+        def __init__(self, body=None, error=None):
+            self.body, self.error = body, error
+            self.headers = {"ETag": "fixture-v2", "Last-Modified": "Tue, 01 Dec 2026 00:00:00 GMT"}
+            self.read_sizes = []
+        def __enter__(self):
+            return self
+        def __exit__(self, *args):
+            return False
+        def read(self, size):
+            self.read_sizes.append(size)
+            if self.error:
+                raise self.error
+            return self.body
+
+    def test_public_incomplete_read_retries_without_reusing_partial_body(self):
+        from http.client import IncompleteRead
+        from tools import long_history_lake as history
+        first = self.Response(error=IncompleteRead(b"SYNTHETIC_PARTIAL", 100))
+        second = self.Response(body=b'{"complete":true}')
+        with patch.object(history, 'build_opener') as build, patch.object(history.time, 'sleep') as sleep, \
+             patch.object(history, '_LAST', 0), patch.object(history.time, 'monotonic', side_effect=[100.,100.,101.,101.]):
+            build.return_value.open.side_effect = [first, second]
+            raw, metadata = history.get_public('https://data.sec.gov/api/xbrl/companyfacts/CIK0000000001.json',
+                                               {'etag':'fixture-v1','last_modified':'fixture-date'})
+        self.assertEqual(raw, b'{"complete":true}')
+        self.assertEqual(metadata, {'etag':'fixture-v2','last_modified':second.headers['Last-Modified']})
+        self.assertEqual(build.return_value.open.call_count, 2)
+        self.assertEqual([call.args[0] for call in sleep.call_args_list], [0,1,0])
+        self.assertEqual(first.read_sizes + second.read_sizes, [32*1024*1024+1]*2)
+        for call in build.return_value.open.call_args_list:
+            self.assertEqual(call.kwargs['timeout'], 30)
+            self.assertEqual(call.args[0].get_header('If-none-match'), 'fixture-v1')
+            self.assertEqual(call.args[0].get_header('If-modified-since'), 'fixture-date')
+
+    def test_public_incomplete_read_exhausts_existing_attempts_with_fixed_error(self):
+        import io
+        from contextlib import redirect_stdout, redirect_stderr
+        from http.client import IncompleteRead
+        from tools import long_history_lake as history
+        responses = [self.Response(error=IncompleteRead(b'SYNTHETIC_PARTIAL', 100)) for _ in range(3)]
+        stream = io.StringIO()
+        with patch.object(history, 'build_opener') as build, patch.object(history.time, 'sleep') as sleep, \
+             redirect_stdout(stream), redirect_stderr(stream):
+            build.return_value.open.side_effect = responses
+            with self.assertRaisesRegex(ValueError, '^TRANSPORT_ERROR$'):
+                history.get_public('https://api.worldbank.org/v2/country/USA/indicator/TEST')
+        self.assertEqual(build.return_value.open.call_count, 3)
+        self.assertEqual([call.args[0] for call in sleep.call_args_list], [1,2])
+        self.assertTrue(all(response.read_sizes == [32*1024*1024+1] for response in responses))
+        self.assertNotIn('SYNTHETIC_PARTIAL', stream.getvalue())
+        self.assertNotIn('worldbank.org', stream.getvalue())
+
+    def test_public_nonretryable_http_and_size_contract_still_stop_once(self):
+        from urllib.error import HTTPError
+        from tools import long_history_lake as history
+        url = 'https://api.worldbank.org/v2/country/USA/indicator/TEST'
+        with patch.object(history, 'build_opener') as build, patch.object(history.time, 'sleep') as sleep:
+            build.return_value.open.side_effect = HTTPError(url, 403, 'forbidden', {}, None)
+            with self.assertRaises(SourceHTTPError):
+                history.get_public(url)
+            self.assertEqual(build.return_value.open.call_count, 1)
+            sleep.assert_not_called()
+        with patch.object(history, 'build_opener') as build, patch.object(history.time, 'sleep') as sleep:
+            build.return_value.open.return_value = self.Response(body=b'')
+            with self.assertRaisesRegex(ValueError, 'source_size'):
+                history.get_public(url)
+            self.assertEqual(build.return_value.open.call_count, 1)
+            sleep.assert_not_called()
+
+
 class HistoryTest(unittest.TestCase):
     def setUp(self):
         self.tmp=tempfile.TemporaryDirectory(); self.addCleanup(self.tmp.cleanup)

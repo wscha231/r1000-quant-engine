@@ -15,6 +15,7 @@ import itertools
 from concurrent.futures import ThreadPoolExecutor
 import copy
 from datetime import date, datetime, timedelta, timezone
+from http.client import IncompleteRead
 import gzip
 import io
 import inspect
@@ -188,7 +189,7 @@ def get_public(url, conditional=None):
                 time.sleep(2**attempt)
                 continue
             raise SourceHTTPError(exc.code) from None
-        except (URLError, TimeoutError, OSError):
+        except (URLError, TimeoutError, OSError, IncompleteRead):
             if attempt < 2:
                 time.sleep(2**attempt)
                 continue

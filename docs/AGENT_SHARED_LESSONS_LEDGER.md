@@ -1,5 +1,17 @@
 # Agent Shared Lessons Ledger
 
+### 2026-12-06 — Classify truncated public responses within existing retry limits
+
+- IncompleteRead is an HTTPException, not an OSError. Include that specific
+  response-read failure in the existing bounded transport retry path; never
+  concatenate its partial bytes into a later successful response.
+- Preserve attempt count, response-byte ceilings, conditional requests and
+  non-retryable HTTP/contract failures. Exhaustion remains TRANSPORT_ERROR,
+  with existing BLOCKED/STALE_RETAINED and PARTIAL policy unchanged.
+- Code/test changes invalidate the external HYBRID_AUTO deployed-code pins.
+  Prepare owner rebind evidence; do not rewrite profiles, historical proofs
+  or time budgets to make old authorization fit new bytes.
+
 ### 2026-12-05 — Test the complete reviewed Source-to-A4 price path
 
 - Account for the complete 608-member roster as 606 observed members and two
