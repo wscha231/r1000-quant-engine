@@ -262,11 +262,42 @@ def test_eight_year_readiness_emits_bootstrap_dependency_when_price_not_ready() 
         assert "backtest_years=8" in commands
 
 
+def test_price_window_uses_common_coverage_end() -> None:
+    """A fresh manifest end must not hide tickers whose bars stopped earlier."""
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        latest = root / "latest"
+        write_target_book(latest / "reports" / "main_monthly_weights.csv", "2016-04-01", "2026-05-01")
+        write_target_book(latest / "reports" / "concentrated_strategy_holdings.csv", "2016-04-01", "2026-05-01")
+        write_json(
+            root / "data_pit" / "free" / "coverage_audit.json",
+            {
+                "readiness": "ready_for_proxy_replay",
+                "pit_label": "pit_safe",
+                "sources": {"prices": {"cache_data_file_count": 386, "required_target_book_ticker_count": 386}},
+                "known_gaps": [],
+            },
+        )
+        write_json(root / "manifests" / "free_data" / "latest_manifest.json", {"generated_at_utc": "2026-05-10T00:00:00Z"})
+        manifest = root / "data_raw" / "free" / "prices" / "replay_price_cache_manifest.json"
+        write_json(manifest, {"start": "2016-04-01", "end": "2026-05-12", "book_ticker_count": 386,
+                              "ticker_count": 386, "common_coverage_end": "2026-05-12"})
+        assert run(args(root))["proxy_price_ready"] is True
+        write_json(manifest, {"start": "2016-04-01", "end": "2026-05-12", "book_ticker_count": 386,
+                              "ticker_count": 386, "common_coverage_end": "2026-01-02"})
+        payload = run(args(root))
+        assert payload["proxy_price_ready"] is False, payload["price_cache"]
+        assert payload["price_cache"]["common_coverage_end"] == "2026-01-02"
+        assert payload["price_cache"]["window_end_basis"] == "common_coverage_end"
+        assert any("lags end" in warning for warning in payload["warnings"]), payload["warnings"]
+
+
 def main() -> int:
     test_ten_year_readiness_distinguishes_proxy_from_official()
     test_ten_year_readiness_can_pass_official_gate()
     test_eight_year_readiness_reports_official_window_separately()
     test_eight_year_readiness_emits_bootstrap_dependency_when_price_not_ready()
+    test_price_window_uses_common_coverage_end()
     print("ten year backtest readiness smoke passed")
     return 0
 

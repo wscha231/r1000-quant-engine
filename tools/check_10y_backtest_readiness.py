@@ -339,6 +339,10 @@ def build_payload(args: argparse.Namespace) -> dict[str, Any]:
     coverage_sec = (coverage.get("sources") or {}).get("sec_companyfacts") or {}
     price_start = parse_date(price_manifest.get("start"))
     price_end = parse_date(price_manifest.get("end"))
+    # end is the newest bar of any ticker. The window is only as complete as
+    # the oldest last bar, so judge it by common_coverage_end when present.
+    price_common_end = parse_date(price_manifest.get("common_coverage_end"))
+    price_window_end = price_common_end or price_end
     required_tickers = int(price_manifest.get("book_ticker_count") or coverage_prices.get("required_target_book_ticker_count") or 0)
     requested_tickers = int(price_manifest.get("ticker_count") or coverage_prices.get("requested_ticker_count") or 0)
     manifest_price_files = int(coverage_prices.get("cache_data_file_count") or 0)
@@ -349,7 +353,7 @@ def build_payload(args: argparse.Namespace) -> dict[str, Any]:
     label = window_label(min_years)
     price_window_ready = (
         coverage.get("readiness") == "ready_for_proxy_replay"
-        and years_ready(price_start, price_end, min_years)
+        and years_ready(price_start, price_window_end, min_years)
         and required_tickers > 0
         and effective_price_files >= required_tickers
     )
@@ -385,6 +389,12 @@ def build_payload(args: argparse.Namespace) -> dict[str, Any]:
         blockers.append(f"broker-ledger official replay does not yet cover the requested {label} window")
     if not sec_available:
         warnings.append("SEC companyfacts archive is not available under data_raw/free/sec")
+    if "common_coverage_end" in price_manifest and price_common_end is None:
+        warnings.append("price manifest common_coverage_end is empty: a manifest ticker has no cached bars")
+    elif price_common_end and price_end and (price_end - price_common_end).days > 7:
+        warnings.append(
+            f"price manifest common_coverage_end {price_common_end.isoformat()} lags end {price_end.isoformat()}"
+        )
     if not pit_safe:
         warnings.append("universe is labeled proxy, not PIT-safe official Russell 1000 history")
     for gap in coverage.get("known_gaps", []) or []:
@@ -431,6 +441,8 @@ def build_payload(args: argparse.Namespace) -> dict[str, Any]:
             "cache_path": str(price_cache),
             "start_date": price_start.isoformat() if price_start else None,
             "end_date": price_end.isoformat() if price_end else None,
+            "common_coverage_end": price_common_end.isoformat() if price_common_end else None,
+            "window_end_basis": "common_coverage_end" if price_common_end else "end",
             "local_price_files": local_price_files,
             "manifest_price_files": manifest_price_files,
             "effective_price_files": effective_price_files,
