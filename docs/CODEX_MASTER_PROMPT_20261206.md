@@ -189,6 +189,8 @@
 - 수용: 5거래일 연속 활성 종목 ≥98%가 직전 NYSE 세션 봉 보유, common_coverage_end = 직전 세션.
 
 [M5-10 엔진 매크로 체인 복구]
+- 12/06 진단 완료: docs/M5_10_LONG_HISTORY_DIAGNOSIS_20261206.md 를 먼저 읽어라. 아래 1)·2)는 그 문서로 끝났다. FRED는 꺼져 있지 않다.
+  남은 일은 D16(예약 실행 exit 2·시간 제한·SEC 재시도)과 D13(엔진 9개 시리즈 scoped ALFRED 요청), 그 뒤 4)·5)다.
 1) long_history_research.yml 실패 원인을 나눠 보고한다: Drive 단계 오류(12/05 로그의 REMOTE_HASH_READ, PACK_DEPENDENCIES, PUBLICATION_PRECHECK 단계 ERROR와 exit 2)와
    FRED 공급자 비활성 이유(자동 프로필의 provider_scope, FRED_RIGHTS_BLOCKED_OR_DISABLED_THIS_CYCLE, tools/report_long_history_alfred_hold.py 의 hold).
 2) 엔진 13개 시리즈(VIXCLS, DGS10, BAMLH0A0HYM2, DTWEXBGS, M2SL, WALCL, RRPTSYD, WDTGAL, CPIAUCSL, CPILFESL, PPIFDG, UNRATE, SAHMREALTIME)가
