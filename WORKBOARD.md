@@ -1,6 +1,6 @@
 # WORKBOARD — R1000 시스템 완성 진행판
 
-> **유일한 실행 계획/진행표.** 근거와 상세는 `docs/SYSTEM_COMPLETION_PROPOSAL_20261206.md`(계획)와 `docs/HYBRID_ENGINE_DESIGN_20261206.md`(설계: 엔진 결합, 누수 감사, A4, 자동 운용, 깨끗한 백테스트).
+> **유일한 실행 계획/진행표.** 근거와 상세는 `docs/SYSTEM_COMPLETION_PROPOSAL_20261206.md`(계획)와 `docs/HYBRID_ENGINE_DESIGN_20261206.md`(설계: 엔진 결합, 누수 감사, A4, 자동 운용, 깨끗한 백테스트), 데이터 현황과 데이터 계층 계획은 `docs/DATA_AUDIT_20261206.md`.
 > `#670` 코멘트 스트림은 2026-12-06부로 동결(읽기 전용 이력)한다. 새 상태 보고는 이 파일과 자동 생성 `STATUS.md`로만 한다.
 > 모든 PR은 아래 한 줄(M#-n)에 대응해야 하며, 머지 시 해당 줄의 상태와 근거(run URL/PR)를 갱신한다.
 > 안전 경계(`AGENTS.md`): RESEARCH_ONLY · 실거래 금지 · 자동 승격 금지 · 사용자 승인 없는 fullrun 금지 — 변경 불가.
@@ -29,6 +29,9 @@
 | D7 | 공식 기준선을 깨끗한 백테스트 v2로 교체 (35%/50%는 역사 기록으로) | 승인 | APPROVED (12/06) |
 | D8 | 상장폐지 종목 과거 가격: 보유 키로 무료 확인 후, 부족하면 유료 1회 구매 허용 여부 | 조사 후 결정 | APPROVED (12/06) |
 | D9 | A4 데이터 장애(DEGRADED_DATA) 시: (A) 현재 노출 유지 + 신규 매수 차단 vs (B) 현행 정식 정책대로 주식 60%로 축소 | A | APPROVED (12/06) |
+| D10 | 데이터 계층(M5-4 ~ M5-9)을 M1~M3 재개보다 먼저 한다 | 예 | 질문 중 (12/06) |
+| D11 | `docs/DATA_AUDIT_20261206.md` 7절의 매크로 시리즈(고용·은행·정부 현금흐름 등)를 수집·저장한다. 엔진 피처 채택은 별도 A/B | 예 | 질문 중 (12/06) |
+| D12 | Drive의 companyfacts.zip 중복 사본(10개 이상, 약 14GB)을 최신 + 직전 1개만 남기고 정리한다 | 예 | 질문 중 (12/06) |
 
 - 2026-12-06 사용자가 대화에서 권장안을 일괄 승인했다.
 - D2의 각 실행은 Codex가 사전 검사 통과와 대상 커밋을 보고한 뒤 `FULLRUN_APPROVED <SHA>`로 확정한다 (`AGENTS.md`: 사전 검사 통과 후, 대상 하나에 대한 명시 승인).
@@ -48,14 +51,14 @@
 | M1-6 | `adr_candidate_monthly` 빈 결과 방어, `weekly_data_refresh` commit 단계 수정 | 각 1회 이상 성공 | TODO |
 | M1-7 | 13F 2026Q3 파싱 커버리지(14.7%) 원인 수정 또는 partial 표기 진행 | 13F/smart money 성공 또는 PARTIAL 성공 | TODO |
 | M1-8 | 교훈 원장 12.6k줄 → `docs/RULES.md`(≤300줄), 핸드오프 문서 포인터화, CLAUDE.md 기준선 "재현 안 됨" 표기 | 필독 문서 총량 ≤1,000줄 | TODO |
-| M1-9 | 이메일 하드코딩 제거 → `SEC_USER_AGENT` 환경변수 (D6) | 저장소 내 개인 주소 0건 | TODO |
+| M1-9 | 이메일 하드코딩 제거 → `SEC_USER_AGENT` 환경변수 (D6). 추가 제안: `r1000_config.py` `fred_api_key` 기본값의 FRED 키 제거 → `FRED_API_KEY` 환경변수만 (사용자가 키 재발급 후) | 저장소 내 개인 주소 0건 (+ 소스 내 키 0건) | TODO |
 | M2-1 | 준비도 순환 의존 진단 (`universe breadth scoped evidence`, `SEC enriched source manifest`) | 원인 문서 + 수정 PR | TODO |
 | M2-2 | full rebuild 실패 원인 재현·수정 (quick rescore로 선검증). 8/1 실행은 346분으로 제한 350분에 근접 → 시간 여유 확보 포함 | quick rescore 성공 run | TODO |
 | M2-3 | 승인된 full rebuild 1회 (D2a) | `scored_latest` + target book + `official_metrics` | TODO |
 | M2-4 | 고정 스냅샷 하네스 (입력 해시 고정, replay 2회 동일). 기존 빠른 replay 워크플로 `alphaops_replay_sidecars_manual` 복구 포함 (6/11 이후 성공 0회, push마다 job 0개로 실패) | 2회 동일 결과 + replay 워크플로 성공 run | TODO |
 | M2-5 | 현행(편향 포함) 수치 귀속 분석 (6월 35.2% → 8월 21.2% → 이번), Concentrated MDD -51.5%·OOS -11.3% 해명 | 분석 문서 머지 | TODO |
 | M2-6 | full rebuild 단계 분리·체크포인트: 데이터 → 피처 → 학습 → 스코어 → replay 단계별 산출물을 Drive에 저장하고 실패한 단계부터 재시작 | 단계별 실행 시간 기록 + 중간 실패 후 재시작 1회 성공 | PROPOSED |
-| M2B-1 | PIT 유니버스: 상장·폐지 이력 + SEC 주식수 × 가격 → 월별 시총 상위 1,000. 상장폐지 종목 가격 확보 조사 (D8) | 월별 유니버스 + 커버리지·누락 보고 | TODO |
+| M2B-1 | PIT 유니버스: 상장·폐지 이력 + SEC 주식수 × 가격 → 월별 시총 상위 1,000. 상장폐지 종목 가격 확보 조사 (D8). 12/06 점검: AV 상장 목록의 폐지 항목 0건, 가격 캐시의 폐지 종목 0개 | 월별 유니버스 + 커버리지·누락 보고 | TODO |
 | M2B-2 | 수동 리스트(themes/cycle play/ADR/하드웨어) 종목별 git 최초 추가일 → `available_from`, 이전 사용 금지 | 시점화 테이블 + 적용 테스트 | TODO |
 | M2B-3 | 정책 선택 nested화: 전 구간 `best_by_cagr` → expanding-window 선택 | nested 결과 재현 | TODO |
 | M2B-4 | 다중검정·재현성: trial 수, Deflated Sharpe/PBO, 스냅샷 2회 동일 | 보고서 | TODO |
@@ -69,16 +72,28 @@
 | M4-3 | PR 빠른 CI(≤10분) / 야간 전체 검사 분리 | PR CI 중앙값 ≤10분 | TODO |
 | M4-4 | `tools/` CORE/SUPPORT/RESEARCH/ARCHIVE manifest, ARCHIVE 이동 | manifest 머지 | TODO |
 | M5-1 | 가격 교차검증 소스 1개 + 커버리지 리포트 (D3) | `daily_data` 10/10, 커버리지 ≥98% | TODO |
-| M5-2 | companyfacts 정기 갱신, estimates/13F 정상화, A4용 FRED·ALFRED 자동 갱신 | 각 정기 잡 성공 | TODO |
+| M5-2 | companyfacts 정기 갱신, estimates/13F 정상화, A4용 FRED·ALFRED 자동 갱신. D10 승인 시 M5-5·M5-7·M5-8로 나눠 대체 (13F는 M1-7) | 각 정기 잡 성공 | TODO |
 | M5-3 | 월간 정기 재학습 자동화 (D2b) | 월간 잡 1회 성공 | TODO |
+| M5-4 | 전 종목 일일 가격 증분: `--price-mode universe` 추가 (유니버스 + 벤치마크·ETF), 10거래일 겹침 + 조정 변경 시 종목 전체 재다운로드, 종목별 manifest, Drive `cache_prices/` 되쓰기. 첫 실행으로 7/2 이후 공백 채우기 | 5거래일 연속 활성 종목 ≥98%가 직전 NYSE 세션 봉 보유 | PROPOSED |
+| M5-5 | 매크로 저장소 통합: 단일 레지스트리, FRED/ALFRED 매일 갱신 → `data_pit/macro` PIT 표 → 엔진 호환 `cache_macro` 생성(DGS3MO 복구), A4 원천 표 변환, Daily Treasury Statement·MTS·입찰 수집 (D11) | 5거래일 연속 전 시리즈 신선도 충족, `available_at` 누락 0 | PROPOSED |
+| M5-6 | 일일 스냅샷 VIX 복구: `^VIX` 실패 시 FRED VIXCLS 대체 + source 표기, fail-closed 검사 유지 | 3거래일 연속 `regime_state` 산출 | PROPOSED |
+| M5-7 | 재무 신선도: companyfacts 주 1회 자동, FSDS 2026q2·q3 백필 + 분기 자동, `cache_sec_actual` 재생성, Drive 사본 정리 (D12) | companyfacts 나이 ≤7일, FSDS 최신 분기 포함, 사본 ≤2개 | PROPOSED |
+| M5-8 | 이벤트: 추정치 커버리지 6% → ≥80% (M1-5 이후), 실적 발표일을 8-K Item 2.02 accepted 시각으로 수집 (FMP 대체), top manager 분기 갱신 | 추정치 ≥80% 5일 연속, 실적 발표일 최근 4분기 ≥95% | PROPOSED |
+| M5-9 | 데이터 신선도 보드: 카탈로그에 매크로·종목별 가격·A4 원천 추가, 준비도는 `common_coverage_end` 기준, `STATUS.md` 데이터 표, STALE 판정 테스트 | fixture STALE 테스트 통과 + STATUS 표 3일 연속 | PROPOSED |
 | M6-1 | 수익 극대화 연구 (Clean v2 위에서만): A4 노출 맵·재진입, 교체 규칙(A5 보유 vs 교체 + leader persistence), Concentrated 비중, V7 A/B/C | ship gate + 절대 MDD≤25% + 사용자 승인 | TODO |
 | M7-1 | A3/ER/A5/A8 산출 → shadow 장부로 하네스·일일 루프에 연결 (성공 조건 아님) | shadow NAV가 STATUS에 표시 | TODO |
 
 순서: M0 → M1 → M2 → M3 (A4 v1 + genesis + 10거래일 관찰) → M6 → M7. M2B는 M3와 병행하며 M6의 전제다. M4·M5는 M1 이후 병행한다.
 
+제안 (D10, 12/06 사용자 요청으로 계획 보류 후 데이터 점검): 데이터 계층을 먼저 한다. M5-9 + M5-6 → M5-4 → M5-5 → M5-7 → M5-8 → M5-1. M2-6은 보류 상태로 두되, M5-4·M5-5·M5-7이 그 데이터 단계를 채운다.
+
 ## 막힘 / 사용자 질문 (예·아니오로)
 
-- (없음)
+- D10: 데이터 계층(M5-4 ~ M5-9)을 M1~M3 재개보다 먼저 할까요? (권장: 예)
+- D11: `docs/DATA_AUDIT_20261206.md` 7절 매크로 시리즈를 수집·저장할까요? (권장: 예, 피처 채택은 별도)
+- D12: Drive companyfacts.zip 중복 사본을 최신 + 직전 1개만 남기고 정리할까요? (권장: 예)
+- FRED 키 재발급 + GitHub secret `FRED_API_KEY` 갱신 (사용자 작업, 권장: 즉시)
+- M2-6 (rebuild 단계 분리): 사용자 요청으로 보류 중
 
 ## 갱신 규칙
 

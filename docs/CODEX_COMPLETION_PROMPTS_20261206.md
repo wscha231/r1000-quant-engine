@@ -1,12 +1,12 @@
 # Codex 실행 프롬프트 — R1000 시스템 완성 (2026-12-06)
 
-근거 문서: `docs/SYSTEM_COMPLETION_PROPOSAL_20261206.md`(계획) · `docs/HYBRID_ENGINE_DESIGN_20261206.md`(설계) · 진행판: `WORKBOARD.md`
+근거 문서: `docs/SYSTEM_COMPLETION_PROPOSAL_20261206.md`(계획) · `docs/HYBRID_ENGINE_DESIGN_20261206.md`(설계) · `docs/DATA_AUDIT_20261206.md`(데이터 점검) · 진행판: `WORKBOARD.md`
 
 ## 사용법
 
 1. 이 문서가 포함된 PR을 머지하고, `WORKBOARD.md`의 D1~D9 상태를 결정에 맞게 바꾼다 (APPROVED / REJECTED).
 2. Codex 세션마다 **[공통 마스터 프롬프트]** 와 **[마일스톤 프롬프트 1개]** 를 붙여 넣는다. 한 세션에 마일스톤 하나만 맡긴다.
-3. 순서: M1 → M2 → M3와 M2B (서로 다른 세션에서 병행) → M6 → M7. M4·M5는 M1 이후 별도 세션으로 병행한다.
+3. 순서: M1 → M2 → M3와 M2B (서로 다른 세션에서 병행) → M6 → M7. M4·M5는 M1 이후 별도 세션으로 병행한다. D10이 APPROVED이면 **[M5 데이터 계층 프롬프트]** 를 M1~M3보다 먼저 쓴다.
 4. fullrun 승인은 Codex가 승인 요청을 보고한 뒤에만, 그 대화에서 `FULLRUN_APPROVED <SHA>` 한 줄로 한다.
 5. Codex의 보고는 맨 아래 **[보고 형식]** 으로만 받는다. 형식을 벗어난 장문 보고는 다시 요청한다.
 
@@ -301,7 +301,8 @@ A4는 노출 목표, 신규 매수 차단, 깨진 종목부터의 선택 매도�
 - M5-1 (D3 APPROVED일 때): 현행 yfinance 캐시를 1차로 두고, 무료 교차검증 소스 1개로 SPY/QQQ와 보유 종목 종가를 대조하라.
   불일치는 Tier B 표기. 유니버스 커버리지 %를 STATUS에 표시하라. Alpaca SIP managed capture는 선택 보강으로
   재분류하고, 일일 루프의 필수 경로에서 per-slot OWNER grant 의존을 제거하라 (기능 삭제가 아니라 필수 조건 해제).
-- M5-2: companyfacts 정기 갱신, estimates/13F 정기 잡 정상화 확인.
+- M5-2: (D10 APPROVED이면 이 항목 대신 [M5 데이터 계층 프롬프트]의 M5-5·M5-7·M5-8을 쓴다.)
+  companyfacts 정기 갱신, estimates/13F 정기 잡 정상화 확인.
   A4 입력(FRED: BAMLH0A0HYM2, BAMLC0A0CM, DGS10, DGS3MO, WALCL, RRPONTSYD, WDTGAL)과 ALFRED vintage를 기존 수집 경로
   (tools/a4_liquidity_analysis.py, tools/long_history_lake.py)로 자동 갱신하라. 신선도 미달은 Tier B 표기.
 - M5-3 (D2b APPROVED일 때): 월 1회(첫 주말) 챔피언 설정 재학습·재스코어 → 목표 북 → 고정 스냅샷 하네스 재실행 → 성과 리포트.
@@ -310,6 +311,76 @@ A4는 노출 목표, 신규 매수 차단, 깨진 종목부터의 선택 매도�
   AGENTS.md 의 fullrun 승인 문구는 바꾸지 말고, 이 manifest가 사용자 승인의 기록임을 링크로만 추가하라.
 
 수용: 워크플로 ≤12, YAML 각 ≤200줄, PR CI 중앙값 ≤10분, daily_data 10/10, 커버리지 ≥98%, 월간 잡 1회 성공.
+```
+
+---
+
+## [M5 데이터 계층 프롬프트] 수집·저장·자동 갱신 (D10 APPROVED일 때, M1~M3보다 먼저)
+
+```text
+이번 세션 범위: WORKBOARD M5-4 ~ M5-9 중 사용자가 지정한 줄 1~2개. 근거: docs/DATA_AUDIT_20261206.md (먼저 읽어라).
+목표: 학습·종목 선정 데이터가 매 거래일 자동으로 최신이 되고, Drive가 원본이며, 낡거나 실패한 항목이 STATUS에 드러난다.
+권장 순서: M5-9 + M5-6 → M5-4 → M5-5 → M5-7 → M5-8.
+
+공통 규칙
+- 이 작업은 데이터 잡만 바꾼다. full rebuild를 실행하지 말고, 엔진 피처(cfg.features, DEFAULT_FEATURES)와
+  엔진 코드(r1000_pipeline.py, r1000_top30_institutional.py 등)를 바꾸지 마라.
+- 엔진이 읽는 경로·형식을 유지한다: cache_prices/<px_cache_name(ticker)> (r1000_helpers.px_cache_name),
+  cache_macro/fred_<name>_<SERIES>.parquet (컬럼 date, value; r1000_pipeline.load_fred_series).
+- Drive가 원본이다. 산출물은 rclone으로 Drive에 쓰고 다음 실행은 Drive에서 복원한다. actions/cache는 속도용 사본으로만 쓴다.
+- 이력은 병합만 한다. 새로 받은 구간이 기존보다 짧아도 기존 이력을 지우지 마라 (FRED 라이선스로 과거가 잘리는 시리즈가 있다).
+- 새 표에는 available_at_utc(그 값을 실제로 알 수 있었던 시각)와 source를 둔다. observation_date를 available_at으로 쓰지 마라.
+- 항목 하나가 실패해도 잡은 계속 돌고 항목별 상태(OK / STALE / FAILED)를 outputs/reports/data_freshness.json에 남긴다 (Tier B).
+  잡 전체 실패는 저장소 자체 문제(Drive 인증 실패 등)일 때만이다.
+- 키·개인 주소를 코드·로그·PR에 쓰지 마라. FRED는 FRED_API_KEY, SEC는 SEC_USER_AGENT 환경변수만 쓴다.
+  요청 URL을 로그에 찍을 때 api_key 값을 가려라.
+- 시리즈 정의는 저장소 루트 macro_series_registry.yaml 한 곳에 둔다
+  (series_id, name, category, frequency, source, 발표 시각·지연, vintage 필요 여부, 신선도 기준 일수).
+  기존 정의(r1000_config.MACRO_FRED_SERIES, tools/a4_liquidity_analysis.py, tools/long_history_lake.py,
+  tools/chameleon_market_context_v2.py)는 이번에 지우지 말고, 레지스트리와 일치하는지 검사하는 테스트만 붙여라.
+- 워크플로 변경은 free_data_daily_update.yml 안에서 한다. 새 워크플로를 만들지 마라 (M4-2: ≤12개).
+  로직은 tools/ 의 Python에 두고 YAML은 호출만 한다.
+- PR마다 smoke 테스트를 붙이고, 수용 기준은 실제 스케줄 실행 run URL로 보고한다.
+
+과제
+- M5-9 (먼저): tools/build_data_catalog.py에 매크로(레지스트리 기준), 종목별 가격 신선도(last_date 분포,
+  직전 NYSE 세션 봉이 없는 종목 수), A4 원천, 재정 항목을 추가하라.
+  tools/check_10y_backtest_readiness.py는 manifest end 대신 common_coverage_end와 낡은 종목 수로 판정하라.
+  STATUS.md(M1-1)에 데이터 표(항목, 마지막 값 날짜, 나이, 기준, 상태)를 넣어라.
+  일부러 낡게 만든 fixture가 STALE로 판정되는 테스트를 붙여라.
+- M5-6: tools/macro_daily_snapshot.py에서 yfinance ^VIX 실패 원인을 로그로 확인하고, 실패하면 FRED VIXCLS
+  최근 관측값으로 대체하라. snapshot에 vix_source를 남긴다. 기존 fail-closed 검사(분산, z 범위, regime 일치)는 그대로 둔다.
+  대체 값이 2영업일보다 오래되면 BLOCKED를 유지한다.
+- M5-4: tools/run_free_data_lake_bootstrap.py --price-mode에 universe를 추가하라.
+  대상: 현행 유니버스(r1000_pipeline.build_candidate_universe와 같은 정의, 약 993종목) + 벤치마크·섹터 ETF
+  + r1000_config.MACRO_PRICE_TICKERS.
+  방식: 종목별 최근 10거래일을 겹쳐 받아 병합한다. 겹침 구간의 Adj Close가 상대오차 1e-6 이상 다르면(배당·분할)
+  그 종목 전체 이력을 다시 받는다. 100개 단위 배치, 429와 빈 응답은 지수 백오프로 재시도, 실패 종목은 목록으로 남기고 계속한다.
+  manifests/prices/price_manifest.json에 종목별 first_date, last_date, rows, fetched_at_utc, source를 쓴다.
+  replay manifest의 end와 common_coverage_end는 실제로 받은 봉으로만 쓴다 (CLAUDE.md 규칙).
+  스케줄 기본값을 universe로 바꾸되 target_books 종목을 먼저 처리해 운용 장부 재평가가 늦어지지 않게 하라.
+  7/2 이후 공백을 채우는 첫 실행은 수동 dispatch 1회로 하고 실행 시간과 실패 종목 수를 보고하라.
+- M5-5: 레지스트리(엔진 15개 + 연구 정의 통합 + DATA_AUDIT 7절 추가분)의 FRED 시리즈를 매일 증분 갱신하라.
+  vintage가 필요한 시리즈는 ALFRED(realtime_start, realtime_end)로 받는다.
+  저장: data_pit/macro/series/<SERIES>.parquet
+  (series_id, observation_date, value, realtime_start, realtime_end, available_at_utc, source).
+  이 PIT 표에서 엔진 호환 cache_macro/fred_<name>_<SERIES>.parquet(최신 값)를 생성하라. DGS3MO를 포함해 16개다.
+  A4 원천 blob(tools/collect_a4_primary_data.py 산출: H.4.1, H.8, NY Fed, BLS, UST, H.10)을 같은 표로 바꾸는
+  tools/bridge_a4_primary_to_pit.py를 만들어라. blob은 그대로 보존한다.
+  FiscalData API(키 불필요)로 Daily Treasury Statement(운영 현금 잔고, 입출금, 국채 현금 발행·상환, 연방 세수),
+  MTS 월간 재정수지, 국채 입찰 결과를 data_pit/fiscal/에 쓴다. 엔드포인트는 FiscalData 문서에서 확인해 PR에 적어라.
+  순유동성(WALCL − TGA − RRP)은 파생 시리즈로 같은 표에 쓰고 주간 정렬 규칙을 명시하라.
+- M5-7: free_data_daily_update의 토요일 실행에서만 sec_companyfacts=true로 tools/refresh_companyfacts_bulk.py를 돌려라.
+  FSDS 2026q2·q3를 cache_fsds/에 백필하고, 이후 분기마다 자동으로 받게 하라. 새 companyfacts로 cache_sec_actual을 재생성하라.
+  Drive companyfacts.zip 중복 정리는 D12 APPROVED일 때만 한다: 대상 목록(경로, 크기, 수정 시각)을 먼저 PR에 적고,
+  최신 + 직전 1개만 남기고 휴지통으로 옮긴다 (영구 삭제 금지).
+- M5-8: M1-5 수정 후 추정치 커버리지가 6%인 원인을 tools/probe_earnings_estimate_sources.py 결과로 보고하고 ≥80%를 목표로 고쳐라.
+  추정치는 스냅샷 수집일 이후만 유효하다. 과거 구간을 채우지 마라.
+  실적 발표일: SEC submissions(data.sec.gov, 초당 10회 이하, SEC_USER_AGENT)에서 form 8-K 중 items에 2.02가 있는
+  접수의 acceptanceDateTime을 data_pit/events/earnings_8k/에 쓴다 (cik, ticker, accession, accepted_at_utc, items).
+  FMP 캘린더는 선택 보강으로 내린다.
+
+수용: WORKBOARD 각 줄의 수용 기준. [보고 형식]으로 보고하고, 근거에 신선도 표 before/after를 넣어라.
 ```
 
 ---
