@@ -34,9 +34,12 @@
 | D11 | `docs/DATA_AUDIT_20261206.md` 7절의 매크로 시리즈(고용·은행·정부 현금흐름 등)를 수집·저장한다. 엔진 피처 채택은 별도 A/B | 예 | APPROVED (12/06) |
 | D12 | Drive의 companyfacts.zip 중복 사본(10개 이상, 약 14GB)을 최신 + 직전 1개만 남기고 정리한다 | 예 | 질문 중 (12/06) |
 | D13 | long-history 저장소(엔진 과거 매크로)의 자동 수집 범위에 FRED·ALFRED(엔진 13개 + D11 추가분)를 넣는다. Codex가 M5-10에서 범위, 예상 호출 수, 요청 해시, 이용 조건이 걸린 시리즈를 보고한 뒤 사용자가 승인 참조를 남긴다 | 예 (보고 확인 후) | 질문 중 (12/06) |
+| D14 | `free_data_daily_update.yml`은 A1 관리형 가격 수집(Alpaca SIP)의 코드 고정 대상이다 (`tools/alpaca_sip_managed_refresh.py` `PIN_PATHS`: 이 YAML, `requirements_github.txt`, `tools/run_daily_market_session_gate.py` 등 10개). 바꾸면 소유자가 A1 control(`A1_MANAGED_OHLCV_CONTROL` secret + #448 OWNER 승인 코멘트)을 다시 발급할 때까지 A1 수집이 `MANAGED_CODE_DRIFT`로 멈춘다. M5-4·M5-5·M5-7의 YAML 변경을 (A) 이 파일에 묶어서 하고 머지 후 소유자가 A1 control을 1회 재발급 vs (B) 고정 파일은 두고 다른 기존 일일 잡에 넣기 (M4-2 통합 때 정리) | A (D3상 A1은 선택 보강이라 잠시 멈춰도 운용 영향 작음. M4-2 통합 때도 어차피 재발급 필요) | 질문 중 (12/06) |
+| D15 | M1-5 복구: `earnings_estimates_daily`가 10/29 이후 매일 `missing_collector_transaction_marker`로 실패한다 (Drive 추정치 아카이브에 collector 거래 표식이 없음). 코드에 있는 복구 경로는 기존 소유자 복구 범위의 `source_only_forward`(MU·FMP 1회, 소유자가 작성하는 24시간 이내 단일 실행 정보 + SHA256, `docs/EARNINGS_CONSENSUS_SOURCE_V2.md` 2026-10-28 절) 하나다. 표식이나 실행 정보를 에이전트가 만들지 않는다. (A) 소유자가 실행 정보를 발행해 1회 복구 실행 vs (B) 새 아카이브 세대를 시작하는 설계 PR (D5 동결 예외 필요) | A | 질문 중 (12/06) |
 
 - 2026-12-06 사용자가 대화에서 D1~D9 권장안을 일괄 승인했다.
 - 2026-12-06 데이터 점검 뒤 사용자가 "시스템에 필요한 데이터들을 파악후 업데이트되게 하고 codex에 아까꺼 까지 넘길 총괄 프롬포트작성"이라고 지시했다. 앞서 "우선 보류하고 … 데이터 수집과 저장 자동업데이트 등을 손보고싶다"는 지시와 함께 D10(데이터 계층 먼저)과 D11(시리즈 수집) 승인으로 기록한다. M5-10은 이 요청 범위(시스템에 필요한 데이터의 자동 갱신)에 들어가므로 TODO로 올렸고, 그중 저장소의 FRED·ALFRED 수집 범위 변경은 D13 승인 전에는 하지 않는다.
+- 2026-12-06 사용자가 "여기서 너가 진행해바"로 데이터 계층 1단계를 Claude가 직접 진행하도록 했고, 작업별 새 브랜치(`claude/<작업>-…`)와 작업별 draft PR을 승인했다. 문서 PR #864는 문서만 유지한다.
 - D2의 각 실행은 Codex가 사전 검사 통과와 대상 커밋을 보고한 뒤 `FULLRUN_APPROVED <SHA>`로 확정한다 (`AGENTS.md`: 사전 검사 통과 후, 대상 하나에 대한 명시 승인).
 - D8의 유료 데이터 구매와 D6의 저장소 private 전환은 조사·검토 결과를 본 뒤 따로 결정한다.
 
@@ -50,7 +53,7 @@
 | M1-2 | `docs/GATE_TIERS.md` + `AGENTS.md` 관문 절 수정 (D4 후) | 문서 머지, Tier A 목록 불변 | TODO |
 | M1-3 | `after_close_daily` BLOCKED 보고 후 정상 종료 | 2회 연속 성공 | TODO |
 | M1-4 | `daily_crisis_monitor`: 선택 입력(NATIVE/PRIMARY) 실패는 Tier B 표기, 상태(데이터 장애 포함)를 기록하고 잡은 성공. 모니터는 표시 전용 유지 | 2회 연속 성공 | TODO |
-| M1-5 | `earnings_estimates_daily` `missing_collector_transaction_marker` 수정 | 2회 연속 성공 | TODO |
+| M1-5 | `earnings_estimates_daily` `missing_collector_transaction_marker` 수정 | 2회 연속 성공 | BLOCKED(Drive 아카이브에 collector 거래 표식 없음 → D15 소유자 복구 결정) |
 | M1-6 | `adr_candidate_monthly` 빈 결과 방어, `weekly_data_refresh` commit 단계 수정 | 각 1회 이상 성공 | TODO |
 | M1-7 | 13F 2026Q3 파싱 커버리지(14.7%) 원인 수정 또는 partial 표기 진행 | 13F/smart money 성공 또는 PARTIAL 성공 | TODO |
 | M1-8 | 교훈 원장 12.6k줄 → `docs/RULES.md`(≤300줄), 핸드오프 문서 포인터화, CLAUDE.md 기준선 "재현 안 됨" 표기 | 필독 문서 총량 ≤1,000줄 | TODO |
@@ -77,12 +80,12 @@
 | M5-1 | 가격 교차검증 소스 1개 + 커버리지 리포트 (D3) | `daily_data` 10/10, 커버리지 ≥98% | TODO |
 | M5-2 | companyfacts 정기 갱신, estimates/13F 정상화, A4용 FRED·ALFRED 자동 갱신. 12/06 D10 승인으로 M5-5·M5-7·M5-8·M5-10이 나눠 수행 (13F는 M1-7) | 나눈 줄이 모두 DONE이면 함께 DONE | TODO |
 | M5-3 | 월간 정기 재학습 자동화 (D2b) | 월간 잡 1회 성공 | TODO |
-| M5-4 | 전 종목 일일 가격 증분: `--price-mode universe` 추가 (유니버스 + 벤치마크·ETF), 10거래일 겹침 + 조정 변경 시 종목 전체 재다운로드, 종목별 manifest, Drive `cache_prices/` 되쓰기. 첫 실행으로 7/2 이후 공백 채우기 | 5거래일 연속 활성 종목 ≥98%가 직전 NYSE 세션 봉 보유 | TODO |
-| M5-5 | 매크로 저장소 통합: 단일 레지스트리, FRED/ALFRED 매일 갱신 → `data_pit/macro` PIT 표 → 엔진 호환 `cache_macro` 생성(DGS3MO 복구), A4 원천 표 변환, Daily Treasury Statement·MTS·입찰 수집 (D11) | 5거래일 연속 전 시리즈 신선도 충족, `cache_macro` 16개 파일 최신, `available_at` 누락 0 | TODO |
-| M5-6 | 일일 스냅샷 VIX 복구: `^VIX` 실패 시 FRED VIXCLS 대체 + source 표기, fail-closed 검사 유지 | 3거래일 연속 `regime_state` 산출 | TODO |
+| M5-4 | 전 종목 일일 가격 증분: `--price-mode universe` 추가 (유니버스 + 벤치마크·ETF), 10거래일 겹침 + 조정 변경 시 종목 전체 재다운로드, 종목별 manifest, Drive `cache_prices/` 되쓰기. 첫 실행으로 7/2 이후 공백 채우기 | 5거래일 연속 활성 종목 ≥98%가 직전 NYSE 세션 봉 보유 | TODO (YAML 위치는 D14 대기, 파이썬 부분은 진행 가능) |
+| M5-5 | 매크로 저장소 통합: 단일 레지스트리, FRED/ALFRED 매일 갱신 → `data_pit/macro` PIT 표 → 엔진 호환 `cache_macro` 생성(DGS3MO 복구), A4 원천 표 변환, Daily Treasury Statement·MTS·입찰 수집 (D11) | 5거래일 연속 전 시리즈 신선도 충족, `cache_macro` 16개 파일 최신, `available_at` 누락 0 | TODO (YAML 위치는 D14 대기) |
+| M5-6 | 일일 스냅샷 VIX 복구: `^VIX` 실패 시 FRED VIXCLS 대체 + source 표기, fail-closed 검사 유지 | 3거래일 연속 `regime_state` 산출 | DOING (PR #865 `claude/m5-6-vix-fallback`: 이력 실패 코드 기록 + FRED VIXCLS 대체, 머지 후 3거래일 확인) |
 | M5-7 | 재무 신선도: companyfacts 주 1회 자동, FSDS 2026q2·q3 백필 + 분기 자동, `cache_sec_actual` 재생성, Drive 사본 정리 (D12 승인 시에만) | companyfacts 나이 ≤7일, FSDS 최신 분기 포함, 사본 ≤2개 | TODO |
 | M5-8 | 이벤트: 추정치 커버리지 6% → ≥80% (M1-5 이후), 실적 발표일을 8-K Item 2.02 accepted 시각으로 수집 (FMP 대체), top manager 분기 갱신 | 추정치 ≥80% 5일 연속, 실적 발표일 최근 4분기 ≥95% | TODO |
-| M5-9 | 데이터 신선도 보드: 카탈로그에 매크로·종목별 가격·A4 원천·long-history 저장소 추가, 준비도는 `common_coverage_end` 기준, `STATUS.md` 데이터 표, STALE 판정 테스트 | fixture STALE 테스트 통과 + STATUS 표 3일 연속 | TODO |
+| M5-9 | 데이터 신선도 보드: 카탈로그에 매크로·종목별 가격·A4 원천·long-history 저장소 추가, 준비도는 `common_coverage_end` 기준, `STATUS.md` 데이터 표, STALE 판정 테스트 | fixture STALE 테스트 통과 + STATUS 표 3일 연속 | DOING (PR #866 `claude/m5-9-freshness-board`: fixture 테스트 통과, 보드는 `sec_form4_daily_refresh` 진단 단계, 머지 후 3거래일 확인) |
 | M5-10 | 엔진 매크로 체인 복구: `long_history_research` 실패 원인 수정과 FRED·ALFRED 수집 재개(범위 승인은 D13), 엔진 13개 시리즈의 저장소 커버리지 확인, collector와 파이프라인 호출부에 저장소 객체와 매크로 가격 이력을 넘기는 최소 수정 (대체 경로 없음) | `long_history_research` 예약 실행 3회 연속 성공, 13개 시리즈 as-of 투영이 최근 발표일까지 존재, 소형 설정 `build_feature_store`가 `historical_macro_inputs_unbound` 없이 통과 | TODO (수집 범위 변경은 D13 대기) |
 | M6-1 | 수익 극대화 연구 (Clean v2 위에서만): A4 노출 맵·재진입, 교체 규칙(A5 보유 vs 교체 + leader persistence), Concentrated 비중, V7 A/B/C | ship gate + 절대 MDD≤25% + 사용자 승인 | TODO |
 | M7-1 | A3/ER/A5/A8 산출 → shadow 장부로 하네스·일일 루프에 연결 (성공 조건 아님) | shadow NAV가 STATUS에 표시 | TODO |
@@ -103,6 +106,8 @@ M2-6은 보류 상태로 두되, M5-4·M5-5·M5-7이 그 데이터 단계를 채
 
 - D12: Drive companyfacts.zip 중복 사본을 최신 + 직전 1개만 남기고 정리할까요? (권장: 예)
 - D13: long-history 저장소의 자동 수집 범위에 FRED·ALFRED를 넣을까요? Codex가 M5-10에서 요청 내용(범위, 호출 수, 해시, 이용 조건)을 보고하면 답한다 (권장: 보고 확인 후 예)
+- D14: M5-4·M5-5·M5-7의 YAML 변경을 `free_data_daily_update.yml`에 하고, 머지 후 A1 관리형 수집 control을 1회 다시 발급할까요? (권장: 예. 아니오면 다른 기존 일일 잡에 넣는다)
+- D15: M1-5 복구를 위해 소유자가 `source_only_forward` 단일 실행 정보(MU·FMP 1회, 24시간 이내)를 발행해 1회 실행할까요? (권장: 예)
 - FRED 키 재발급 + GitHub secret `FRED_API_KEY` 갱신 (사용자 작업, 권장: 즉시)
 - M2-6 (rebuild 단계 분리): 사용자 요청으로 보류 중
 

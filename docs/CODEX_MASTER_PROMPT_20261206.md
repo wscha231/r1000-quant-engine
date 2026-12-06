@@ -139,6 +139,9 @@
 - ALFRED vintage가 필요한 과거 값의 원본은 long-history 저장소 하나다. 다른 경로에서 같은 시리즈의 과거 vintage를 따로 받지 마라.
   매일 받는 FRED 현재값은 수집 시각을 available_at_utc로 남겨 forward 기록으로 쌓고, 현재값 캐시(cache_macro)도 그 값으로 만든다 (A4·최신 보고용).
 - 워크플로 변경은 기존 잡(주로 free_data_daily_update.yml, long_history_research.yml) 안에서 한다. 새 워크플로를 만들지 마라 (M4-2 목표 ≤12개).
+  단, free_data_daily_update.yml, requirements_github.txt, tools/run_daily_market_session_gate.py 등은 A1 관리형 가격 수집의 코드 고정 대상이다
+  (tools/alpaca_sip_managed_refresh.py PIN_PATHS). 바꾸면 소유자가 A1 control을 다시 발급할 때까지 A1 수집이 MANAGED_CODE_DRIFT로 멈춘다.
+  WORKBOARD D14가 APPROVED가 되기 전에는 이 파일들을 바꾸지 마라.
   로직은 tools/ 의 Python에 두고 YAML은 호출만 한다.
 - 엔진 피처에 새 데이터를 넣는 일은 데이터 계층의 범위가 아니다 (M6에서 A/B + FULL rebuild + ship gate).
 
@@ -154,7 +157,7 @@
 단계 7 연구 레인 통합: M7-1
 
 ━━ 8. 작업별 지시 ━━
-[M5-9 데이터 신선도 보드]
+[M5-9 데이터 신선도 보드] (12/06 PR #865·#866으로 M5-6·M5-9 코드 진행 중. 머지 후에는 수용 기준 확인만 남는다)
 - 기존 도구를 확장한다: tools/run_data_freshness_contract.py (DATA_SOURCES), tools/build_data_catalog.py, tools/check_10y_backtest_readiness.py.
   새 도구를 만들지 마라.
 - 5절 목록 중 경로가 있는 항목을 모두 넣는다. 최소: 종목별 가격(last_date 분포, 직전 NYSE 세션 봉이 없는 종목 수, common_coverage_end),
@@ -171,6 +174,8 @@
 
 [M1-5 earnings_estimates_daily]
 - run 47498558486 의 ValueError: missing_collector_transaction_marker 원인을 수정한다. 수용: 2회 연속 성공.
+- 12/06 확인: Drive 추정치 아카이브에 collector 거래 표식이 없다. 복구 경로는 기존 source_only_forward(소유자가 발행하는 단일 실행 정보) 하나다.
+  표식, 실행 정보, 승인 참조를 만들지 말고 관문을 약하게 하지 마라. WORKBOARD D15 결정 후 진행한다.
 
 [M5-4 전 종목 일일 가격]
 - tools/run_free_data_lake_bootstrap.py --price-mode 에 universe 를 추가한다 (현재 선택지는 none, dry_run, target_books 뿐).
