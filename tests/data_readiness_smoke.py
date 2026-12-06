@@ -2,6 +2,10 @@
 from __future__ import annotations
 
 import json
+import io
+import contextlib
+import zipfile
+from unittest.mock import patch
 import hashlib
 import sys
 import tempfile
@@ -642,7 +646,55 @@ def test_data_readiness_blocks_invalid_universe_health() -> None:
         assert any("universe breadth gate failed" in item for item in payload["blockers"])
 
 
+def test_companyfacts_small_response_retries_and_preserves_previous_archive():
+    from tools import refresh_companyfacts_bulk as bulk
+    with tempfile.TemporaryDirectory() as tmp:
+        target = Path(tmp) / "companyfacts.zip"
+        previous = b"previous accepted bytes"
+        target.write_bytes(previous)
+        def response(*args, **kwargs):
+            assert target.read_bytes() == previous
+            return io.BytesIO(b"partial")
+        with patch.object(bulk.urllib.request, "urlopen", side_effect=response) as request, \
+             patch.object(bulk.time, "sleep") as sleep, contextlib.redirect_stdout(io.StringIO()):
+            with unittest.TestCase().assertRaisesRegex(RuntimeError, r"download failed after 4 attempts: download too small \(7 bytes"):
+                bulk.download_with_retry(bulk.SEC_BULK_URL, target, "offline-test", retries=4)
+        assert request.call_count == 4
+        assert [call.args[0] for call in sleep.call_args_list] == [2, 4, 8]
+        assert target.read_bytes() == previous
+        assert not target.with_suffix(".zip.part").exists()
+
+
+def test_companyfacts_small_response_then_valid_archive_replaces_atomically():
+    from tools import refresh_companyfacts_bulk as bulk
+    body = io.BytesIO()
+    with zipfile.ZipFile(body, "w") as archive:
+        for index in range(1000):
+            archive.writestr(f"CIK{index:010d}.json", "{}")
+    payload = body.getvalue()
+    with tempfile.TemporaryDirectory() as tmp:
+        target = Path(tmp) / "companyfacts.zip"
+        previous = b"previous accepted bytes"
+        target.write_bytes(previous)
+        responses = iter([b"partial", payload])
+        def response(*args, **kwargs):
+            assert target.read_bytes() == previous
+            return io.BytesIO(next(responses))
+        with patch.object(bulk.urllib.request, "urlopen", side_effect=response) as request, \
+             patch.object(bulk.time, "sleep") as sleep, patch.object(bulk, "MIN_VALID_BYTES", 1024), \
+             contextlib.redirect_stdout(io.StringIO()):
+            bulk.download_with_retry(bulk.SEC_BULK_URL, target, "offline-test", retries=4)
+        assert request.call_count == 2
+        assert [call.args[0] for call in sleep.call_args_list] == [2]
+        assert target.read_bytes() == payload
+        assert not target.with_suffix(".zip.part").exists()
+        with zipfile.ZipFile(target) as archive:
+            assert archive.testzip() is None and len(archive.namelist()) == 1000
+
+
 if __name__ == "__main__":
+    test_companyfacts_small_response_retries_and_preserves_previous_archive()
+    test_companyfacts_small_response_then_valid_archive_replaces_atomically()
     test_data_readiness_detects_fresh_operating_books_and_snapshots()
     test_data_readiness_reports_feature_source_coverage_and_pit_dates()
     test_data_readiness_caps_target_freshness_to_observable_close()
