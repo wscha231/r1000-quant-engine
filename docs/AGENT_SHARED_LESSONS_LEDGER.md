@@ -1,5 +1,21 @@
 # Agent Shared Lessons Ledger
 
+### 2026-12-06 — Keep adjusted history coherent without losing execution observations
+
+- Matching raw closes do not prove comparable adjusted history. A changed or
+  incomplete declared price basis requires a full-history response, including
+  a missing adjusted value outside the overlap. Preserve the basis requested
+  by the first response; reject an incomplete replacement instead of filling
+  adjusted prices from raw closes and manufacturing a return discontinuity.
+  Count all dated rows, including a row where both closes are missing, so an
+  empty final price bar cannot advance the advertised coverage date.
+- A replacement must preserve every existing valid OHLCV observation, including
+  zero volume. Changed values on the new adjustment scale are valid; missing
+  Open, High, Low or Volume is a loss of execution or liquidity evidence.
+  Refuse that response and keep the original bytes rather than mixing old
+  execution prices into the newly adjusted series. Historical Close-only
+  input remains supported; this check does not certify opening execution.
+
 ### 2026-12-06 — Count bound book prices before expanding a shared cache
 
 - A cache directory containing only unrelated Parquet files satisfied the

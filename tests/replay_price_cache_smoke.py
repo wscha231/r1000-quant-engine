@@ -19,6 +19,7 @@ if str(ROOT) not in sys.path:
 from tools.build_replay_price_cache import (  # noqa: E402
     adjustment_break_reason,
     begin_price_cache_transaction,
+    date_indexed_market_observations,
     exit_code_for_payload,
     has_valid_exact_close,
     install_price_cache_transaction,
@@ -1626,6 +1627,193 @@ def test_adjustment_break_reason_reports_missing_overlap() -> None:
     assert adjustment_break_reason(cached, cached.copy()) == ""
 
 
+def test_incremental_incomparable_bases_require_complete_history() -> None:
+    for case in (
+        "cached_close_only", "cached_adjusted_only", "cached_adjusted_gap",
+        "provider_close_only", "provider_adjusted_overlap_gap",
+        "provider_adjusted_new_bar_gap",
+    ):
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            cache = root / "cache_prices"
+            cache.mkdir()
+            truth = daily_history("2025-12-01", "2026-02-20", adj_factor=0.9)
+            cached = truth.loc[:"2026-02-06"].copy()
+            incremental = truth.copy()
+            if case == "cached_close_only":
+                cached = cached.drop(columns="Adj Close")
+            elif case == "cached_adjusted_only":
+                cached = cached.drop(columns="Close")
+            elif case == "cached_adjusted_gap":
+                cached.loc[pd.Timestamp("2026-01-05"), "Adj Close"] = float("nan")
+            elif case == "provider_close_only":
+                incremental = incremental.drop(columns="Adj Close")
+            elif case == "provider_adjusted_overlap_gap":
+                incremental.loc["2026-01-23":"2026-02-06", "Adj Close"] = float("nan")
+            else:
+                incremental.loc[pd.Timestamp("2026-02-20"), "Adj Close"] = float("nan")
+            cached.to_parquet(cache / px_cache_name("AAA"))
+            full_provider = FakeProvider({"AAA": truth})
+            incremental_provider = FakeProvider({"AAA": incremental})
+
+            def download(tickers: list[str], start: str, end: str):
+                provider = full_provider if start == "2025-12-01" else incremental_provider
+                return provider(tickers, start, end)
+
+            payload = run(universe_args(root), download_fn=download)
+            assert payload["adjustment_break_count"] == 1, (case, payload)
+            assert payload["adjustment_break_replaced"] == ["AAA"], (case, payload)
+            assert full_provider.calls == [(("AAA",), "2025-12-01")], case
+            result = pd.read_parquet(cache / px_cache_name("AAA"))
+            pd.testing.assert_frame_equal(result, truth, check_freq=False, check_dtype=False)
+
+
+def test_incremental_incomplete_full_basis_keeps_original_bytes() -> None:
+    for case in (
+        "adjusted_gap", "adjusted_column_missing", "new_adjusted_gap",
+        "old_adjusted_provider_close_only", "new_both_close_gap",
+    ):
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            cache = root / "cache_prices"
+            cache.mkdir()
+            path = cache / px_cache_name("AAA")
+            truth = daily_history("2025-12-01", "2026-02-20", adj_factor=0.9)
+            cached = truth.loc[:"2026-02-06"].copy()
+            if case != "old_adjusted_provider_close_only":
+                cached = cached.drop(columns="Adj Close")
+            cached.to_parquet(path)
+            original = path.read_bytes()
+            full = truth.copy()
+            if case in ("adjusted_column_missing", "old_adjusted_provider_close_only"):
+                full = full.drop(columns="Adj Close")
+            else:
+                day = "2026-01-05" if case == "adjusted_gap" else "2026-02-20"
+                full.loc[pd.Timestamp(day), "Adj Close"] = float("nan")
+                if case == "new_both_close_gap":
+                    full.loc[pd.Timestamp(day), "Close"] = float("nan")
+            full_provider = FakeProvider({"AAA": full})
+            incremental_provider = FakeProvider({"AAA": full if case == "old_adjusted_provider_close_only" else truth})
+
+            def download(tickers: list[str], start: str, end: str):
+                provider = full_provider if start == "2025-12-01" else incremental_provider
+                return provider(tickers, start, end)
+
+            payload = run(universe_args(root), download_fn=download)
+            assert payload["failed"] == ["AAA"], (case, payload)
+            assert payload["adjustment_break_replaced"] == [], case
+            assert "AAA" in payload["adjustment_break_unresolved"], case
+            assert full_provider.calls == [(("AAA",), "2025-12-01")], case
+            assert path.read_bytes() == original, case
+
+
+def test_incremental_replacement_preserves_execution_observations() -> None:
+    for column in ("Open", "High", "Low", "Volume"):
+        for loss in ("column", "nan", "nonpositive", "boolean", "datetime", "duration"):
+            with TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                cache = root / "cache_prices"
+                cache.mkdir()
+                path = cache / px_cache_name("AAA")
+                cached = daily_history("2025-12-01", "2026-02-06", close=1000.0)
+                # Zero volume is a real observation and must not be discarded.
+                cached.loc[pd.Timestamp("2026-01-05"), "Volume"] = 0
+                cached.to_parquet(path)
+                original = path.read_bytes()
+                fresh = daily_history("2025-12-01", "2026-02-20", close=100.0)
+                if loss == "column":
+                    fresh = fresh.drop(columns=column)
+                elif loss == "boolean":
+                    fresh[column] = True
+                elif loss == "datetime":
+                    fresh[column] = pd.Timestamp("2026-01-05")
+                elif loss == "duration":
+                    fresh[column] = pd.Timedelta(days=1)
+                else:
+                    fresh.loc[pd.Timestamp("2026-01-05"), column] = (
+                        float("nan") if loss == "nan" else (-1 if column == "Volume" else 0)
+                    )
+                payload = run(universe_args(root), download_fn=FakeProvider({"AAA": fresh}))
+                assert payload["adjustment_break_unresolved"] == {
+                    "AAA": "full_history_missing_cached_values"
+                }, (column, loss, payload)
+                assert payload["adjustment_break_replaced"] == [], (column, loss)
+                assert path.read_bytes() == original, (column, loss)
+
+    # Valid zero volume and revised execution prices may replace the old scale.
+    with TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        cache = root / "cache_prices"
+        cache.mkdir()
+        path = cache / px_cache_name("AAA")
+        cached = daily_history("2025-12-01", "2026-02-06", close=1000.0)
+        fresh = daily_history("2025-12-01", "2026-02-20", close=100.0)
+        for frame in (cached, fresh):
+            frame.loc[pd.Timestamp("2026-01-05"), "Volume"] = 0
+        cached.to_parquet(path)
+        payload = run(universe_args(root), download_fn=FakeProvider({"AAA": fresh}))
+        assert payload["adjustment_break_replaced"] == ["AAA"], payload
+        pd.testing.assert_frame_equal(pd.read_parquet(path), fresh, check_freq=False, check_dtype=False)
+
+
+def test_incremental_basis_legacy_and_batch_boundaries() -> None:
+    # An entirely Close-only series is coherent and remains supported.
+    with TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        cache = root / "cache_prices"
+        cache.mkdir()
+        truth = daily_history("2025-12-01", "2026-02-20")[["Close"]]
+        truth.loc[:"2026-02-06"].to_parquet(cache / px_cache_name("AAA"))
+        provider = FakeProvider({"AAA": truth})
+        payload = run(universe_args(root), download_fn=provider)
+        assert payload["adjustment_break_count"] == 0, payload
+        assert provider.calls == [(("AAA",), "2026-01-23")]
+        pd.testing.assert_frame_equal(pd.read_parquet(cache / px_cache_name("AAA")), truth, check_freq=False)
+
+    # A malformed first full-window fetch must not synthesize adjusted prices.
+    for day, columns in (
+        ("2026-01-05", ["Adj Close"]),
+        ("2026-01-05", ["Close", "Adj Close"]),
+        ("2026-02-20", ["Close", "Adj Close"]),
+    ):
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            truth = daily_history("2025-12-01", "2026-02-20", adj_factor=0.9)
+            truth.loc[pd.Timestamp(day), columns] = float("nan")
+            payload = run(universe_args(root), download_fn=FakeProvider({"AAA": truth}))
+            assert payload["failed"] == ["AAA"], (day, columns, payload)
+            assert not (root / "cache_prices" / px_cache_name("AAA")).exists()
+
+    # One unresolved basis still aborts the whole exact-session batch.
+    with TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        cache = root / "cache_prices"
+        cache.mkdir()
+        path = cache / px_cache_name("AAA")
+        truth = daily_history("2025-12-01", "2026-02-20", adj_factor=0.9)
+        truth.loc[:"2026-02-06"].drop(columns="Adj Close").to_parquet(path)
+        original = path.read_bytes()
+        broken = truth.copy()
+        broken.loc[pd.Timestamp("2026-01-05"), "Adj Close"] = float("nan")
+        args = universe_args(root)
+        args.required_tickers = ["BBB"]
+        args.refresh_through_date = "2026-02-20"
+        payload = run(args, download_fn=FakeProvider({"AAA": broken, "BBB": truth}))
+        assert payload["required_through_write_aborted"] is True, payload
+        assert payload["written_tickers"] == [], payload
+        assert path.read_bytes() == original
+        assert not (cache / px_cache_name("BBB")).exists()
+
+
+def test_market_observations_reject_non_numeric_scalar_types() -> None:
+    frame = pd.DataFrame(
+        {"Volume": pd.Series([True, pd.Timestamp("2026-01-05"), pd.Timedelta(days=1), 0, 2], dtype=object).values},
+        index=pd.bdate_range("2026-01-05", periods=5),
+    )
+    observed = date_indexed_market_observations(frame, "Volume", allow_zero=True)
+    assert observed.to_list() == [0.0, 2.0], observed
+
+
 if __name__ == "__main__":
     test_replay_price_cache_marks_stale_existing_tickers()
     test_replay_price_cache_always_includes_required_tickers()
@@ -1662,4 +1850,9 @@ if __name__ == "__main__":
     test_incremental_tolerance_and_new_ticker_full_history()
     test_incremental_replacement_preserves_every_cached_bar()
     test_adjustment_break_reason_reports_missing_overlap()
+    test_incremental_incomparable_bases_require_complete_history()
+    test_incremental_incomplete_full_basis_keeps_original_bytes()
+    test_incremental_replacement_preserves_execution_observations()
+    test_incremental_basis_legacy_and_batch_boundaries()
+    test_market_observations_reject_non_numeric_scalar_types()
     print("replay_price_cache_smoke: PASS")

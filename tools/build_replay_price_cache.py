@@ -1467,18 +1467,72 @@ def download_prices(
     }
 
 
+def date_indexed_market_observations(
+    frame: pd.DataFrame,
+    column: str,
+    *,
+    allow_zero: bool = False,
+) -> pd.Series:
+    if frame is None or frame.empty or column not in frame.columns:
+        return pd.Series(dtype=float)
+    raw = frame[column]
+    if any(check(raw) for check in (
+        pd.api.types.is_bool_dtype,
+        pd.api.types.is_datetime64_any_dtype,
+        pd.api.types.is_timedelta64_dtype,
+        pd.api.types.is_complex_dtype,
+    )):
+        return pd.Series(dtype=float)
+    numeric_type = raw.map(lambda value: (
+        isinstance(value, str) or pd.api.types.is_number(value)
+    ) and not (
+        pd.api.types.is_bool(value)
+        or pd.api.types.is_timedelta64_dtype(type(value))
+        or pd.api.types.is_complex_dtype(type(value))
+    ))
+    values = pd.to_numeric(raw.where(numeric_type), errors="coerce").astype(float)
+    values.index = naive_datetime_index(frame.index).normalize()
+    values = values.loc[values.index.notna()]
+    values = values.loc[~values.index.duplicated(keep="last")]
+    valid = values.map(math.isfinite) & (
+        (values >= 0.0) if allow_zero else (values > 0.0)
+    )
+    return values.where(valid).dropna()
+
+
 def date_indexed_positive_closes(
     frame: pd.DataFrame,
     column: str,
 ) -> pd.Series:
-    if frame is None or frame.empty or column not in frame.columns:
-        return pd.Series(dtype=float)
-    values = pd.to_numeric(frame[column], errors="coerce")
-    values.index = naive_datetime_index(frame.index).normalize()
-    values = values.loc[values.index.notna()]
-    values = values.loc[~values.index.duplicated(keep="last")]
-    valid = values.map(lambda value: math.isfinite(float(value))) & (values > 0.0)
-    return values.where(valid).dropna()
+    return date_indexed_market_observations(frame, column)
+
+
+def incomplete_price_basis(
+    frame: pd.DataFrame,
+    *,
+    required_columns: set[str] | None = None,
+) -> str:
+    """Refuse raw/adjusted fallback within a declared price basis."""
+
+    columns = {name for name in ("Close", "Adj Close") if name in frame.columns}
+    required = columns | (required_columns or set())
+    observed = {
+        name: date_indexed_positive_closes(frame, name)
+        for name in ("Close", "Adj Close")
+    }
+    # Coverage is advertised from dated rows, so a row with both closes
+    # missing must not vanish from the denominator or advance manifest end.
+    dates = naive_datetime_index(frame.index).dropna().normalize().unique()
+    if dates.empty or not required:
+        return "no_valid_price_observations"
+    for name in ("Close", "Adj Close"):
+        if name not in required:
+            continue
+        if name not in columns:
+            return f"missing_price_basis:{name}"
+        if not dates.difference(observed[name].index).empty:
+            return f"incomplete_price_basis:{name}"
+    return ""
 
 
 def adjustment_break_reason(
@@ -1494,13 +1548,25 @@ def adjustment_break_reason(
     history and the new bars would sit on different scales if stitched.
     """
 
+    columns = {name for name in ("Close", "Adj Close") if name in existing.columns}
+    provider_columns = {
+        name for name in ("Close", "Adj Close") if name in provider.columns
+    }
+    if columns != provider_columns:
+        return "price_basis_columns_changed"
+    for label, frame in (("cached", existing), ("provider", provider)):
+        reason = incomplete_price_basis(frame)
+        if reason:
+            return f"{label}_{reason}"
     compared = 0
     for column in ("Close", "Adj Close"):
+        if column not in columns:
+            continue
         cached = date_indexed_positive_closes(existing, column)
         fresh = date_indexed_positive_closes(provider, column)
         overlap = cached.index.intersection(fresh.index)
         if overlap.empty:
-            continue
+            return "no_overlap"
         compared += len(overlap)
         relative = (fresh.loc[overlap] / cached.loc[overlap] - 1.0).abs()
         broken = relative[relative > float(tolerance)]
@@ -1609,12 +1675,23 @@ def download_prices_incremental(
         )
 
     breaks: dict[str, str] = {}
+    replacement_bases: dict[str, set[str]] = {}
     for ticker in sorted(accepted):
         if cached_bounds[ticker][0] is None:
+            reason = incomplete_price_basis(accepted[ticker])
+            if reason:
+                accepted.pop(ticker)
+                pending.append(ticker)
+                failure_reasons[ticker] = reason
             continue
         reason = adjustment_break_reason(existing_frames[ticker], accepted[ticker])
         if reason:
             breaks[ticker] = reason
+            replacement_bases[ticker] = {
+                column for column in ("Close", "Adj Close")
+                if column in existing_frames[ticker].columns
+                or column in accepted[ticker].columns
+            }
     full_groups: dict[str, list[str]] = {}
     for ticker in breaks:
         accepted.pop(ticker, None)
@@ -1669,14 +1746,22 @@ def download_prices_incremental(
                 unresolved[ticker] = "full_history_missing_cached_dates"
                 continue
             if any(
-                not date_indexed_positive_closes(
-                    existing_frames[ticker], column
+                not date_indexed_market_observations(
+                    existing_frames[ticker], column, allow_zero=column == "Volume"
                 ).index.difference(
-                    date_indexed_positive_closes(provider, column).index
+                    date_indexed_market_observations(
+                        provider, column, allow_zero=column == "Volume"
+                    ).index
                 ).empty
-                for column in ("Close", "Adj Close")
+                for column in ("Open", "High", "Low", "Close", "Adj Close", "Volume")
             ):
                 unresolved[ticker] = "full_history_missing_cached_values"
+                continue
+            reason = incomplete_price_basis(
+                provider, required_columns=replacement_bases[ticker]
+            )
+            if reason:
+                unresolved[ticker] = f"full_history_{reason}"
                 continue
             replaced[ticker] = provider
 
