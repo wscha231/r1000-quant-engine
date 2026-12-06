@@ -1,5 +1,14 @@
 # Agent Shared Lessons Ledger
 
+### 2026-12-06 — Use the canonical master base for financial preparation review
+
+- A stacked PR checkout lacked a master ref. The unchanged training-release
+  verifier correctly refused an empty Git identity before its missing-release
+  test could run. Reproduce that checkout limitation and review against the
+  actual master base; never substitute a feature branch for master authority.
+- Keep the bulk retry dependency explicit in the PR diff. Retargeting the
+  review does not approve the feature, issue a training release or weaken CI.
+
 ### 2026-12-06 — Prepare SEC financial caches with an explicit consumer binding
 
 - The standard companyfacts archive location is absent from the engine's
