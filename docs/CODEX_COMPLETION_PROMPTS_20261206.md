@@ -118,7 +118,7 @@ RESEARCH_ONLY 모의 운용. 새 버전(V12 등)이나 새 프레임을 선언�
 사실 관계:
 - full_rebuild_manual 마지막 성공 2026-06-23. 이후 10회 실패, 마지막 시도 2026-08-01 (run 30682637459, 로그 만료).
   성공한 rebuild는 189~286분 걸렸다. 6/24 이후 긴 실패 6회는 258~355분을 돌고 끝에서 실패했다 (job 제한 350분).
-  8/1 실행은 346분 만에 exit 1로 끝났다. 짧은 실패(8~16분, exit 2)는 초기 사전 검사에서 막힌 것이다.
+  8/1 실행은 346분 만에 exit 1로 끝났다. 짧은 실패(8~16분)는 초기 단계에서 막힌 것이다 (annotation으로 확인한 7/6, 7/13 두 건은 exit 2).
 - 빠른 replay 워크플로 alphaops_replay_sidecars_manual 은 6/11 이후 성공 0회다. push마다 job 0개로 실패한다 (GitHub가 파일 자체를 거부하는 상태).
   72개 워크플로 중 이 파일만 UTF-8 BOM으로 시작한다. 원인 후보일 뿐 확정이 아니다. phase_ab_quick_rescore_manual 은 6/24 이후 실행 0회다.
 - data_readiness_preflight run 47500130055: ready_for_fullrun=false, effective_latest_target_date=2026-06-23,
