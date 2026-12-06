@@ -2,7 +2,8 @@
 
 > 요청: 학습과 종목 선정에 필요한 데이터(매크로: 고용·은행·정부 현금흐름, 800~900종목 OHLCV 과거 기록, 재무제표 등)가 Google Drive에 있는지, 무엇이 빠졌는지 점검하고 수집·저장·자동 갱신을 고친다.
 > 범위: 점검과 계획 문서. 워크플로 실행·fullrun·Drive 파일 삭제는 하지 않았다. 키 값과 개인 주소는 적지 않는다.
-> 실행 계획은 `WORKBOARD.md`의 M5-4 ~ M5-10. Codex에는 `docs/CODEX_MASTER_PROMPT_20261206.md`(총괄 프롬프트) 하나를 넘긴다.
+> 실행 재개점은 #448→#670이며 WORKBOARD M5-4~M5-10은 보조 목록이다. 기존 Source·A4·MCK 원본은 최신 #670에서 재사용한다. 이 표의 legacy 캐시 관측을 전체 시스템의 데이터 부재로 해석하지 않는다.
+> 12/06 V11 재검토: 실제 원문 승인·권리·PIT·신선도·hash 실패는 영향받는 소비를 차단한다. 아래 관측값은 Claude의 경로별 진단을 보존한 것이며 이 문서 수정만으로 현재 Drive 재검증이나 수집 승인이 생기지 않는다.
 > 12/06 3차 정정: 예약 `long_history_research`는 LEGACY 경로로 FRED 현재값 34개와 ALFRED 12개를 수집하고 있다. "FRED 공급자가 꺼져 있다"는 3.2·3.8절 서술은 HYBRID 자동 프로필에만 맞는다. 엔진이 못 읽는 것은 scoped 요청 전용 9개 시리즈다. 상세는 `docs/M5_10_LONG_HISTORY_DIAGNOSIS_20261206.md`.
 > 12/06 2차 보강: 엔진 매크로 경로를 코드로 다시 추적해 3.2를 고쳤고(과거 피처는 long-history 저장소 필수, 현재 미연결), 정기 잡 상태(3.8)와 시스템 데이터 요구 목록(10절)을 더했다.
 
@@ -10,10 +11,10 @@
 
 - 데이터는 대부분 **있다**. 문제는 **낡음**과 **연결 끊김**이다.
 - **가격**: 유니버스 993종목의 OHLCV는 2016-01-04부터 있다. 그러나 매일 갱신되는 것은 운용 장부 80종목뿐이고, 나머지 약 967개 파일은 7월 초에서 멈췄다 (공통 커버리지 끝 2026-07-02, 약 5개월 공백). 상장폐지 종목은 0개다.
-- **엔진 매크로 (차단)**: 엔진의 과거 매크로 피처는 2026-11-19(PR #800)부터 ALFRED 기반 long-history 저장소를 필수로 요구한다. 그런데 엔진 호출부는 그 저장소를 넘기지 않고, 저장소를 채우는 잡은 10/24 이후 한 번도 성공하지 못했다(FRED 수집 꺼짐). 그래서 **다음 full rebuild는 첫 데이터 단계에서 멈춘다.**
-- **매크로 현재값**: 최신 보고와 A4 신호가 읽는 현재값 캐시(`cache_macro`)의 Drive 사본은 2026-04-20에서 멈췄고, DGS3MO는 파일이 없다. 고용·은행·정부 현금흐름의 상당 부분은 A4 연구 저장소에 매일 쌓이지만 엔진과 연결되어 있지 않다. 고용 세부(계속 청구, JOLTS), 은행 대출 태도(SLOOS), 일일 재정 흐름(Daily Treasury Statement)은 어디에도 없다.
+- **엔진 매크로 (차단)**: 엔진의 과거 매크로 피처는 2026-11-19(PR #800)부터 ALFRED 기반 long-history 저장소를 필수로 요구한다. 그런데 엔진 호출부는 그 저장소를 넘기지 않고, 저장소를 채우는 잡은 10/24 이후 한 번도 성공하지 못했다(LEGACY 수집은 진행되지만 PARTIAL/취소, scoped 9개 부족과 호출부 미연결). 그래서 **다음 full rebuild는 첫 데이터 단계에서 멈춘다.**
+- **매크로 현재값**: 최신 보고와 A4 신호가 읽는 현재값 캐시(`cache_macro`)의 Drive 사본은 2026-04-20에서 멈췄고, DGS3MO는 파일이 없다. 고용·은행·정부 현금흐름의 상당 부분은 A4 연구 저장소에 매일 쌓이지만 엔진과 연결되어 있지 않다. 고용 세부(계속 청구, JOLTS), 은행 대출 태도(SLOOS), 일일 재정 흐름(Daily Treasury Statement)은 이번 legacy 경로 점검에서 확인되지 않았다. 기존 Reader 범위를 확인하기 전 전체 원본 부재로 확정하지 않는다.
 - **재무·이벤트**: companyfacts.zip이 2026-06-16 판이라 2분기·3분기 10-Q가 빠졌다. FSDS는 2026q1까지다. 추정치 커버리지 6%, 실적 발표일 0%다. Form4와 ETF 보유는 최신이다.
-- **근본 원인**: 전 종목 데이터 갱신이 6/23 이후 성공하지 못한 full rebuild에 묶여 있다. 일일 잡은 운용 장부 재평가용으로만 설계되었다. 진단 도구가 낡음을 잡지 못해 아무도 몰랐다.
+- **근본 원인**: 전 종목 데이터 갱신이 6/23 이후 성공하지 못한 full rebuild에 묶여 있다. 점검한 legacy 일일 가격 경로는 장부 재평가용이었다. 기존 A1 수집·개별 원본 경로와 분리해 누락된 소비 연결과 진단을 보강한다.
 
 ## 2. 점검 방법과 한계
 
@@ -45,7 +46,7 @@
 | 경로 | 쓰는 곳 | 저장 | 현재 | 판정 |
 |---|---|---|---|---|
 | 과거 피처 (학습·백테스트) | `build_universe_monthly` → `merge_macro_regime_features` → `load_macro_series` (`r1000_pipeline.py`) | long-history 저장소(`tools/long_history_lake.py`의 `Lake`, Drive `long-history-v1`)의 ALFRED as-of 투영. 엔진 13개 시리즈(`_NATIVE_MACRO_FRED_NAMES`) | 2026-11-19(PR #800)부터 저장소 객체와 매크로 가격 이력을 인자로 받아야만 실행된다. 다른 경로로 대신하는 장치는 없다. 운영 호출부(`r1000_data_collector.py`의 `build_universe_monthly(cfg_obj)`, `r1000_pipeline.py`의 `build_feature_store(cfg)`)는 둘 다 넘기지 않는다 → 다음 full rebuild는 collector 첫 단계에서 `historical_macro_inputs_unbound`로 멈춘다. `tests/walkforward_decision_clock_smoke.py`가 이 차단을 의도된 동작으로 고정하고 있다. causal 연구 세션에서는 `use_macro_regime_features`를 끄는 것도 금지된다(`causal_c0_policy_override`) | 🔴 |
-| 저장소 수집 잡 | `long_history_research.yml` (화~토 06:37 UTC) | Drive | 10/24 이후 예약·수동 실행 66회 중 성공 0회 (취소 37, 실패 29). 12/05 로그: 자동 수집 프로필에서 FRED 공급자가 꺼져 있음(`FRED_RIGHTS_BLOCKED_OR_DISABLED_THIS_CYCLE`), `macro_regime_ready=false`, Drive 읽기·쓰기 단계 오류 다수, exit 2. 수집 범위는 소유자 승인 참조(`LONG_HISTORY_HYBRID_APPROVAL_REFERENCE`)로 통제된다 | 🔴 |
+| 저장소 수집 잡 | `long_history_research.yml` (기존 예약 유지) | Drive | LEGACY 경로에서 current 34개·ALFRED 12개 수집 관측. HYBRID_AUTO 제한과 구분한다. 엔진 13개 중 alfred 4개·scoped 9개 부족, PARTIAL/취소 및 호출부 미연결은 별도 문제 (`M5_10_LONG_HISTORY_DIAGNOSIS_20261206.md`) | 🔴 |
 | 현재값 캐시 | 최신 보고(`build_macro_regime_table`), A4 신호 빌더(`tools/run_crisis_signal_builder.py`: HY OAS, DGS10, VIXCLS, SP500) | `cache_macro/fred_<name>_<SERIES>.parquet` (`date`, `value`) | Drive 사본 14개 + CNN 모두 2026-04-20, DGS3MO 없음. 엔진 실행 중에만 갱신되고 Drive에 되쓰이지 않는다. full rebuild 파이프라인 단계는 `--bound-inputs-only`(`macro_refresh_days=99999`)로 캐시를 나이와 상관없이 재사용한다 | 🔴 |
 
 | 항목 | 현재 | 판정 |
@@ -150,9 +151,9 @@
 
 1. **전 종목 데이터 갱신이 full rebuild에 묶여 있다.** collector는 rebuild 안에서만 전 종목을 받는다. 마지막 성공은 6/23이고 7/2~8/1 시도는 실패했다. 그래서 가격·재무가 7월 초에서 멈췄다.
 2. **일일 잡은 운용 장부 재평가용으로 설계되었다.** 가격 80종목, FRED 3개 값, companyfacts는 기본 off다. 전 종목 모드가 코드에 없다.
-3. **엔진 매크로 체인이 끊겼다.** 과거 피처는 11/19부터 long-history 저장소 연결이 필수인데 호출부가 연결되지 않았고, 그 저장소의 수집 잡은 FRED 수집이 꺼진 채 실패하고 있다. 현재값 캐시는 엔진 실행 중에만 갱신되고 Drive에 되쓰이지 않는다.
+3. **엔진 매크로 체인이 끊겼다.** 과거 피처는 11/19부터 long-history 저장소 연결이 필수인데 호출부가 연결되지 않았고, LEGACY 수집은 진행되지만 PARTIAL·취소와 엔진용 scoped vintage 부족이 구분되어 있다. 현재값 캐시는 엔진 실행 중에만 갱신되고 Drive에 되쓰이지 않는다.
 4. **A4 원천과 엔진 사이에 다리가 없다.** 매일 쌓이는 Fed·BLS·Treasury 원문이 엔진 피처로 이어지지 않는다. 시리즈 정의도 5곳에 흩어져 있다.
-5. **Drive가 원본 저장소가 아니다.** 수집 캐시가 7일이면 사라지는 `actions/cache`에 있다.
+5. **legacy 캐시의 durable 연결을 확인해야 한다.** 일부 캐시의 Actions 보관과 기존 Drive 원본·검증 Reader를 구분한다. 캐시 부재만으로 원본 부재나 전체 재수집 필요를 단정하지 않는다.
 6. **진단 사각지대.** 카탈로그와 준비도 검사가 낡은 데이터를 "정상"으로 보고, 실패하는 잡이 상태판에 나오지 않는다.
 
 ## 5. 목표 구조
@@ -164,8 +165,8 @@
 3. **엔진이 읽는 경로와 형식은 그대로 둔다.** `cache_prices/`(파일 이름은 `r1000_helpers.px_cache_name` 규칙), `cache_macro/fred_<name>_<SERIES>.parquet`, long-history 저장소의 ALFRED 투영. 엔진 코드는 바꾸지 않는다. 예외는 저장소를 호출부에 연결하는 최소 수정(M5-10)뿐이다.
 4. **모든 값에 `available_at`을 붙인다.** 그 값을 실제로 알 수 있었던 시각이다. 백테스트는 `available_at ≤ 결정 시각`인 값만 쓴다.
 5. **이력을 덮어써서 줄이지 않는다.** FRED는 라이선스 때문에 일부 시리즈의 과거 구간을 짧게만 준다 (SP500은 최근 10년, ICE BofA 스프레드도 제한될 수 있다). 갱신은 기존 이력과 병합만 한다.
-6. **항목 하나가 실패해도 잡 전체를 멈추지 않는다.** 항목별 상태(OK / STALE / FAILED)를 기록하고 STATUS에 표시한다 (Tier B).
-7. **시리즈 정의는 한 곳**(저장소 루트 `macro_series_registry.yaml`, 기존 `themes.yaml`과 같은 위치)에 둔다. 연구 도구들은 그 레지스트리를 읽도록 점진적으로 옮긴다.
+6. **실패 범위를 분리한다.** 독립 진단은 계속하고 항목별 상태를 표시한다. 필수 자료·권리·PIT·hash·현재성 실패는 의존 소비와 기존 실패 상태를 유지한다. PARTIAL·exit 2를 데이터 적격 성공으로 바꾸지 않는다.
+7. **기존 정의·Registry·Reader를 재사용한다.** `r1000_config.MACRO_FRED_SERIES`, 기존 Lake/Source 정의, `research_dataset_registry_v1.json`, `research_data_access.json`의 책임과 mapping을 대조한다. 별도 `macro_series_registry.yaml`을 만들지 않는다. 누락 mapping은 기존 경로에 최소 추가한다.
 
 ### 5.2 갱신 주기
 
@@ -182,11 +183,11 @@
 | 데이터 | 엔진이 읽는 경로 (유지) | 원본 / PIT 저장 (신규·정리) | 보존 |
 |---|---|---|---|
 | 가격 | `cache_prices/<px_cache_name(TICKER)>` | `manifests/prices/price_manifest.json`: 종목별 first_date, last_date, rows, fetched_at, source, 조정계수 해시 | 최신 |
-| 매크로 | `cache_macro/fred_<name>_<SERIES>.parquet` (PIT 표에서 생성) | `data_pit/macro/series/<SERIES>.parquet`: series_id, observation_date, value, realtime_start, realtime_end, available_at_utc, source + `macro_series_registry.yaml` | 전체 vintage |
+| 매크로 | `cache_macro/fred_<name>_<SERIES>.parquet` (PIT 표에서 생성) | `data_pit/macro/series/<SERIES>.parquet`: series_id, observation_date, value, realtime_start, realtime_end, available_at_utc, source + 기존 시리즈 정의 참조 | 전체 vintage |
 | 엔진 과거 매크로 | long-history 저장소의 ALFRED as-of 투영 (`project_alfred_asof`) | Drive `long-history-v1` (기존 유지, 수집 정상화와 호출부 연결만 M5-10) | 전체 vintage |
 | 재정 | — | `data_pit/fiscal/dts/<table>.parquet`, `data_pit/fiscal/mts.parquet`, `data_pit/fiscal/auctions.parquet` | 전체 |
 | A4 원천 | — | `research/macro_technical_evidence/v1/` blob은 유지하고, 표 변환 결과를 `data_pit/macro/series/`에 같은 형식으로 쓴다 (source = fed_h41, fed_h8, nyfed, bls, ust, fed_h10) | 전체 |
-| 재무 | `data_raw/free/sec/companyfacts.zip`, `cache_fsds/`, `cache_sec_actual/` | 사본은 최신 + 직전 1개만 (`data_raw/free/sec/previous/`) | 최신 + 직전 |
+| 재무 | `data_raw/free/sec/companyfacts.zip`, `cache_fsds/`, `cache_sec_actual/` | 서로 다른 원본·vintage·참조 receipt 보존; byte 동일 미참조 사본만 D12 검토 | 원본 계약에 따른 보존 |
 | 이벤트 | `data_pit/events/` (Form4 등 기존 유지) | `data_pit/events/earnings_8k/`: cik, ticker, accession, accepted_at_utc, items | 전체 |
 | 추정치 | 기존 경로 | 일자별 스냅샷 추가만 (과거 백필 금지) | 전체 |
 | 신선도 | — | `outputs/reports/data_freshness.json` + `STATUS.md` 데이터 표 | 최신 |
@@ -196,27 +197,27 @@
 - 매크로: `observation_date`가 아니라 `available_at`(발표 일시) 기준. 수정이 있는 시리즈는 ALFRED vintage를 쓴다. 엔진 과거 피처는 이미 long-history 저장소의 ALFRED as-of(날짜 단위)를 쓰므로 그 방식을 유지하고, 새 시리즈도 같은 방식으로 저장한다.
 - 가격: `Adj Close`는 사후 배당·분할 조정값이다. 수익률 계산에만 쓰고, 가격 수준 조건(최소 주가 등)에는 당시 `Close`를 쓴다.
 - 재무: SEC accepted 시각 (현행 유지).
-- 실적 발표일: 8-K Item 2.02의 accepted 시각.
+- 8-K Item 2.02의 accepted 시각은 **SEC 접수 가용시각**이다. 실제 실적 발표시각과 구분하며 기업 IR 원문과 대조하기 전 earnings announcement로 라벨링하지 않는다. 8-K 비대상·6-K 등은 별도 결측으로 남긴다.
 - 추정치: 스냅샷 수집일 이후만 유효하다. 수집 시작 이전 구간을 채우지 않는다.
 - 유니버스: 상장폐지 종목 포함 (M2B-1).
 
-## 6. 마일스톤 (WORKBOARD M5-4 ~ M5-10, 12/06 D10·D11 승인으로 TODO)
+## 6. 마일스톤 (WORKBOARD M5-4 ~ M5-10, P0/P1 결측에 필요한 범위부터)
 
 | ID | 작업 | 수용 기준 |
 |---|---|---|
 | M5-10 | 엔진 매크로 체인 복구: `long_history_research` 실패 원인 수정과 FRED·ALFRED 수집 재개(범위 승인은 D13), 엔진 13개 시리즈의 저장소 커버리지 확인, collector와 파이프라인 호출부에 저장소 객체와 매크로 가격 이력을 넘기는 최소 수정 | `long_history_research` 예약 실행 3회 연속 성공, 13개 시리즈 as-of 투영이 최근 발표일까지 존재, 빠른 경로(quick rescore 또는 collector 단계 단독 실행)에서 `historical_macro_inputs_unbound` 없이 통과 |
 | M5-4 | 전 종목 일일 가격 증분: `run_free_data_lake_bootstrap.py`에 `--price-mode universe` 추가 (유니버스 + 벤치마크·섹터 ETF + `MACRO_PRICE_TICKERS`). 최근 10거래일 겹침 다운로드, 겹침 구간 `Adj Close`가 다르면(배당·분할) 해당 종목 전체 이력 재다운로드, 100개 단위 배치 + 재시도, 종목별 manifest, Drive `cache_prices/` 되쓰기. 첫 실행은 7/2 이후 공백 채우기 | 5거래일 연속: 활성 종목 ≥98%가 직전 NYSE 세션 봉 보유, `common_coverage_end` = 직전 세션 |
-| M5-5 | 매크로 저장소 통합: 단일 레지스트리(엔진 15개 + 연구 정의 통합 + D11 추가분), FRED/ALFRED 매일 갱신 → `data_pit/macro` PIT 표 → 엔진 호환 `cache_macro` 생성(DGS3MO 복구). A4 원천 → 같은 표로 변환. FiscalData의 Daily Treasury Statement·MTS·입찰 수집. 순유동성 파생 | 5거래일 연속: 레지스트리 전 시리즈가 주기별 신선도 기준 충족, `cache_macro` 16개 파일 최신, `available_at` 누락 0 |
+| M5-5 | 매크로 저장소 통합: 기존 시리즈 정의와 Reader mapping 재사용(엔진 15개 + 연구 정의 + 검토된 추가분), FRED/ALFRED 매일 갱신 → `data_pit/macro` PIT 표 → 엔진 호환 `cache_macro` 생성(DGS3MO 복구). A4 원천 → 같은 표로 변환. FiscalData의 Daily Treasury Statement·MTS·입찰 수집. 순유동성 파생 | 5거래일 연속: 검토 범위의 기존 정의 시리즈가 주기별 신선도 기준 충족, `cache_macro` 16개 파일 최신, `available_at` 누락 0 |
 | M5-6 | 일일 스냅샷 VIX 복구: `^VIX` 실패 원인 확인, 실패 시 FRED VIXCLS로 대체하고 source 표기. 기존 fail-closed 검사는 유지 | 3거래일 연속 `regime_state` 산출 + source 기록 |
-| M5-7 | 재무 신선도: companyfacts 주 1회 자동 갱신, FSDS 2026q2·q3 백필 + 분기 자동, `cache_sec_actual` 재생성, Drive companyfacts 사본 정리 (D12) | companyfacts 나이 ≤7일, FSDS 최신 공개 분기 포함, 유니버스의 최근 120일 내 10-Q/10-K 반영률 보고, 사본 ≤2개 |
-| M5-8 | 이벤트 데이터: 추정치 잡 정상화(M1-5 이후) + 커버리지 6% → ≥80%, 실적 발표일을 SEC submissions의 8-K Item 2.02 accepted 시각으로 수집(FMP 대체, 무료·PIT), top manager 분기 갱신 | 추정치 커버리지 ≥80% 5일 연속, 최근 4분기 실적 발표일 커버리지 ≥95% |
+| M5-7 | 재무 신선도: companyfacts 주 1회 자동 갱신, FSDS 2026q2·q3 백필 + 분기 자동, `cache_sec_actual` 재생성, Drive companyfacts 사본 정리 (D12) | companyfacts 나이 ≤7일, FSDS 최신 공개 분기 포함, 유니버스의 최근 120일 내 10-Q/10-K 반영률 보고, 참조·PIT 원본 보존과 승인된 동일 사본 정리 여부 기록 |
+| M5-8 | 이벤트 데이터: 추정치 잡 정상화(M1-5 이후) + 커버리지 6% → ≥80%, 실적 관련 SEC 접수 이벤트를 기존 submissions Reader로 수집(실제 발표시각과 별도), top manager 분기 갱신 | 추정치 커버리지 ≥80% 5일 연속, 최근 4분기 실적 발표일 커버리지 ≥95% |
 | M5-9 | 데이터 신선도 보드: 카탈로그에 매크로·종목별 가격·A4 원천·재정 추가, 준비도는 `common_coverage_end`와 낡은 종목 수로 판정, `STATUS.md` 데이터 표(항목, 마지막 값 날짜, 나이, 기준, 상태), 낡은 데이터를 STALE로 판정하는 테스트 | 일부러 낡게 만든 fixture에서 STALE 판정 테스트 통과 + STATUS에 표 3일 연속 표시 |
 
 기존 줄과의 관계:
 
 - M5-2는 M5-5·M5-7·M5-8로 나눠 대체한다 (13F는 M1-7에 남는다).
 - M2-2(full rebuild 복구)와 M5-3(월간 재학습)은 M5-10이 끝나야 가능하다. 그 전에는 rebuild가 첫 데이터 단계에서 멈춘다.
-- M3-1(A4 v1)은 M5-5·M5-6이 끝나야 의미가 있다. A4 신호 빌더가 4/20에 멈춘 `cache_macro`를 읽기 때문이다.
+- 기존 Native A4·가격 ACK 및 A3→ER→A5는 #670의 적격 원본 경로에서 P0/P1로 계속한다. legacy cache_macro 개선 전체를 모든 A4/Context 작업의 선행조건으로 만들지 않는다.
 - M5-1(가격 교차검증)은 M5-4 이후에 한다.
 - M5-4·M5-5·M5-7이 끝나면 M2-6(단계 분리)의 데이터 단계가 이미 완성된다. M2-2에서 full rebuild가 Drive 캐시를 복원하고 collector를 건너뛰게 연결하면 rebuild 시간이 줄어든다.
 - 엔진 피처에 새 매크로를 넣는 것은 이 마일스톤의 범위가 아니다. 피처 변경은 FULL rebuild와 ship gate가 필요하므로 M6에서 A/B로 한다.
@@ -225,9 +226,9 @@
 
 ## 7. 추가 매크로 시리즈 목록 (D11)
 
-모두 무료다. FRED는 키 1개(분당 120회 제한, 하루 수십 회면 충분), FiscalData는 키가 필요 없다.
+접근 비용·현재 한도·원권리자의 수집/보관/연구/모델 사용 조건을 시리즈별로 확인한다. API 키나 무료 접근은 용도별 권리 승인이 아니다. 기존 허용 원문과 Reader를 먼저 재사용하고 새 비용은 별도 승인한다.
 
-| 분야 | 이미 연구 도구에 정의됨 (레지스트리로 통합) | 새로 추가 |
+| 분야 | 이미 연구 도구에 정의됨 (기존 정의와 매핑 대조) | 새로 추가 |
 |---|---|---|
 | 고용 | PAYEMS, ICSA | CCSA(계속 청구), JTSJOL(구인), JTSQUR(퇴직률), CES0500000003(시간당 임금), AWHAETP(주당 근로시간), U6RATE, CIVPART |
 | 은행 | H.8 8개 (DPSACBW027SBOG, DPSDCBW027SBOG, DPSLCBW027SBOG, DPSSCBW027SBOG, TOTLL, TOTCI, CASACBW027SBOG, TLAACBW027SBOG), WRESBAL | DRTSCILM(SLOOS C&I 대출 기준 강화, 분기), TOTALSL(소비자신용) |
@@ -244,10 +245,10 @@
 
 | ID | 질문 | 권장 | 이유 |
 |---|---|---|---|
-| D10 | 데이터 계층(M5-4 ~ M5-10)을 M1~M3 재개보다 먼저 한다 | 예 | **승인 (12/06)** — 사용자: "시스템에 필요한 데이터들을 파악 후 업데이트되게 하고 Codex에 넘길 총괄 프롬프트 작성" |
-| D11 | 7절의 매크로 시리즈를 수집·저장한다 (엔진 피처 채택은 별도 A/B) | 예 | **승인 (12/06)** — 같은 지시 |
-| D12 | Drive의 companyfacts.zip 중복 사본을 최신 + 직전 1개만 남기고 정리한다 | 예 | 질문 중. 약 11GB 이상 확보, Drive 휴지통에서 30일간 복구 가능 |
-| D13 | long-history 저장소의 자동 수집 범위에 FRED·ALFRED(엔진 13개 시리즈 + D11 시리즈)를 넣는다. Codex가 기존 승인 절차에 맞는 요청(범위, 예상 호출 수, 요청 해시, 이용 조건이 걸린 시리즈 목록)을 보고하면 사용자가 승인 참조를 남긴다 | 예 | 질문 중. 엔진 rebuild의 전제이고 무료다. Codex는 승인을 스스로 만들 수 없다 |
+| D10 | 데이터 계층(M5-4 ~ M5-10)을 M1~M3 재개보다 먼저 한다 | 예 | **과거 승인 보고 (원문 범위 대조 필요)** — 사용자: "시스템에 필요한 데이터들을 파악 후 업데이트되게 하고 Codex에 넘길 총괄 프롬프트 작성" |
+| D11 | 7절의 매크로 시리즈를 수집·저장한다 (엔진 피처 채택은 별도 A/B) | 예 | **과거 승인 보고 (원문 범위 대조 필요)** — 같은 지시 |
+| D12 | companyfacts 원본·사본의 hash/참조/receipt/복구 목록 작성 | 목록 작성 | 삭제 승인 아님. PIT·서로 다른 vintage 및 참조 원본 보존, byte 동일 미참조 사본만 대상 검토 |
+| D13 | 기존 scoped ALFRED 경로의 엔진 결측 9개 요청 준비 | 용도별 원본·권리·기간·호출 수·hash 확인 | 수집 실행·보호 scope 확대는 기존 승인 계약 필요 |
 | — | FRED 키를 재발급하고 GitHub secret `FRED_API_KEY`를 갱신한다 (사용자 작업) | 즉시 | 공개 저장소에 노출된 키 |
 
 ## 9. Codex 지시문
@@ -272,7 +273,7 @@
 | 10 | 시총 프록시 | 유니버스 규모 순위 | 주식수 × 가격 | `cache_misc/` | 월 | 미점검 | M5-9 표시 |
 | 11 | 분기 재무 보강 | 결측 보강 | yfinance quarterly, Alpha Vantage 무료 (하루 25회) | `cache_misc/` | 주 | 미점검 | M5-9 표시 |
 | 12 | Finnhub 피처 | forward PE 등 결측 대체 | Finnhub | `aggressive/state/finnhub/r1000_features.parquet` | 주 | 11/24 | M1-6 |
-| 13 | 과거 매크로 (ALFRED, 13개) | 엔진 과거 매크로 피처 (필수) | FRED/ALFRED | long-history 저장소 (Drive `long-history-v1`) | 매 거래일 | 수집 꺼짐, 미연결 → rebuild 차단 | M5-10, D13 |
+| 13 | 과거 매크로 (ALFRED, 13개) | 엔진 과거 매크로 피처 (필수) | FRED/ALFRED | long-history 저장소 (Drive `long-history-v1`) | 매 거래일 | LEGACY 수집 진행; 엔진용 4/13 관측·scoped 9개 부족, 호출부 미연결 | M5-10, D13 |
 | 14 | 현재 매크로 (FRED 15개 + CNN) | 최신 보고, A4 신호 | FRED API, CNN | `cache_macro/` | 매 거래일 | 4/20, DGS3MO 없음 | M5-5 |
 | 15 | 확장 매크로 (고용·은행·정부 현금흐름 등, 7절) | A4 연구, 피처 후보 | FRED/ALFRED, FiscalData | `data_pit/macro/series/`, `data_pit/fiscal/` | 시리즈 주기 | 대부분 없음 | M5-5, D11 |
 | 16 | A4 1차 원천 (H.4.1, H.8, NY Fed, BLS, UST, H.10) | A4 | 연준·NY Fed·BLS·재무부 원문 | Drive `research/macro_technical_evidence/v1/` | 매 거래일 | 12/05 정상, 표 변환 없음 | M5-5 |
@@ -287,3 +288,10 @@
 | 25 | SEC enriched 후보 replay 북 | AlphaOps vNext 선택 (필수) | 19~22 + `scored_latest` | `outputs/sec_enriched_candidate_replay/` | rebuild·일일 선택 시 | rebuild 의존 (6/23) | M2-1, M2-3 |
 
 기존 신선도 계약 도구 `tools/run_data_freshness_contract.py`는 이 중 가격(manifest `end` 기준), 일일 스냅샷, `data_pit/macro` 폴더, companyfacts(선택 필수 아님), Form4, 13F, ETF 보유만 본다. 13번 long-history 저장소와 14번 `cache_macro`는 보지 않는다. M5-9는 이 도구를 확장한다 (새로 만들지 않는다).
+
+## 적용 검토에서 추가한 경계
+
+- #866 신선도 보드는 진단 전용이다. common_coverage_end의 명시적 null·잘못된 날짜를 manifest end로 대체해 준비 완료로 만들지 않고, 미래 관측을 OK로 표시하지 않는다.
+- #867 universe 일일 갱신은 최신 완료 거래일을 기준으로 검증한다. 분할·배당 전체 교체 응답에서 기존 날짜가 하나라도 빠지면 기존 파일을 보존하고 해당 종목을 실패로 남긴다.
+- 전체 universe 신규 수집·Drive 쓰기·관리형 Source YAML 변경은 이 문서 수정으로 실행되지 않는다. 기존 owner·권리·한도·pin 전환 계약을 따른다.
+- 기존 검증된 입력의 필수/선택 구분을 이 문서의 목표 커버리지(98%/80%)로 바꾸지 않는다. 수치 목표는 진단이며 공식 적격성 관문은 기존 계약이다.

@@ -4,6 +4,43 @@
 > 앞으로의 지시는 `docs/CODEX_LONGTERM_PROMPT_20261206.md`(중장기 명령 프롬프트), 진행표는 `WORKBOARD.md`다.
 > 수치 출처 표기: "현행(편향 포함)"은 기존 백테스트, "Clean v2"는 아직 없음, "forward 모의"는 아직 없음.
 
+## V11 인계 재검토와 적용 범위 — 12/06 ChatGPT
+
+현재 공통 재개점은 #448→#670이다. WORKBOARD·STATUS는 보조 자료이며 문서 병합으로 기존 운영 권한을 변경하지 않는다.
+검토 기준 master `f25d8e30795ca111ef6666b03cb3dbccccca8f93`, Claude 문서 원본 #864 `29694a33e8e45c8abb76e296e74ebb9378c16906`.
+기존 [R3](https://github.com/wscha231/r1000-quant-engine/issues/670#issuecomment-7449390233) 및 [MCK 증분](https://github.com/wscha231/r1000-quant-engine/issues/670#issuecomment-7449905743)을 읽었으며 그 원본의 재수집·전체 재검증은 반복하지 않았다.
+
+### 이번 교정
+
+- #670 동결/대체 및 수동 프롬프트 복사를 제거하고 기존 재개점·원본 증거·owner를 유지했다.
+- A3→ER→A5·Context와 다음 실행 소비를 H5 이후의 선택 과제에서 현재 V11 P0/P1로 복구했다.
+- 첫 rebuild gate 강등, 필수 입력·불명확한 권리의 Tier B 성공, 오래된 점수/가격의 무조건 대체 지시를 제거했다.
+- 새 macro Registry와 강제 워크플로 개수 기준을 제거했다. 기존 Reader·시리즈 정의·예약·pin·검증을 재사용한다.
+- D1~D11은 과거 승인 보고를 보존하고 원문 범위를 확인하도록 했다. D12~D16 일괄 승인, 월간 Fullrun·장부 genesis·Champion 자동 승격을 추론하지 않는다.
+- FRED는 LEGACY 수집·HYBRID_AUTO 제한·엔진용 scoped 결측·호출부 미연결을 구분했다. 8-K 접수시각은 실제 실적발표시각과 구분했다.
+
+### 코드 PR 검토 (최초 관측; 전환 전 최신 상태 재조회)
+
+| PR | 검토 head | 확인된 범위 |
+|---|---|---|
+| #864 | `29694a33e8e45c8abb76e296e74ebb9378c16906` | 위 문서 충돌을 실제 본문에서 교정. 병합·운영 승인과 별도 |
+| #865 | `424f7502de2a2aed53cf2acc6a7a002d425e9eb4` | 기술 CI 통과. VIXCLS 연구 proxy는 Native A4·권리·학습 적격성의 대체 증거가 아님 |
+| #866 | `a1e6361a56d8b9379d1e841fbf9c36f656240327` | hash 수정만으로 충분하지 않음. 명시적 null 공통 기준일의 준비도 오판 및 미래 관측 신선도 반례를 별도 수정 대상으로 확인 |
+| #867 | `57db9fa57cbfdc6c55e10b090bd253ca793d461a` | 기술 CI 통과 상태에서도 일일 갱신 생략과 불완전한 기업행동 재수신에 의한 과거 행 손실을 재현. 별도 최소 수정 대상 |
+
+네 PR 모두 최초 확인 때 draft이고 `review_complete`는 현재-head Codex evidence·maintainer attestation 미충족이었다.
+기술 CI 통과를 리뷰 완료로 기록하지 않는다. 이 문서의 교정은 운영 데이터 복구·실제 수익률 개선·소비 ACK가 아니다.
+코드 수정 결과와 최종 SHA·테스트·readback은 #670의 해당 task checkpoint와 각 PR에 기록한다.
+
+### 재사용할 교훈
+
+1. 문서도 실행 권한과 데이터 판정을 바꿀 수 있다. 기존 Control Room·P0·gate를 제거하는 문장은 문서 전용 PR에서도 실질적으로 검토한다.
+2. hash 갱신과 CI success는 의미 검증의 대체물이 아니다. null/future 입력과 가격 교체의 부분 응답은 정상 fixture와 별도 반례로 확인한다.
+3. 서로 다른 보관 원본을 '중복 14GB'로 부르기 전에 hash·참조·PIT vintage를 확인한다. 최신 두 사본만 남기는 규칙은 적용하지 않는다.
+4. 아래 보고서는 Claude의 역사 보고로 보존한다. 승인·완료·CI·데이터 시점은 현재 검증 재개점에서 다시 확인한다.
+
+---
+
 ## 1. 한 줄 요약
 
 시스템은 기능이 모자라서가 아니라 끝까지 연결된 루프가 6/23 이후 한 번도 다시 돌지 않아서 멈춰 있다. 오늘은 원인 진단, 완성 계획(M0~M7), 결합 설계, 데이터 점검을 끝냈다. 사용자 승인(D1~D11)을 받은 뒤 데이터 계층 1단계 중 3개 작업을 draft PR로 올렸다 (#865·#866·#867).
@@ -135,16 +172,16 @@
 | M1-5 추정치 잡 | BLOCKED | D15 (소유자 복구 실행) |
 | M5-4 일일 잡 연결, M5-5·M5-7 YAML | 대기 | D14 (A1 control 재발급) |
 
-## 5. 사용자 결정 현황
+## 5. Claude 세션의 당시 결정 보고 (원문·유효 범위 확인 필요)
 
 | ID | 내용 | 권장 | 상태 |
 |---|---|---|---|
-| D1~D11 | 새 forward 장부, fullrun 승인 방식, 가격 소스, 관문 3단계, 동결, 이메일 제거, Clean v2 기준선, 유료 데이터 조사, A4 장애 시 hold, 데이터 계층 먼저, 확장 매크로 수집 | — | 승인 (12/06) |
-| D12 | Drive companyfacts.zip 중복 사본(10개 이상, 약 14GB) 정리 | 예 | 질문 중 |
-| D13 | 엔진 9개 시리즈 scoped ALFRED 요청 1건 (요청 내용은 에이전트, 실행 승인은 사용자) | 예 | 질문 중 |
-| D14 | `free_data_daily_update.yml` 변경 + A1 control 1회 재발급 | 예 | 질문 중 |
-| D15 | 추정치 잡 소유자 복구 실행 1회 | 예 | 질문 중 |
-| D16 | long-history exit 2를 Tier B 성공 처리 + SEC 재시도 + 시간 제한 180분 | 예 | 질문 중 |
+| D1~D11 | 당시 Claude가 승인으로 기록한 범위 | — | HISTORICAL_APPROVAL_REPORTED. 원문 대상·권한·유효기간을 확인하고 기존 유효 승인은 재사용 |
+| D12 | Drive companyfacts.zip 중복 사본(10개 이상, 약 14GB) 정리 | WORKBOARD의 범위별 검토 적용 | 당시 질문·현행 승인은 별도 |
+| D13 | 엔진 9개 시리즈 scoped ALFRED 요청 1건 (요청 내용은 에이전트, 실행 승인은 사용자) | WORKBOARD의 범위별 검토 적용 | 당시 질문·현행 승인은 별도 |
+| D14 | `free_data_daily_update.yml` 변경 + A1 control 1회 재발급 | WORKBOARD의 범위별 검토 적용 | 당시 질문·현행 승인은 별도 |
+| D15 | 추정치 잡 소유자 복구 실행 1회 | WORKBOARD의 범위별 검토 적용 | 당시 질문·현행 승인은 별도 |
+| D16 | long-history exit 2를 Tier B 성공 처리 + SEC 재시도 + 시간 제한 180분 | WORKBOARD의 범위별 검토 적용 | 당시 질문·현행 승인은 별도 |
 | — | FRED 키 재발급 + secret `FRED_API_KEY` 갱신 | 즉시 | 사용자 작업 |
 | M2-6 | rebuild 단계 분리·체크포인트 | — | 사용자 보류 |
 
@@ -153,4 +190,4 @@
 - **수치 기대**: Clean v2 결과가 35%/50%보다 크게 낮을 수 있다. 그래도 측정한 그대로 보고하는 것이 목적이다. 과거 수치를 되찾으려는 튜닝은 금지다.
 - **동결 유지**: 새 레인·계약·워크플로를 만들고 싶은 압력이 생기면 오늘 진단의 근본 원인(1.4절 7가지)을 다시 읽는다.
 - **고정 파일**: 3.4의 세 가지 고정 메커니즘 때문에 작은 수정도 다른 수집을 멈출 수 있다. 파일을 바꾸기 전에 세 곳(`PIN_PATHS`, `AUTO_PINS`, `pr_reuse_catalog.json`)을 확인한다.
-- **진짜 OOS**: forward 모의 장부뿐이다. genesis(M3-3)가 늦어질수록 실제 검증 기간이 짧아진다.
+- **독립 검증(원안 교정)**: 사전 동결한 cohort·모델·정책과 미소비 미래 구간의 Forward Test를 시작한다. 새 Paper genesis는 필수조건이나 독립성의 충분조건이 아니며 역사 replay·연구 forward·Paper·Actual을 구분한다.

@@ -1,6 +1,7 @@
 # 하이브리드 엔진 설계서 — 구 엔진 × 신규 엔진 결합, 누수 감사, A4 위험·현금, 자동 운용, 깨끗한 백테스트 (2026-12-06)
 
-- 상위 계획: `docs/SYSTEM_COMPLETION_PROPOSAL_20261206.md` §8. 진행판: `WORKBOARD.md`.
+- 적용 권위: 사용자 V11과 #448→#670 최신 검증 재개점. 이 문서는 기존 경로를 비교한 연구 설계이며 새 엔진·운영정책 승인 문서가 아니다. 진행판: `WORKBOARD.md`.
+- 아래 역사 수치·경로 진단은 Claude의 12/06 관측이며 전체 데이터·현재 투자성과로 확대하지 않는다. §3~§7은 V11 인계 검토에 맞춰 정정했다.
 - 운영 방향 (사용자 지정):
   1. 가장 높은 수익률
   2. 위험 감지 시 A4로 일정 수준의 현금 보유와 종목 교체
@@ -23,9 +24,9 @@
 | 교체·보유 | 순위 기반 EXIT_REPLACE. 6월 분석에서 조기 매도 누수 확인 (126일 초과수익 +8.4%를 놓침, 365일 이상 보유 0%) | A5의 보유 vs 교체 순비용 비교 (#847), leader persistence 제안 |
 | 체결·회계 | next-close 체결, 25bps, broker-ledger replay | append-only 장부, 세션별 멱등, 정확한 종가 계약 |
 | 검증 | 전 구간 백테스트 + ship gate (ΔCAGR 기준) + OOS 2024-07~ | purge/embargo, 라벨 성숙, 전체 분모, 독립 리뷰, 다중검정 관문 |
-| 현재 산출 | 6/23 이후 재실행 불가 (fullrun 관문) | 산출 0. ER 학습 행 27개 vs 최소 200개, A4는 DATA_BLOCKED |
+| 현재 산출 | 6/23 이후 재실행 불가 (fullrun 관문) | 현재 승인 ER 미완료. 기존 부분 연구·원본·정식 학습 결측은 #670 최신 분모와 evidence로 확인 |
 | 강점 | 끝까지 연결됨, 빠름, 신호 폭이 넓음, 자동화된 무료 데이터 | PIT 규율, 출처 검증, 정직한 평가, 노출과 선택의 분리, 교체 경제성 |
-| 약점 | 선택 편향 (§2), 재현성, 거대 단일 파일 | 과도한 절차, fail-closed가 운용을 정지시킴, 사람 승인 의존 |
+| 약점 | 선택 편향 (§2), 재현성, 거대 단일 파일 | 적격 입력과 실제 소비 연결 미완료. 불필요한 반복 검증을 줄이되 필수 fail-closed·기존 승인 계약은 유지 |
 
 ---
 
@@ -45,7 +46,7 @@
 - "치팅"이라 부를 직접 누수(B7)는 대부분 고쳐졌다.
 - 그러나 선택 편향 B1~B5가 남아 있어, **6월의 35%/50%는 과대평가됐을 가능성이 높다.**
 - 8/1 수치(21%/-40%)도 B1~B3을 포함하므로, 깨끗한 값은 측정해 봐야 안다.
-- 실제 성과의 유일한 완전 독립 증거는 **앞으로의 forward 모의 장부**다. 과거 데이터는 이미 모두 여러 번 봤다.
+- 반복 사용한 과거 구간을 새로운 독립 OOS로 부를 수 없다. **사전 동결한 cohort·모델·정책과 미소비 미래 구간의 Forward Test**를 별도로 보존한다. 새 Paper genesis만으로 독립성이 생기지 않으며 연구용 forward, Paper, Actual 성과를 구분한다.
 
 ---
 
@@ -53,8 +54,8 @@
 
 1. **"구 엔진의 실행 기계 + 신규 엔진의 검증 규율"로 결합한다.** 두 엔진의 백테스트 결과 중 좋은 쪽을 고르는 방식은 B4를 반복할 뿐이다.
 2. **측정이 먼저다.** 깨끗한 하네스(§7) 없이 모듈을 더하면 기여도를 알 수 없다.
-3. **모듈을 하나씩 더하고, 각각 사전 등록된 비교(최대 3~5개 안)로 기여도를 잰다 (ablation).** 선택은 nested walk-forward 규칙으로 하고, 최종 확인은 forward 모의 장부로 한다.
-4. **실패한 입력은 그 모듈만 멈추게 한다.** 챔피언 루프는 계속 돈다 (Tier B).
+3. **모듈을 하나씩 더하고, 각각 사전 등록된 비교(최대 3~5개 안)로 기여도를 잰다 (ablation).** 선택은 사전 고정한 nested walk-forward 규칙으로 연구하고, 별도로 동결한 Forward Test에서 검증한다. Paper 장부 사용 여부와 실제 실행 승인은 구분한다.
+4. **실패한 입력에 의존하는 소비를 차단한다.** 독립적인 적격 연구·진단은 계속할 수 있다. 필수 데이터의 누락·stale·권리·PIT·hash 실패를 경고로 낮추거나 오래된 입력으로 Champion을 계속 실행하지 않는다.
 
 ---
 
@@ -62,15 +63,15 @@
 
 | 모듈 | 가져올 곳 | 재사용할 기존 코드 | 일일 산출물 | 입력이 없을 때 |
 |---|---|---|---|---|
-| DATA | 구 (무료 자동) + 신 A1 (검증 규칙만) | `free_data_daily_update.yml`, `tools/build_replay_price_cache.py`, FRED 수집 | `data_manifest.json` (기준일, 소스별 커버리지 %, quality_flags) | 이전 값 사용 + 플래그 |
-| UNIVERSE | 신 원칙 + 신규 구현 | `tools/collect_alphavantage_listing_status.py`, SEC companyfacts 주식수, `tools/build_pit_membership_by_month.py` | `universe_<date>.csv` | 직전 월 유니버스 |
-| ALPHA | 구 ML 앙상블 | `r1000_pipeline.train_walkforward` / scoring | `scores_<date>.csv` | 직전 점수 (최대 35일), 이후 BLOCKED |
+| DATA | 기존 무료 경로 + 적격 A1 원본/검증 | `free_data_daily_update.yml`, `tools/build_replay_price_cache.py`, FRED 수집 | `data_manifest.json` (기준일, 소스별 커버리지 %, quality_flags) | 원본 보존·결측 표시. 필수 소비는 차단 |
+| UNIVERSE | 신 원칙 + 신규 구현 | `tools/collect_alphavantage_listing_status.py`, SEC companyfacts 주식수, `tools/build_pit_membership_by_month.py` | `universe_<date>.csv` | 당시 적격성·유효기간이 검증된 범위만 사용 |
+| ALPHA | 구 ML 앙상블 | `r1000_pipeline.train_walkforward` / scoring | `scores_<date>.csv` | 기존 승인 만료·현재성 계약으로 판정. 임의 35일 허용 금지 |
 | RISK (A4) | 신 정식 위기 정책 (상태 전이·노출·선택 매도) | `tools/run287_crisis_policy.py`, 일일 피처 `tools/run_crisis_signal_builder.py`, 적용 `tools/build_crisis_governed_target_books.py` | `risk_state.json` (§5) | 데이터 장애 처리는 D9 (제안: 현재 노출 유지, 신규 매수만 차단) |
-| PORTFOLIO | 구 vNext 정책 | `tools/build_operating_target_books.py` | `target_main.csv`, `target_concentrated.csv` | 직전 목표 유지 |
-| ROTATION | 신 A5 교체 경제성 + leader persistence | `tools/a5_model_portfolio.py`, `research/multi_asset_v1/decisions.py` (#847 보유 vs 자발적 교체 비교) | 교체 후보표 (보유 vs 교체 순기대효익) | 순위 기반 기본 규칙 |
-| LEDGER | 구 회계 + 신 장부 규율 | `tools/run_daily_simulated_fill_ledger.py` | 장부 스냅샷 + NAV | 자동 순차 복구 (5세션 이하) |
+| PORTFOLIO | 구 vNext 정책 | `tools/build_operating_target_books.py` | `target_main.csv`, `target_concentrated.csv` | 장부는 보존하고 승인된 기존 정책만 적용. 새 목표 생성 금지 |
+| ROTATION | 신 A5 교체 경제성 + leader persistence | `tools/a5_model_portfolio.py`, `research/multi_asset_v1/decisions.py` (#847 보유 vs 자발적 교체 비교) | 교체 후보표 (보유 vs 교체 순기대효익) | 순위만으로 교체하지 않음. 검토 순효익이 없으면 제안 차단 |
+| LEDGER | 구 회계 + 신 장부 규율 | `tools/run_daily_simulated_fill_ledger.py` | 장부 스냅샷 + NAV | accepted frontier·멱등성·명시 승인 범위의 기존 복구만 허용 |
 | EVAL | 구 replay + 신 규율 | `tools/run_broker_ledger_replay.py` | 월간 공식 metrics | — |
-| CHALLENGER | 신 ER, A3 | `run_run287_expected_return_challenger.py`, A3 packet | shadow 목표 북 | shadow만 쉼 |
+| A3→ER→A5 / Context | 기존 기업평가·ER·배분 경로 | `run_run287_expected_return_challenger.py`, A3 packet, `a5_model_portfolio.py` | 검토 연구 제안·Context와 A6 근거 (P0/P1) | 공식 ER·비중은 null/차단, 독립 연구만 계속 |
 
 ---
 
@@ -89,18 +90,18 @@
 **단일 출력** `risk_state.json` (매 거래일). 정식 정책 출력의 얇은 투영이며 새 계산을 넣지 않는다:
 `{date, state, exposure_cap(=target_equity_weight), new_entry_mode(=block_new_buys), reentry_score, confidence, inputs_used[], inputs_missing[](=missing_components)}`
 
-**입력 (모두 무료, 자동)**
+**입력 후보 (가격·권리·시점·사용 목적을 원본 계약으로 확인)**
 
 | 축 | 시리즈 | 소스 |
 |---|---|---|
 | 추세·낙폭 | SPY, QQQ 종가 (50/200일선, 고점 대비 낙폭) | 기존 가격 캐시 |
 | 변동성 | VIX (^VIX), 가능하면 VIX3M | yfinance |
-| 신용 | HY OAS (`BAMLH0A0HYM2`), IG OAS (`BAMLC0A0CM`) | FRED (`FRED_API_KEY` 이미 있음) |
+| 신용 | HY OAS (`BAMLH0A0HYM2`), IG OAS (`BAMLC0A0CM`) | FRED 접근키와 별개로 시리즈 원권리자·용도·가용시각 검증 필요 |
 | 금리 충격 | DGS10, DGS3MO | FRED |
 | 유동성 | WALCL, RRPONTSYD, WDTGAL, DXY | FRED / yfinance |
 | 폭 (breadth) | 유니버스 중 200일선 위 비율 | 가격 캐시에서 계산 |
 
-과거 검증에는 ALFRED vintage를 쓴다 (A4의 `a4_rtdsm_*`, `long_history_lake.project_alfred_asof` 재사용).
+과거 검증에는 용도별로 적격한 기존 ALFRED/원기관 vintage Reader를 재사용한다. 빈티지 존재만으로 모델 학습권·역사 PIT를 승인하지 않는다. 현재 FRED VIXCLS 대체 진단(#865)은 Native A4 적격 입력이나 공식 ER의 복구 증거가 아니다.
 
 **상태와 노출 (정식 정책 값 그대로, 재최적화 전)**
 
@@ -114,7 +115,7 @@
 | 데이터 장애 / DEGRADED_DATA | **현행: 60%로 축소.** 제안(D9): 현재 노출 유지 | 차단 | 제안: 축소 없음 |
 
 - **전이 규칙 (정식 정책)**: 정상에서 주의·방어로 갈 때는 2거래일 연속 확인이 필요하고, 위기는 즉시 들어간다. 방어·위기에서 풀릴 때는 재진입 점수 0.40 / 0.60 / 0.75를 따라 노출을 단계적으로 늘린다.
-- **데이터 장애 (D9)**: 정식 정책은 핵심 입력이 없으면 시장 위험과 무관하게 주식을 60%로 줄인다 (현금 40%). 이 설계는 "데이터 장애는 위험 감지가 아니다"로 보고 현재 노출 유지 + 신규 매수 차단을 제안한다. 옵션(`degraded_data_mode`: `derisk` 기본값 / `hold`)으로만 넣고, D9 결정 후에 기본값을 바꾼다.
+- **데이터 장애 (D9)**: 정식 정책은 핵심 입력이 없으면 시장 위험과 무관하게 주식을 60%로 줄인다 (현금 40%). 이 설계는 "데이터 장애는 위험 감지가 아니다"로 보고 현재 노출 유지 + 신규 매수 차단을 제안한다. 옵션 변경안은 연구로 비교하고, 원문 범위가 확인된 D9 및 해당 정책의 정확한 검토·승인 후에만 기본값을 변경한다. 데이터 장애를 정상 위험 상태로 만들지 않는다.
 - **임계값**: v1은 고정 모드 임계값을 쓴다 (conservative 0.30/0.50/0.70, aggressive 0.20/0.40/0.60). `outputs/long_crisis_learning/best_thresholds.json`(learned 모드)은 전 구간에서 고른 값이면 B4 편향이므로, nested로 다시 학습하기 전에는 쓰지 않는다.
 - **종목 교체**: v1의 교체는 "깨진 종목부터 줄이기"까지다. 줄인 자리를 더 강한 후보로 채우는 교체(현금 대신 교체)는 A5 보유 vs 교체 경제성과 함께 M6에서 사전 등록 실험으로 다룬다.
 - **과거 실패 반영**: 고정 북에 일괄 방어를 적용한 오버레이는 CAGR 33.5% → 22.7%로 과잉 방어였다. 정식 정책의 선택 매도와 단계적 재진입이 그 대안이며, M3-2 비교에서 직접 확인한다.
@@ -129,19 +130,17 @@
 
 ---
 
-## 6. 자동 운용 설계
+## 6. 자동 운용 연결
 
-| 주기 (KST) | 작업 | 산출 |
-|---|---|---|
-| 매 거래일 07:30 (미국 마감 후) | 데이터 갱신 → A4 피처 갱신 (`run_crisis_signal_builder`) → 신선도 검사 → `risk_state` → 점수 갱신 → 목표 북 → 직전 결정분 next-close 체결 → NAV | `STATUS.md`, Telegram 요약, Drive 장부 |
-| 주 1회 (토) | Form4, ETF, estimates 갱신, 교체 리뷰 리포트, 연구 모니터 | 주간 리포트 |
-| 월 1회 (첫 주말) | 모델 재학습·재스코어, 깨끗한 백테스트 재실행 (고정 스냅샷), 성과 리포트 | `official_metrics`, 하네스 결과 |
-| 분기 | 13F, 매니저 재선정, A3 리뷰 | 리서치 산출 |
+기존 2시간 A2·일일 CIO·수요일 연구/A8 예약과 기존 Actions를 재사용한다.
+이 문서의 시간표로 새 scheduler를 추가하거나 기존 Source·장부 소유자/한도를 변경하지 않는다.
+적격 데이터 완료 이벤트→코드 precheck→기존 연구 재사용→판단→A5/A6→제안/승인→결과 저장을 연결한다.
 
-- **멱등**: 모든 잡은 세션 날짜를 키로 하고, 같은 세션을 두 번 실행해도 결과가 같다.
-- **자기 복구**: 실패 다음 실행에서 누락 세션을 시간순으로 최대 5개까지 자동 처리한다 (새 장부 한정, D4). 그 이상이면 BLOCKED + 알림.
-- **신선도 SLA**: 가격 T+1 07:30, FRED 일간 T+1, SEC 공시 24시간. 미달이면 Tier B 플래그를 달고 진행한다.
-- **사람이 할 일**: 결정(승격, 정책 변경, 비용 지출)만. 데이터 수집마다 grant를 요구하지 않는다.
+- 동일 적격 입력은 `SKIP_UNCHANGED`; 만기·정정·촉매·source 실패는 해당 범위만 재검토한다.
+- 필수 신선도·권리·시점·hash 실패는 의존 소비를 차단한다. 독립 진단의 정상 종료와 데이터 적격성은 다른 상태다.
+- 오래된 장부는 accepted frontier를 보존한다. 새 genesis·자동 catch-up·월간 fullrun은 문서의 과거 승인 요약이 아닌 원문 범위와 실행 계약을 확인한다.
+- 월간 학습 자동화는 기본적으로 challenger 제안 준비까지다. 학습 실행·Target·승격 권한을 새로 부여하지 않는다.
+- 목표 북·장부·대외 발행은 기존 별도 승인 범위에서만 처리한다. 실제 source→decision→outcome과 다음 실행 소비 없이 운영 완료라고 표시하지 않는다.
 
 ---
 
@@ -161,8 +160,8 @@
 7. **다중검정 (B5)**: 실행한 trial 수를 기록하고 Deflated Sharpe Ratio, 백테스트 과적합 확률(PBO)을 보고한다.
 8. **비용**: 25bps + 슬리피지 민감도 (50/100bps), next-close 체결, 현금 이자.
 9. **재현성**: 입력 스냅샷 해시를 고정한다. 2회 실행 결과가 같아야 한다.
-10. **결과 표**: `현행(편향 포함)` / `B1 수정` / `B1~B3·B6 수정 (Clean 데이터)` / `+ B4 nested = Clean v2`. Main·Concentrated 각각 CAGR, MDD, Sharpe, 회전율, SPY 대비를 적고, Clean v2에는 DSR·PBO·trial 수를 더한다. 재학습이 필요한 열은 rebuild 2회로 묶는다 (D2c). **Clean v2가 새 공식 기준선이 된다 (D7).**
-11. **진짜 OOS**: forward 모의 장부 (genesis 이후). 과거 구간은 모두 개발 구간으로 표기한다.
+10. **결과 표**: `현행(편향 포함)` / `B1 수정` / `B1~B3·B6 수정 (Clean 데이터)` / `+ B4 nested = Clean v2`. Main·Concentrated 각각 CAGR, MDD, Sharpe, 회전율, SPY 대비를 적고, Clean v2에는 DSR·PBO·trial 수를 더한다. 재학습이 필요한 열은 rebuild 2회로 묶는다 (D2c). **Clean v2는 검증할 연구 기준선 후보이며 결과 기록, 공식 보고 기준선 교체, Champion 승격은 각각 분리한다. 정확한 결과·검토·원문 승인 없이 자동 변경하지 않는다.**
+11. **검증 분리**: 역사 replay의 개발·선택·holdout 사용 이력을 기록하고, AI 사전지식 편향과 반복 최적화 위험을 표시한다. 사전 동결 Forward Test는 별도로 평가한다. 새로운 장부만 만들었다고 독립 OOS가 성립하지 않는다.
 
 ---
 

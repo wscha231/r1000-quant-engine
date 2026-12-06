@@ -48,10 +48,12 @@
 - `tools/long_history_lake.py`의 `AUTO_PINS`가 이 워크플로, 저장소 도구, 그리고 `tools/run_data_freshness_contract.py`(PR #866이 수정) 등 30여 파일을 고정한다. HYBRID_AUTO 프로필이 켜질 때만 검사하므로 지금 LEGACY 예약 실행에는 영향이 없지만, 나중에 그 프로필을 쓰려면 다시 묶어야 한다(`auto_deployed_code_changed_NEEDS_REBIND`).
 - 같은 검사가 작업 시간 제한이 정확히 120분이기를 요구한다(`auto_whole_job_reservation_and_rerun_gate`). 시간 제한을 늘리면 HYBRID_AUTO 경로의 구조 검사와 충돌한다.
 
-## 5. 제안 (결정 필요: D16)
+## 5. V11 적용안 (D13·D16의 서로 다른 범위를 분리)
 
-1. 워크플로에서 exit 2를 Tier B로 다룬다: 도구 요약이 `remote_verified=true`이고 `study_recomputed_from_drive=true`이면 잡은 성공으로 끝내고 품질 상태와 공급자 실패 목록을 잡 요약에 적는다. 도구의 반환 규칙과 기존 테스트는 바꾸지 않는다. (D4 Tier B 원칙 적용)
-2. SEC 개별 다운로드의 연결 끊김(`IncompleteRead`, 연결 재설정)을 짧게 2회 재시도한다.
-3. 120분 문제: (a) 시간 제한을 180분으로 늘리고 HYBRID_AUTO 구조 검사의 120분 조건도 함께 바꾼다, 또는 (b) Drive 복원 횟수를 줄이는 구조 변경. (a)가 작고 빠르다. 둘 다 `AUTO_PINS` 파일 변경이다.
-4. D13 다시 묻기: 엔진 9개 시리즈의 scoped ALFRED 요청 1건. 요청 파일과 해시, 예상 호출 수는 Claude/Codex가 만들고, 실행 승인은 사용자가 남긴다.
-5. 호출부 연결(M5-10 4)은 4번이 끝나 9개 시리즈가 `alfred/`에 생긴 뒤에 소형 설정으로 검증한다.
+1. `PARTIAL`·`PARTIAL_COVERAGE`와 도구 exit 2는 보존한다. 별도의 진단 보고가 정상적으로 생성됐다는 사실을 표시할 수 있으나, `remote_verified`·연구 재계산만으로 source/PIT/학습/판단 적격성을 성공 처리하지 않는다. 이전 실패 실행도 재분류하지 않는다.
+2. SEC 일시적 전송 실패의 제한적 재시도는 별도 최소 수정으로 검토한다. 기존 총 예산·rate limit·timeout·완전한 응답 hash·실패 기록을 유지하고 transactional 전체 재실행은 하지 않는다.
+3. 120→180분 변경과 HYBRID_AUTO 구조 검사 완화는 자동 적용하지 않는다. 먼저 Drive 복원/검증 시간과 중복 I/O를 측정하고 기존 검증·원본을 유지하는 재사용안을 준비한다. 한도·pin 변경이 필요하면 정확한 diff와 비용·권한 범위를 검토한다.
+4. D13은 엔진 9개 시리즈의 기존 scoped 경로 요청 준비다. 현재 catalog·원본 Reader 재사용 여부, 시리즈별 기간·vintage·실제 가용시각·용도별 권리·호출 수·hash를 명시한다. API 접근 가능성이나 3년 반환 범위는 모델 학습권의 증거가 아니다. 소유자 승인 참조를 에이전트가 만들지 않는다.
+5. 실제 적격 원본이 있는 범위부터 기존 Lake 호출부를 소형 offline 재생으로 검증한다. 필수 13개 projection 부족은 명시적으로 차단하며 current 값을 역사 vintage로 대체하지 않는다. 이 작업 때문에 독립 P0 A1→A4·A3→ER→A5/Context를 미루지 않는다.
+
+현재 이 문서의 run·행 수·coverage는 Claude가 읽은 해당 실행의 관측 기록이다. 새 시리즈 수집, 실행 영수증 발행, 보호 profile 재결속 또는 Fullrun을 수행했다는 뜻이 아니다.
