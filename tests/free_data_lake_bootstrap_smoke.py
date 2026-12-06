@@ -15,6 +15,7 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
 import tools.run_free_data_lake_bootstrap as bootstrap  # noqa: E402
+from tools import build_replay_price_cache as replay_prices  # noqa: E402
 from tools.run_free_data_lake_bootstrap import run  # noqa: E402
 
 
@@ -116,6 +117,11 @@ def universe_bootstrap_args(root: Path, latest: Path, **overrides: object) -> ar
 def capture_commands(monkey_target: dict[str, list[list[str]]]):
     def fake_run_command(name: str, command: list[str], required: bool) -> bootstrap.CommandResult:
         monkey_target.setdefault(name, []).append(list(command))
+        if name == "price_cache":
+            write_bound_price_manifest(
+                Path(option_values(command, "--output-dir")[0]),
+                [Path(path) for path in option_values(command, "--books")],
+            )
         return bootstrap.CommandResult(
             name=name, command=command, exit_code=0, status="passed", required=required, stdout_tail=""
         )
@@ -132,6 +138,209 @@ def option_values(command: list[str], option: str) -> list[str]:
                     break
                 values.append(value)
     return values
+
+
+def write_bound_price_manifest(cache: Path, books: list[Path], *, missing: set[str] | None = None) -> dict:
+    cache.mkdir(parents=True, exist_ok=True)
+    tickers, _, _ = replay_prices.collect_book_tickers(books)
+    files = {}
+    for ticker in sorted(tickers - (missing or set())):
+        path = cache / replay_prices.px_cache_name(ticker)
+        pd.DataFrame(
+            {"Close": [100.0, 101.0], "Adj Close": [100.0, 101.0]},
+            index=pd.to_datetime(["2026-03-30", "2026-03-31"]),
+        ).to_parquet(path)
+        files[ticker] = {"file": path.name, "bytes": path.stat().st_size, "sha256": replay_prices.sha256_file(path)}
+    payload = {
+        "schema_version": "run287-replay-price-cache-manifest-v2",
+        "status": "already_cached", "failed_count": 0, "failed": [],
+        "ticker_count": len(tickers), "book_ticker_count": len(tickers),
+        "refresh_through_date": "", "cache_files": files,
+        "book_inputs": [{"path": str(book), "bytes": book.stat().st_size, "sha256": replay_prices.sha256_file(book)} for book in books],
+        "review_only": True, "production_mutation_allowed": False, "live_trading_enabled": False,
+    }
+    bootstrap.write_json(cache / bootstrap.REPLAY_PRICE_MANIFEST, payload)
+    return payload
+
+
+def coverage_fixture(root: Path) -> tuple[argparse.Namespace, list[Path], Path, dict]:
+    latest = root / "latest"
+    write_latest_run(latest)
+    args = universe_bootstrap_args(root, latest, price_mode="none")
+    books = bootstrap.target_book_paths(latest)
+    cache = Path(args.price_cache)
+    payload = write_bound_price_manifest(cache, books)
+    return args, books, cache, payload
+
+
+def coverage_for(args: argparse.Namespace, cache: Path, payload: dict, actions=None) -> dict:
+    bootstrap.write_json(cache / bootstrap.REPLAY_PRICE_MANIFEST, payload)
+    bootstrap.copy_price_manifest(cache, Path(args.data_root) / "data_raw/free/prices")
+    return bootstrap.build_coverage_audit(args, actions or [], bootstrap.latest_run_summary(Path(args.latest_run)))
+
+
+def test_coverage_binds_requested_books_not_directory_count() -> None:
+    with tempfile.TemporaryDirectory() as tmp:
+        args, books, cache, payload = coverage_fixture(Path(tmp))
+        for index in range(3):
+            pd.DataFrame({"Close": [10.0]}, index=pd.to_datetime(["2026-03-31"])).to_parquet(cache / f"unrelated{index}.parquet")
+        # Historical proxy data remains usable with unrelated files present;
+        # it does not certify today's close or historical PIT.
+        valid = coverage_for(args, cache, payload)
+        assert valid["readiness"] == "ready_for_proxy_replay", valid
+        assert valid["sources"]["prices"]["coverage_ratio"] == 1.0, valid
+        assert valid["sources"]["prices"]["cache_data_file_count"] == 4, valid
+        assert valid["sources"]["prices"]["verification"]["current_session_certified"] is False
+        required = cache / replay_prices.px_cache_name("NVDA")
+        required.unlink()
+        payload.update(status="blocked_missing_required_through_date", cache_files={}, refresh_through_exact_coverage=False)
+        invalid = coverage_for(args, cache, payload)
+        prices = invalid["sources"]["prices"]
+        assert invalid["readiness"] == "manifest_only", invalid
+        assert prices["required_target_book_ticker_count"] == 1 and prices["coverage_ratio"] == 0.0, prices
+        assert prices["status"] == "unverified", prices
+        assert prices["verification"]["missing_required_sample"] == ["NVDA"], prices
+
+
+def test_coverage_refuses_stale_book_or_changed_cache_bytes() -> None:
+    with tempfile.TemporaryDirectory() as tmp:
+        args, books, cache, payload = coverage_fixture(Path(tmp))
+        before = books[0].read_bytes()
+        books[0].write_bytes(before + b"\n")
+        result = coverage_for(args, cache, payload)
+        assert result["readiness"] == "manifest_only", result
+        assert "price_manifest_book_inputs_mismatch" in result["known_gaps"], result
+        books[0].write_bytes(before)
+        path = cache / replay_prices.px_cache_name("NVDA")
+        frame = pd.read_parquet(path)
+        frame.iloc[-1, 0] = 999.0
+        frame.to_parquet(path)
+        result = coverage_for(args, cache, payload)
+        assert result["readiness"] == "manifest_only", result
+        assert "price_manifest_or_cache_integrity_invalid" in result["known_gaps"], result
+
+
+def test_coverage_refuses_failed_dry_or_invalid_price_evidence() -> None:
+    with tempfile.TemporaryDirectory() as tmp:
+        args, books, cache, payload = coverage_fixture(Path(tmp))
+        for delta in ({"status": "dry_run"}, {"status": "blocked_missing_required_through_date"},
+                      {"failed_count": 1}, {"failed_count": None}, {"book_ticker_count": 2},
+                      {"book_inputs": []}, {"cache_files": []}):
+            result = coverage_for(args, cache, {**payload, **delta})
+            assert result["readiness"] == "manifest_only", (delta, result)
+        # Matching hashes of a Parquet containing no usable closes are still
+        # not price observations.
+        path = cache / replay_prices.px_cache_name("NVDA")
+        pd.DataFrame({"Close": [float("nan")], "Adj Close": [float("nan")]},
+                     index=pd.to_datetime(["2026-03-31"])).to_parquet(path)
+        payload["cache_files"]["NVDA"].update(bytes=path.stat().st_size, sha256=replay_prices.sha256_file(path))
+        result = coverage_for(args, cache, payload)
+        assert result["readiness"] == "manifest_only", result
+        assert result["sources"]["prices"]["verification"]["invalid_required_sample"] == ["NVDA"], result
+
+
+def test_coverage_keeps_explicit_session_checks() -> None:
+    with tempfile.TemporaryDirectory() as tmp:
+        args, books, cache, payload = coverage_fixture(Path(tmp))
+        payload.update(refresh_through_date="2026-03-31", refresh_through_exact_coverage=True,
+                       refresh_through_missing_tickers=[], refresh_through_ticker_count=1,
+                       refresh_through_exact_ticker_count=1)
+        assert coverage_for(args, cache, payload)["readiness"] == "ready_for_proxy_replay"
+        payload["refresh_through_date"] = "2026-04-01"
+        assert coverage_for(args, cache, payload)["readiness"] == "manifest_only"
+
+
+def test_coverage_requires_real_session_dates_and_price_values() -> None:
+    with tempfile.TemporaryDirectory() as tmp:
+        args, books, cache, payload = coverage_fixture(Path(tmp))
+        path = cache / replay_prices.px_cache_name("NVDA")
+        dated = pd.to_datetime(["2026-03-30", "2026-03-31"])
+        invalid_frames = [
+            pd.DataFrame({"Close": [100.0, 101.0], "Adj Close": [100.0, 101.0]}),
+            pd.DataFrame({"Close": [100.0, 101.0]}, index=[dated[0], dated[0]]),
+            pd.DataFrame({"Close": [True, True]}, index=dated),
+            pd.DataFrame({"Close": dated}, index=dated),
+            pd.DataFrame({"Close": pd.to_timedelta([1, 2], unit="D")}, index=dated),
+        ]
+        for frame in invalid_frames:
+            frame.to_parquet(path)
+            payload["cache_files"]["NVDA"].update(bytes=path.stat().st_size, sha256=replay_prices.sha256_file(path))
+            result = coverage_for(args, cache, payload)
+            assert result["readiness"] == "manifest_only", result
+            assert result["sources"]["prices"]["verification"]["invalid_required_sample"] == ["NVDA"], result
+
+
+def test_universe_never_follows_failed_or_partial_books() -> None:
+    original = bootstrap.run_command
+    try:
+        for exit_code, delta in ((2, {}), (0, {"failed_count": 1}),
+                                 (0, {"status": "dry_run"}), (0, {"cache_files": {}})):
+            with tempfile.TemporaryDirectory() as tmp:
+                args, books, cache, payload = coverage_fixture(Path(tmp))
+                args.price_mode = "universe"
+                payload.update(delta)
+                bootstrap.write_json(cache / bootstrap.REPLAY_PRICE_MANIFEST, payload)
+                calls: list[str] = []
+                def fake_run_command(name, command, required):
+                    calls.append(name)
+                    return bootstrap.CommandResult(name, command, exit_code,
+                                                   "failed" if exit_code else "passed", required, "")
+                bootstrap.run_command = fake_run_command
+                result = run(args)
+                assert calls == ["price_cache"], (exit_code, delta, calls)
+                assert result["coverage"]["readiness"] == "manifest_only", result
+                assert result["manifest"]["actions"][-1]["status"] == "skipped_unverified_target_books"
+    finally:
+        bootstrap.run_command = original
+
+
+def test_universe_cannot_hide_a_changed_book_cache_after_first_pass() -> None:
+    original = bootstrap.run_command
+    try:
+        with tempfile.TemporaryDirectory() as tmp:
+            args, books, cache, payload = coverage_fixture(Path(tmp))
+            args.price_mode = "universe"
+            calls: list[str] = []
+            def fake_run_command(name, command, required):
+                calls.append(name)
+                if name == "universe_price_cache":
+                    path = cache / replay_prices.px_cache_name("NVDA")
+                    frame = pd.read_parquet(path)
+                    frame.iloc[-1, 1] = 999.0
+                    frame.to_parquet(path)
+                return bootstrap.CommandResult(name, command, 0, "passed", required, "")
+            bootstrap.run_command = fake_run_command
+            result = run(args)
+            assert calls == ["price_cache", "universe_price_cache"], calls
+            assert result["coverage"]["readiness"] == "manifest_only", result
+            assert "price_manifest_or_cache_integrity_invalid" in result["coverage"]["known_gaps"]
+    finally:
+        bootstrap.run_command = original
+
+
+def test_optional_broad_failure_preserves_verified_book_scope() -> None:
+    original = bootstrap.run_command
+    try:
+        for broad_rc in (0, 2):
+            with tempfile.TemporaryDirectory() as tmp:
+                args, books, cache, payload = coverage_fixture(Path(tmp))
+                args.price_mode = "universe"
+                def fake_run_command(name, command, required):
+                    rc = broad_rc if name == "universe_price_cache" else 0
+                    if name == "universe_price_cache":
+                        bootstrap.write_json(cache / bootstrap.UNIVERSE_PRICE_MANIFEST,
+                                             {"status": "completed", "failed_count": 1})
+                    return bootstrap.CommandResult(name, command, rc, "failed" if rc else "passed", required, "")
+                bootstrap.run_command = fake_run_command
+                result = run(args)
+                prices = result["coverage"]["sources"]["prices"]
+                assert result["coverage"]["readiness"] == "ready_for_proxy_replay", result
+                assert prices["verification"]["scope"] == "target_books_only", prices
+                assert prices["universe_refresh"]["failed_count"] == 1, prices
+                assert prices["universe_refresh"]["coverage_verified"] is False, prices
+                assert any("broad universe refresh incomplete" in gap for gap in result["coverage"]["known_gaps"])
+    finally:
+        bootstrap.run_command = original
 
 
 def test_universe_price_mode_runs_books_then_universe() -> None:
@@ -181,6 +390,8 @@ def test_universe_price_mode_without_universe_skips_second_pass() -> None:
     actions = payload["manifest"].get("actions") or []
     statuses = {row.get("name"): row.get("status") for row in actions if isinstance(row, dict)}
     assert statuses.get("universe_price_cache") == "skipped_missing_universe", statuses
+    assert payload["coverage"]["readiness"] == "ready_for_proxy_replay", payload
+    assert payload["coverage"]["sources"]["prices"]["verification"]["scope"] == "target_books_only"
 
 
 def test_universe_extra_tickers_cover_engine_macro_prices() -> None:
@@ -195,6 +406,14 @@ def main() -> int:
     test_universe_price_mode_runs_books_then_universe()
     test_universe_price_mode_without_universe_skips_second_pass()
     test_universe_extra_tickers_cover_engine_macro_prices()
+    test_coverage_binds_requested_books_not_directory_count()
+    test_coverage_refuses_stale_book_or_changed_cache_bytes()
+    test_coverage_refuses_failed_dry_or_invalid_price_evidence()
+    test_coverage_keeps_explicit_session_checks()
+    test_coverage_requires_real_session_dates_and_price_values()
+    test_universe_never_follows_failed_or_partial_books()
+    test_universe_cannot_hide_a_changed_book_cache_after_first_pass()
+    test_optional_broad_failure_preserves_verified_book_scope()
     print("free data lake bootstrap smoke passed")
     return 0
 

@@ -965,37 +965,17 @@ def rollback_price_cache_transaction(
     price_cache_transaction_journal(output_dir).unlink(missing_ok=True)
 
 
-def verify_installed_price_cache_transaction(
-    transaction: dict[str, Any],
-) -> None:
-    validate_price_cache_transaction(transaction)
-    output_dir = transaction["output_dir"]
-    manifest_payload: dict[str, Any] | None = None
-    price_records: list[dict[str, Any]] = []
-    for record in transaction["records"]:
-        destination = transaction_record_path(
-            output_dir,
-            record["destination"],
-        )
-        require_file_identity(
-            destination,
-            expected_sha256=record["staged_sha256"],
-            expected_bytes=record["staged_bytes"],
-            label="price_cache_committed_file",
-        )
-        if record["kind"] == "manifest_json":
-            try:
-                manifest_payload = json.loads(
-                    destination.read_text(encoding="utf-8")
-                )
-            except Exception as exc:
-                raise ValueError(
-                    "price_cache_committed_manifest_unreadable"
-                ) from exc
-        else:
-            price_records.append(record)
-    if manifest_payload is None:
-        return
+def verify_price_cache_manifest(
+    output_dir: Path,
+    manifest_payload: dict[str, Any],
+) -> dict[str, dict[str, Any]]:
+    """Read-only replay of the existing manifest/file integrity contract.
+
+    Exact-session checks remain conditional on the manifest's explicit date.
+    This verifies bytes, not source rights, historical PIT or operating scope.
+    """
+    if not isinstance(manifest_payload, dict):
+        raise ValueError("price_cache_manifest_contract_invalid")
     if (
         manifest_payload.get("schema_version")
         != "run287-replay-price-cache-manifest-v2"
@@ -1072,6 +1052,41 @@ def verify_installed_price_cache_transaction(
                 raise ValueError(
                     f"price_cache_manifest_exact_close_missing:{ticker}"
                 )
+    return manifest_files
+
+
+def verify_installed_price_cache_transaction(
+    transaction: dict[str, Any],
+) -> None:
+    validate_price_cache_transaction(transaction)
+    output_dir = transaction["output_dir"]
+    manifest_payload: dict[str, Any] | None = None
+    price_records: list[dict[str, Any]] = []
+    for record in transaction["records"]:
+        destination = transaction_record_path(
+            output_dir,
+            record["destination"],
+        )
+        require_file_identity(
+            destination,
+            expected_sha256=record["staged_sha256"],
+            expected_bytes=record["staged_bytes"],
+            label="price_cache_committed_file",
+        )
+        if record["kind"] == "manifest_json":
+            try:
+                manifest_payload = json.loads(
+                    destination.read_text(encoding="utf-8")
+                )
+            except Exception as exc:
+                raise ValueError(
+                    "price_cache_committed_manifest_unreadable"
+                ) from exc
+        else:
+            price_records.append(record)
+    if manifest_payload is None:
+        return
+    manifest_files = verify_price_cache_manifest(output_dir, manifest_payload)
     for record in price_records:
         entry = manifest_files.get(record["destination"])
         if (

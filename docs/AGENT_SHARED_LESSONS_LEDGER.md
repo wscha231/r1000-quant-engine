@@ -1,5 +1,19 @@
 # Agent Shared Lessons Ledger
 
+### 2026-12-06 — Count bound book prices before expanding a shared cache
+
+- A cache directory containing only unrelated Parquet files satisfied the
+  old book-count readiness check, even when its manifest recorded a blocked
+  collection. Derive the denominator from the actual book bytes and replay
+  the producer's manifest/file integrity checks at the consuming bootstrap.
+- A zero subprocess exit can coexist with failed downloads. Verify the book
+  manifest before starting broad collection and again after it; preserve
+  failed-attempt evidence and refuse a shared-file hash changed by stage two.
+  Keep an optional broad failure separate from verified book availability;
+  reject numeric row indexes and temporal/boolean values as price evidence.
+  Historical proxy availability remains separate from an exact current close,
+  authenticated lifecycle/source admission and a completed daily operation.
+
 ### 2026-12-05 — Test the complete reviewed Source-to-A4 price path
 
 - Account for the complete 608-member roster as 606 observed members and two

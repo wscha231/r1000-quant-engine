@@ -237,6 +237,114 @@ def price_cache_data_file_count(cache_dir: Path) -> int:
     return sum(1 for path in cache_dir.glob("*.parquet") if path.is_file())
 
 
+def target_book_paths(latest_run: Path) -> list[Path]:
+    reports = latest_run / "reports"
+    return [reports / "main_monthly_weights.csv", reports / "concentrated_strategy_holdings.csv"]
+
+
+def bound_price_coverage(
+    books: list[Path],
+    cache_dir: Path,
+    manifest_path: Path,
+    actions: list[CommandResult],
+) -> dict[str, Any]:
+    """Verify the requested book set; unrelated cache files are inventory only."""
+    if str(REPO_ROOT) not in sys.path:
+        sys.path.insert(0, str(REPO_ROOT))
+    from tools import build_replay_price_cache as prices
+
+    blockers: list[str] = []
+    payload = read_json(manifest_path, {})
+    if not isinstance(payload, dict):
+        payload = {}
+    required: set[str] = set()
+    try:
+        if not books or any(not book.is_file() for book in books):
+            raise ValueError("target_books_missing")
+        for book in books:
+            frame = prices.read_csv(book)
+            if frame.empty or "ticker" not in frame.columns:
+                raise ValueError("target_book_rows_missing_or_invalid")
+        required, _, _ = prices.collect_book_tickers(books)
+        if not required:
+            raise ValueError("target_book_tickers_missing")
+    except Exception:
+        blockers.append("target_books_missing_or_invalid")
+
+    # A previous good manifest cannot erase a failed action in this attempt.
+    if any(action.name == "price_cache"
+           and (action.exit_code != 0 or action.status != "passed") for action in actions):
+        blockers.append("price_action_not_successful")
+    if type(payload.get("failed_count")) is not int or payload["failed_count"] != 0 or payload.get("failed"):
+        blockers.append("price_manifest_has_failed_or_unknown_downloads")
+    if type(payload.get("book_ticker_count")) is not int or payload["book_ticker_count"] != len(required):
+        blockers.append("price_manifest_book_count_mismatch")
+
+    inputs = payload.get("book_inputs")
+    books_verified = isinstance(inputs, list) and len(inputs) == len(books)
+    if books_verified:
+        for book in books:
+            # Absolute workspace prefixes change when retained bytes are
+            # restored. Bind each unique canonical book name and its bytes.
+            entries = [entry for entry in inputs if isinstance(entry, dict)
+                       and str(entry.get("path") or "").replace("\\", "/").rsplit("/", 1)[-1] == book.name]
+            if (len(entries) != 1 or not book.is_file()
+                    or entries[0].get("sha256") != prices.sha256_file(book)
+                    or type(entries[0].get("bytes")) is not int
+                    or entries[0]["bytes"] != book.stat().st_size):
+                books_verified = False
+                break
+    if not books_verified:
+        blockers.append("price_manifest_book_inputs_mismatch")
+
+    manifest_verified = False
+    try:
+        prices.verify_price_cache_manifest(cache_dir, payload)
+        manifest_verified = True
+    except Exception:
+        blockers.append("price_manifest_or_cache_integrity_invalid")
+    files = payload.get("cache_files") if isinstance(payload.get("cache_files"), dict) else {}
+    missing = sorted(required - set(files))
+    invalid: list[str] = []
+    verified: list[str] = []
+    if manifest_verified:
+        for ticker in sorted(required & set(files)):
+            try:
+                frame = prices.read_existing_price_frame(cache_dir, ticker)
+                column = "Adj Close" if "Adj Close" in frame.columns else "Close"
+                if (not isinstance(frame.index, prices.pd.DatetimeIndex)
+                        or frame.index.hasnans or not frame.index.is_unique):
+                    raise ValueError("price_session_index_invalid")
+                if column not in frame.columns or any(check(frame[column]) for check in (
+                        prices.pd.api.types.is_bool_dtype,
+                        prices.pd.api.types.is_datetime64_any_dtype,
+                        prices.pd.api.types.is_timedelta64_dtype)):
+                    raise ValueError("price_close_type_invalid")
+                if prices.date_indexed_positive_closes(frame, column).empty:
+                    raise ValueError("no_valid_price_observations")
+                verified.append(ticker)
+            except Exception:
+                invalid.append(ticker)
+    if missing or invalid or len(verified) != len(required):
+        blockers.append("required_target_book_prices_unverified")
+    return {
+        "ready": bool(required) and not blockers,
+        "required_ticker_count": len(required),
+        "verified_required_ticker_count": len(verified),
+        "coverage_ratio": round(len(verified) / len(required), 6) if required else 0.0,
+        "missing_required_sample": missing[:20],
+        "invalid_required_sample": invalid[:20],
+        "manifest_status": str(payload.get("status") or "missing"),
+        "manifest_verified": manifest_verified,
+        "book_inputs_verified": books_verified,
+        "blockers": blockers,
+        "scope": "target_books_only",
+        "basis": "current_book_bytes_and_manifest_bound_price_observations",
+        "historical_pit_certified": False,
+        "current_session_certified": False,
+    }
+
+
 def build_coverage_audit(
     args: argparse.Namespace,
     actions: list[CommandResult],
@@ -250,15 +358,27 @@ def build_coverage_audit(
     macro_dir = data_root / "data_raw" / "free" / "macro"
     price_manifest = data_root / "data_raw" / "free" / "prices" / "replay_price_cache_manifest.json"
     price_manifest_payload = read_json(price_manifest, {}) or {}
+    if not isinstance(price_manifest_payload, dict):
+        price_manifest_payload = {}
     price_cache_files = price_cache_data_file_count(cache_dir)
-    required_price_tickers = safe_int(price_manifest_payload.get("book_ticker_count"))
-    requested_price_tickers = safe_int(price_manifest_payload.get("ticker_count"))
-    price_coverage_ratio = (
-        float(price_cache_files) / float(required_price_tickers)
-        if required_price_tickers > 0
-        else (1.0 if price_cache_files > 0 else 0.0)
+    price_proof = bound_price_coverage(
+        target_book_paths(repo_path(args.latest_run)), cache_dir, price_manifest, actions
     )
-    price_ready = required_price_tickers > 0 and price_cache_files >= required_price_tickers
+    required_price_tickers = price_proof["required_ticker_count"]
+    requested_price_tickers = safe_int(price_manifest_payload.get("ticker_count"))
+    price_coverage_ratio = price_proof["coverage_ratio"]
+    price_ready = price_proof["ready"]
+    universe_action = next((action for action in reversed(actions) if action.name == "universe_price_cache"), None)
+    universe_payload = read_json(cache_dir / UNIVERSE_PRICE_MANIFEST, {})
+    if not isinstance(universe_payload, dict):
+        universe_payload = {}
+    universe_refresh = {
+        "action_status": universe_action.status if universe_action else "not_requested",
+        "exit_code": universe_action.exit_code if universe_action else None,
+        "manifest_status": str(universe_payload.get("status") or "missing"),
+        "failed_count": universe_payload.get("failed_count"),
+        "coverage_verified": False,
+    }
     latest_exists = bool(latest_summary.get("exists"))
     has_target_books = (
         int(latest_summary.get("main_monthly_weight_rows") or 0) > 0
@@ -273,8 +393,12 @@ def build_coverage_audit(
         known_gaps.append("free price cache is not populated yet")
     elif not price_ready:
         known_gaps.append(
-            f"free price cache coverage incomplete: {price_cache_files}/{required_price_tickers} required target-book tickers"
+            f"free price cache coverage unverified: {price_proof['verified_required_ticker_count']}/{required_price_tickers} required target-book tickers"
         )
+    known_gaps.extend(price_proof["blockers"])
+    if universe_action and (universe_action.status != "passed" or universe_action.exit_code != 0
+                            or universe_payload.get("failed_count") != 0):
+        known_gaps.append("broad universe refresh incomplete or unverified; book coverage has separate scope")
     if not has_target_books:
         known_gaps.append("monthly target books are missing, so proxy replay cannot run")
     readiness = "ready_for_proxy_replay" if latest_exists and has_target_books and price_ready else "manifest_only"
@@ -310,13 +434,16 @@ def build_coverage_audit(
             },
             "prices": {
                 "tier": "free_provider_reconciled_later",
-                "status": "available" if price_cache_files > 0 else "missing",
+                "status": "available" if price_ready else ("unverified" if price_cache_files > 0 else "missing"),
                 "cache_path": rel(cache_dir),
                 "manifest_path": rel(price_manifest),
                 "cache_data_file_count": price_cache_files,
                 "required_target_book_ticker_count": required_price_tickers,
+                "verified_target_book_ticker_count": price_proof["verified_required_ticker_count"],
                 "requested_ticker_count": requested_price_tickers,
                 "coverage_ratio": round(price_coverage_ratio, 6),
+                "verification": price_proof,
+                "universe_refresh": universe_refresh,
             },
             "universe": {
                 "tier": "proxy_until_historical_constituents_added",
@@ -481,8 +608,7 @@ def run(args: argparse.Namespace) -> dict[str, Any]:
         actions.append(run_command("macro_snapshot", command, required=False))
 
     if args.price_mode != "none":
-        reports = latest_run / "reports"
-        books = [reports / "main_monthly_weights.csv", reports / "concentrated_strategy_holdings.csv"]
+        books = target_book_paths(latest_run)
         missing_books = [str(path) for path in books if not path.exists()]
         if missing_books:
             actions.append(
@@ -532,7 +658,21 @@ def run(args: argparse.Namespace) -> dict[str, Any]:
             )
             if args.price_mode == "universe":
                 universe_files = universe_price_files(args, latest_run)
-                if not universe_files:
+                book_proof = bound_price_coverage(
+                    books, cache_dir, cache_dir / REPLAY_PRICE_MANIFEST, actions
+                )
+                if not book_proof["ready"]:
+                    actions.append(
+                        CommandResult(
+                            name="universe_price_cache",
+                            command=[],
+                            exit_code=0,
+                            status="skipped_unverified_target_books",
+                            required=False,
+                            stdout_tail=json.dumps(book_proof, sort_keys=True),
+                        )
+                    )
+                elif not universe_files:
                     actions.append(
                         CommandResult(
                             name="universe_price_cache",
