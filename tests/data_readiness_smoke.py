@@ -693,6 +693,11 @@ def test_companyfacts_small_response_then_valid_archive_replaces_atomically():
 
 
 if __name__ == "__main__":
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("sec_financial_preparation_smoke", ROOT / "tests/sec_financial_preparation_smoke.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    module.run_smoke()
     test_companyfacts_small_response_retries_and_preserves_previous_archive()
     test_companyfacts_small_response_then_valid_archive_replaces_atomically()
     test_data_readiness_detects_fresh_operating_books_and_snapshots()

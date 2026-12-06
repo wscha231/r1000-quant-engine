@@ -1,5 +1,22 @@
 # Agent Shared Lessons Ledger
 
+### 2026-12-06 — Prepare SEC financial caches with an explicit consumer binding
+
+- The standard companyfacts archive location is absent from the engine's
+  default bulk-store candidates. Validate the actual ZIP and requested CIKs,
+  then record an explicit bulk-path proposal and exercise the existing reader.
+  A different stale fallback store is not evidence that the new archive works.
+- Do not infer collection time from mtime or a new validation time. A matching
+  source receipt supplies the collection clock; missing provenance remains
+  DUE_UNVERIFIED. Weekly due calculation keeps the seven-day boundary.
+- Run existing downloaders only inside an isolated preparation generation.
+  Validate CRC, schemas, immutable source bytes and readback before publishing
+  the directory. Old operating caches and legacy direct download paths stay
+  untouched; preparation does not activate the protected daily workflow.
+- FSDS archive quarters describe submission dates, not fiscal period ends.
+  Preserve the original accepted timestamp precision and naive SEC semantics;
+  do not claim UTC, first earnings-announcement time or historical PIT approval.
+
 ### 2026-12-06 — Preserve the original small-download error through cleanup
 
 - Record the temporary download byte count before deleting an invalid file.
