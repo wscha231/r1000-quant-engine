@@ -1108,11 +1108,16 @@ PRICE_FILE_RE = re.compile(r"^[0-9a-f]{16}\.parquet$")
 FREQUENCY_MAX_AGE_DAYS = {"daily": 7, "weekly": 14, "monthly": 100}
 FAILED_CONCLUSIONS = {"failure", "cancelled", "timed_out", "startup_failure", "action_required"}
 WORKFLOW_EVIDENCE_STEPS = {
-    "daily_operating_selection_refresh.yml": ("refresh", "Check latest NYSE close", "market_session_gate"),
-    "run287_daily_research_monitor.yml": ("monitor", "Collect read-only daily research evidence", "research_monitor"),
-    "etf_holdings_monthly_refresh.yml": ("etf_holdings_monthly", "Build ETF N-PORT historical PIT series", "nport_build"),
-    "free_data_daily_update.yml": ("daily_update", "Run free data daily validation", "proxy_replay"),
-    "layer4_monthly_swap.yml": ("layer4_swap", "Record disabled Layer 4 status", "layer4_diagnostic"),
+    "daily_operating_selection_refresh.yml": ("refresh", "Check latest NYSE close", "market_session_gate",
+                                               "python tools/run_daily_market_session_gate.py"),
+    "run287_daily_research_monitor.yml": ("monitor", "Collect read-only daily research evidence", "research_monitor",
+                                         "python tools/run_run287_daily_research_monitor.py"),
+    "etf_holdings_monthly_refresh.yml": ("etf_holdings_monthly", "Build ETF N-PORT historical PIT series", "nport_build",
+                                         "python tools/build_etf_nport_history.py"),
+    "free_data_daily_update.yml": ("daily_update", "Run free data daily validation", "proxy_replay",
+                                   "python tools/run_free_data_lake_bootstrap.py"),
+    "layer4_monthly_swap.yml": ("layer4_swap", "Record disabled Layer 4 status", "layer4_diagnostic",
+                                "python - <<'PY_DIAGNOSTIC'"),
 }
 
 # Engine current-value macro cache: r1000_config.MACRO_FRED_SERIES written by
@@ -1681,16 +1686,30 @@ def github_workflow_bytes(repository: str, endpoint: str, *, limit: int) -> byte
         return response.read()
 
 
-def workflow_step_messages(raw: bytes, start: datetime, end: datetime) -> list[str]:
-    messages = []
-    # GitHub's job API reports step boundaries at second precision; log clocks carry fractions.
+def workflow_step_messages(raw: bytes, start: datetime, end: datetime, next_start: datetime | None,
+                           command: str) -> list[str]:
+    # GitHub's step timestamps have second precision. The runner's command groups
+    # delimit actual output when two steps start or finish within the same second.
+    entries = []
     boundary = end + timedelta(seconds=1)
     for line in raw.decode("utf-8", errors="replace").splitlines():
         stamp, separator, message = line.partition(" ")
         clock = parse_dt(stamp) if separator and stamp.endswith("Z") else None
         if clock is not None and start <= clock < boundary:
-            messages.append(message)
-    return messages
+            entries.append((clock, message))
+    groups = [index for index, (_, message) in enumerate(entries) if message.startswith("##[group]Run ")]
+    matches = []
+    for first, stop in zip(groups, groups[1:] + [len(entries)]):
+        if entries[first][0].replace(microsecond=0) != start:
+            continue
+        echo_end = next((index for index in range(first + 1, stop) if entries[index][1] == "##[endgroup]"), None)
+        if echo_end is None or not any(command in message for _, message in entries[first:echo_end]):
+            continue
+        if (next_start is not None and next_start <= end
+                and (stop == len(entries) or entries[stop][0].replace(microsecond=0) != next_start)):
+            continue
+        matches.append([message for _, message in entries[echo_end + 1:stop]])
+    return matches[0] if len(matches) == 1 else []
 
 
 def workflow_json_outputs(messages: list[str]):
@@ -1720,7 +1739,9 @@ def workflow_outcomes(scope: str, messages: list[str]):
     if scope == "nport_build":
         universe_counts = {int(match.group(1)) for message in messages
                            if (match := re.fullmatch(r"\[nport\] universe etfs=([0-9]{1,8})\s+offline=False", message))}
-        expected = next(iter(universe_counts)) if len(universe_counts) == 1 else None
+        if len(universe_counts) > 1:
+            return
+        expected = next(iter(universe_counts), None)
         for message in messages:
             match = re.fullmatch(r"\[nport\] history rows=([0-9]{1,12})\s+etfs=([0-9]{1,8})", message)
             if match:
@@ -1767,7 +1788,7 @@ def workflow_effective_status(name: str, latest: dict, now: datetime, repository
             or type(run_id) is not int or run_id <= 0 or type(attempt) is not int or attempt <= 0
             or not isinstance(head, str) or not re.fullmatch(r"[0-9a-f]{40}", head)):
         return "UNKNOWN", {}
-    job_name, step_name, scope = WORKFLOW_EVIDENCE_STEPS[name]
+    job_name, step_name, scope, command = WORKFLOW_EVIDENCE_STEPS[name]
     try:
         listing = json.loads(github_workflow_bytes(repository,
             f"actions/runs/{run_id}/attempts/{attempt}/jobs?per_page=100", limit=2_000_000))
@@ -1779,12 +1800,20 @@ def workflow_effective_status(name: str, latest: dict, now: datetime, repository
         if (job.get("run_id") != run_id or job.get("run_attempt") != attempt or job.get("head_sha") != head
                 or job.get("status") != "completed" or type(job_id) is not int or job_id <= 0):
             return "UNKNOWN", {}
-        step, = (s for s in job.get("steps", []) if s.get("name") == step_name)
+        steps = job.get("steps", [])
+        step, = (s for s in steps if s.get("name") == step_name)
         start, end = parse_dt(step.get("started_at")), parse_dt(step.get("completed_at"))
-        if step.get("conclusion") != "success" or start is None or end is None or not start <= end <= now:
+        number = step.get("number")
+        if (step.get("conclusion") != "success" or type(number) is not int or number <= 0
+                or start is None or end is None or not start <= end <= now):
+            return "UNKNOWN", {}
+        next_start = min((clock for item in steps if item.get("number", 0) > number
+                          and item.get("conclusion") != "skipped" and (clock := parse_dt(item.get("started_at"))) is not None),
+                         default=None)
+        if next_start is not None and next_start < end:
             return "UNKNOWN", {}
         raw = github_workflow_bytes(repository, f"actions/jobs/{job_id}/logs", limit=8_000_000)
-        matches = list(workflow_outcomes(scope, workflow_step_messages(raw, start, end)))
+        matches = list(workflow_outcomes(scope, workflow_step_messages(raw, start, end, next_start, command)))
         if matches and all(item == matches[0] for item in matches):
             status, evidence = matches[0]
             return status, {**evidence, "scope": scope, "run_id": run_id, "run_attempt": attempt,

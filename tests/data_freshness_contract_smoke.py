@@ -592,7 +592,11 @@ def test_board_distinguishes_run_conclusion_from_workflow_evidence(tmp: Path) ->
                                                "completed_at": "2026-12-06T01:12:00Z"}],
         }]}).encode()
         body = output if isinstance(output, str) else json.dumps(output, indent=2)
-        api[f"actions/jobs/{job_id}/logs"] = ("\n".join(
+        command = dfc.WORKFLOW_EVIDENCE_STEPS[name][3]
+        command_group = (f"2026-12-06T01:10:00.100Z ##[group]Run fixture\n"
+                         f"2026-12-06T01:10:00.101Z {command}\n"
+                         "2026-12-06T01:10:00.102Z ##[endgroup]\n")
+        api[f"actions/jobs/{job_id}/logs"] = (command_group + "\n".join(
             f"2026-12-06T01:11:00.1234567Z {line}" for line in body.splitlines()) + "\n").encode()
 
     path = tmp / "runs.json"
@@ -614,6 +618,38 @@ def test_board_distinguishes_run_conclusion_from_workflow_evidence(tmp: Path) ->
         assert etf["run_id"] == 3 and etf["job_id"] == 13 and len(etf["log_sha256"]) == 64
         report = dfc.render_board_markdown({"items": rows})
         assert "effective status" in report and "HOLLOW_SUCCESS" in report
+
+        etf_path = "actions/runs/3/attempts/1/jobs?per_page=100"
+        etf_job = json.loads(api[etf_path])
+        etf_job["jobs"][0]["steps"].append({"name": "Upload ETF holdings artifact", "number": 3,
+                                           "started_at": "2026-12-06T01:12:00Z",
+                                           "completed_at": "2026-12-06T01:13:00Z", "conclusion": "success"})
+        api[etf_path] = json.dumps(etf_job).encode()
+        group = b"\n".join(api["actions/jobs/13/logs"].splitlines()[:3]) + b"\n"
+        following = b"2026-12-06T01:12:00.125Z ##[group]Run actions/upload-artifact@v4\n"
+        invalid_logs = {
+            "next_step": group + following + b"2026-12-06T01:12:00.250Z [nport] history rows=0  etfs=0\n",
+            "missing_next_boundary": group + b"2026-12-06T01:12:00.250Z [nport] history rows=0  etfs=0\n",
+            "conflicting_denominator": (
+                group + b"2026-12-06T01:11:00.000Z [nport] universe etfs=16  offline=False\n"
+                b"2026-12-06T01:11:00.001Z [nport] universe etfs=12  offline=False\n"
+                b"2026-12-06T01:11:00.002Z [nport] history rows=0  etfs=0\n"
+                + following
+            ),
+        }
+        false_positives = []
+        for case, raw in invalid_logs.items():
+            api["actions/jobs/13/logs"] = raw
+            actual, _ = dfc.workflow_effective_status("etf_holdings_monthly_refresh.yml", records[2]["latest"],
+                                                       now, "wscha231/r1000-quant-engine")
+            if actual != "UNKNOWN":
+                false_positives.append((case, actual))
+        assert not false_positives, false_positives
+        api["actions/jobs/13/logs"] = (group + b"2026-12-06T01:11:00.000Z [nport] universe etfs=16  offline=False\n"
+                                    b"2026-12-06T01:12:00.100Z [nport] history rows=0  etfs=0\n" + following)
+        status, _ = dfc.workflow_effective_status("etf_holdings_monthly_refresh.yml", records[2]["latest"],
+                                                   now, "wscha231/r1000-quant-engine")
+        assert status == "HOLLOW_SUCCESS", "the actual output precedes the next group within the same second"
 
         # A different attempt or evidence outside the selected step can't be reused.
         api["actions/jobs/13/logs"] = b"2026-12-06T01:13:00.0000000Z [nport] history rows=0  etfs=0\n"
