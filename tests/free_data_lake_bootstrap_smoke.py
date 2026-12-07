@@ -4,13 +4,14 @@ from __future__ import annotations
 
 import argparse
 import contextlib
+import importlib.util
 import io
-import unittest
-from unittest.mock import patch
 import json
 import sys
 import tempfile
+import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 import pandas as pd
 
@@ -700,6 +701,10 @@ class DailyPriceContractTests(unittest.TestCase):
 
 
 def main() -> int:
+    spec = importlib.util.spec_from_file_location("current_macro_prepare_smoke", ROOT / "tests/current_macro_cache_preparation_smoke.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    module.run_smoke()
     test_free_data_lake_bootstrap_dry_run_outputs_manifest()
     test_universe_price_mode_runs_books_then_universe()
     test_universe_price_mode_without_universe_skips_second_pass()
