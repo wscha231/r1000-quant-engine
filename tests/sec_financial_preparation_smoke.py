@@ -89,6 +89,30 @@ class FinancialPreparationTests(unittest.TestCase):
             prep.prepare(kind="companyfacts", output_dir=self.root / "prepared", source=self.source, ciks=["0000000001"])
         self.assertEqual((self.root / "prepared/preparation.json").read_bytes(), old)
 
+    def test_submitted_null_receipt_cannot_be_treated_as_omitted(self):
+        receipt = self.root / "null_receipt.json"
+        receipt.write_bytes(b"null")
+        fsds = self.root / "2026q3.zip"
+        fsds.write_bytes(fsds_bytes())
+
+        for kind, args in (
+            ("companyfacts", {"source": self.source, "ciks": ["0000000001"]}),
+            ("fsds", {"source": fsds, "year": 2026, "quarter": 3}),
+        ):
+            with self.subTest(kind=kind):
+                output = self.root / kind
+                params = dict(kind=kind, output_dir=output, now_utc=self.now.isoformat(), **args)
+                with self.assertRaisesRegex(ValueError, "source_receipt_object_required"):
+                    prep.prepare(**params, source_receipt=receipt)
+                self.assertFalse(output.exists())
+
+                result = prep.prepare(**params)
+                self.assertEqual(result["freshness"]["status"], "DUE_UNVERIFIED")
+                result["source_receipt_identity"] = prep.archive_identity(receipt)
+                (output / "preparation.json").write_bytes(prep.encoded(result))
+                with self.assertRaisesRegex(ValueError, "preparation_receipt_scope"):
+                    prep.verify_prepared(output)
+
     def test_missing_cik_no_fallback_and_invalid_archive_do_not_publish(self):
         with self.assertRaisesRegex(ValueError, "requested_ciks_missing"):
             prep.prepare(kind="companyfacts", output_dir=self.root / "missing", source=self.source,

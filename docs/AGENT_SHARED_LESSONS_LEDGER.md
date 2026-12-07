@@ -12786,3 +12786,11 @@ price grid and cannot establish future suspensions.
   provider returns a shorter history. Reuse the request record only with its
   bound cache digest across book, broad and subsequent overlap runs. Exact-day
   preparation refreshes existing files by overlap and checks the actual close.
+
+## 2026-12-07 — Refuse malformed submitted SEC receipts before preparation
+
+- An explicitly supplied receipt containing JSON null bypassed validation as
+  an omitted receipt. Require a JSON object before staging companyfacts or
+  FSDS. Omitted receipts remain eligible for the existing unverified freshness
+  state. Readback must inventory the receipt when the manifest records an
+  external receipt or a download performed by the preparation.

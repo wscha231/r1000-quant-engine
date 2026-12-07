@@ -214,6 +214,11 @@ def verify_prepared(output):
     paths = [row.get("path") for row in files]
     require(all(isinstance(p, str) for p in paths) and len(set(paths)) == len(paths) and
             set(paths) in ({archive_relative}, {archive_relative, "source_receipt.json"}), "preparation_file_scope")
+    receipt_expected = (
+        manifest.get("source_receipt_identity") is not None
+        or manifest.get("download_attempted") is True
+    )
+    require(receipt_expected == ("source_receipt.json" in paths), "preparation_receipt_scope")
     expected = {"preparation.json"}
     for row in files:
         rel = Path(row["path"])
@@ -248,6 +253,7 @@ def prepare(*, kind, output_dir, source=None, source_receipt=None, ciks=None, ye
     source_id = archive_identity(source) if source else None
     receipt_id = archive_identity(receipt_path) if receipt_path else None
     receipt = json.loads(receipt_path.read_bytes()) if receipt_path else None
+    require(receipt_path is None or isinstance(receipt, dict), "source_receipt_object_required")
     if kind == "companyfacts":
         require(year is None and quarter is None, "companyfacts_quarter_not_applicable")
         validate_ciks(ciks)
