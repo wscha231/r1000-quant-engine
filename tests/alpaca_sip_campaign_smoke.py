@@ -7429,8 +7429,9 @@ class Price174SourceTransitionTests(unittest.TestCase):
         self.assertTrue(checkout)
         frozen=set(self.s.price174_execution_paths())
         self.assertEqual(cap.NEW3_CALENDAR_PATH,"tools/run_daily_market_session_gate.py")
-        self.assertEqual(set(checkout)-frozen,{cap.NEW3_CALENDAR_PATH})
-        self.assertTrue(set(checkout)-{cap.NEW3_CALENDAR_PATH}<=frozen)
+        added = {cap.NEW3_CALENDAR_PATH, "tools/alpaca_sip_manual_etf.py"}
+        self.assertEqual(set(checkout)-frozen,added)
+        self.assertTrue(set(checkout)-added<=frozen)
         directories={"":[]};ids={"":"e"*40}
         for path,value in self.pins.items():
             if value is None:continue
