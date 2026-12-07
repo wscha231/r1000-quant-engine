@@ -1530,6 +1530,62 @@ def test_incremental_refresh_backfills_the_requested_history_prefix() -> None:
         )
 
 
+def test_fresh_incremental_cache_backfills_only_tickers_missing_the_prefix() -> None:
+    with TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        cache = root / "cache_prices"
+        cache.mkdir()
+        today = pd.Timestamp.utcnow().tz_localize(None).normalize()
+        truth = daily_history("2025-12-01", today.date().isoformat())
+        path = cache / px_cache_name("AAA")
+        truth.loc["2025-12-15":].to_parquet(path)
+        complete_path = cache / px_cache_name("BBB")
+        truth.to_parquet(complete_path)
+        complete_bytes = complete_path.read_bytes()
+        args = universe_args(root)
+        args.required_tickers = ["BBB"]
+        provider = FakeProvider({"AAA": truth, "BBB": truth})
+
+        payload = run(args, download_fn=provider)
+
+        assert payload["stale_before"] == 0, payload["stale_before"]
+        assert payload["download_target_count"] == 1, payload["status"]
+        assert provider.calls == [(("AAA",), "2025-12-01")], provider.calls
+        assert payload["ticker_coverage"]["AAA"]["first_date"] == "2025-12-01"
+        pd.testing.assert_frame_equal(pd.read_parquet(path), truth, check_freq=False)
+        assert complete_path.read_bytes() == complete_bytes
+        assert run(args, download_fn=provider)["status"] == "already_cached"
+        assert provider.calls == [(("AAA",), "2025-12-01")]
+
+
+def test_historical_universe_reuses_book_bytes_after_a_full_range_request() -> None:
+    with TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        today = pd.Timestamp.utcnow().tz_localize(None).normalize()
+        short_history = daily_history("2025-12-15", today.date().isoformat())
+        provider = FakeProvider({"AAA": short_history, "BBB": short_history})
+        books = universe_args(root, manifest_name="replay_price_cache_manifest.json")
+        book_payload = run(books, download_fn=provider)
+        assert book_payload["ticker_coverage"]["AAA"]["first_date"] == "2025-12-15"
+        path = Path(books.output_dir) / px_cache_name("AAA")
+        original = path.read_bytes()
+
+        universe = universe_args(root)
+        universe.required_tickers = ["BBB"]
+        payload = run(universe, download_fn=provider)
+
+        assert provider.calls == [(("AAA",), "2025-12-01"), (("BBB",), "2025-12-01")], provider.calls
+        assert payload["ticker_coverage"]["AAA"]["first_date"] == "2025-12-15"
+        assert path.read_bytes() == original
+
+        short_history.loc["2025-12-17":].to_parquet(path)
+        provider.calls.clear()
+        payload = run(universe, download_fn=provider)
+
+        assert provider.calls == [(("AAA", "BBB"), "2025-12-01")], provider.calls
+        assert payload["ticker_coverage"]["AAA"]["first_date"] == "2025-12-15"
+
+
 def test_incremental_split_rebase_replaces_full_history() -> None:
     with TemporaryDirectory() as tmp:
         root = Path(tmp)
@@ -1865,6 +1921,8 @@ if __name__ == "__main__":
     test_universe_file_tickers_are_never_capped_and_use_own_manifest()
     test_incremental_overlap_merges_matching_history()
     test_incremental_refresh_backfills_the_requested_history_prefix()
+    test_fresh_incremental_cache_backfills_only_tickers_missing_the_prefix()
+    test_historical_universe_reuses_book_bytes_after_a_full_range_request()
     test_incremental_split_rebase_replaces_full_history()
     test_incremental_dividend_adj_close_rebase_is_detected()
     test_incremental_break_without_full_history_keeps_cache()

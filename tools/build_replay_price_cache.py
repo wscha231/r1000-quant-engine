@@ -1798,6 +1798,42 @@ def read_json_object(path: Path) -> dict[str, Any]:
     return payload if isinstance(payload, dict) else {}
 
 
+def completed_book_history_requests(
+    output_dir: Path, start: str, end: str,
+) -> dict[str, str]:
+    """Find file digests for book prices fetched across this same window."""
+    books = read_json_object(output_dir / REPLAY_PRICE_CACHE_MANIFEST)
+    if (
+        books.get("status") != "completed"
+        or books.get("failed_count") != 0
+        or books.get("requested_start") != start
+        or books.get("requested_end") != end
+        or books.get("refresh_through_date")
+    ):
+        return {}
+    files = books.get("cache_files")
+    written = books.get("written_tickers")
+    audits = books.get("download_batch_audits")
+    if not isinstance(files, dict) or not isinstance(written, list) or not isinstance(audits, list):
+        return {}
+    requested = {
+        ticker
+        for audit in audits
+        if isinstance(audit, dict)
+        and audit.get("download_group_start") == start
+        and isinstance(audit.get("requested_tickers"), list)
+        for ticker in audit["requested_tickers"]
+        if isinstance(ticker, str)
+    }
+    return {
+        ticker: files[ticker]["sha256"]
+        for ticker in written
+        if isinstance(ticker, str) and ticker in requested
+        and isinstance(files.get(ticker), dict)
+        and isinstance(files[ticker].get("sha256"), str)
+    }
+
+
 def download_source(result: dict[str, Any]) -> str:
     providers = sorted(
         {
@@ -2082,7 +2118,29 @@ def run(
         refresh_stale_days=args.refresh_stale_days,
     )
     behind_required_date = cache_tickers_behind_date(output_dir, set(tickers), refresh_through_date)
-    download_targets = sorted(set(missing) | set(stale) | set(behind_required_date))
+    download_targets = set(missing) | set(stale) | set(behind_required_date)
+    if overlap_sessions > 0 and args.start and refresh_through_date is None:
+        # An explicit replay window has a start requirement. Daily preparation
+        # instead selects files with missing or invalid exact-session closes.
+        book_digests = (
+            completed_book_history_requests(
+                output_dir, start_dt.date().isoformat(), end_dt.date().isoformat(),
+            ) if manifest_name == UNIVERSE_PRICE_CACHE_MANIFEST else {}
+        )
+        for ticker in sorted(set(tickers) - download_targets):
+            first_cached, _ = frame_date_bounds(read_existing_price_frame(output_dir, ticker))
+            if first_cached is None or first_cached > start_dt:
+                # Reuse unchanged book files after the first pass already asked
+                # the provider for this window, even if it returned fewer dates.
+                path = output_dir / px_cache_name(ticker)
+                if (
+                    first_cached is not None
+                    and ticker in book_digests
+                    and path.is_file()
+                    and sha256_file(path) == book_digests[ticker]
+                ):
+                    continue
+                download_targets.add(ticker)
     result: dict[str, Any] = {
         "books": [str(path) for path in book_paths],
         "scored": str(repo_path(args.scored)) if args.scored else "",
@@ -2119,7 +2177,7 @@ def run(
         result.update({"downloaded": 0, "failed_count": 0, "failed": [], "status": "dry_run" if args.dry_run else "already_cached"})
     elif overlap_sessions > 0:
         download_result = download_prices_incremental(
-            download_targets,
+            sorted(download_targets),
             result["requested_start"],
             result["requested_end"],
             output_dir,
@@ -2136,7 +2194,7 @@ def run(
         result["status"] = "completed"
     else:
         download_result = download_prices(
-            download_targets,
+            sorted(download_targets),
             result["requested_start"],
             result["requested_end"],
             output_dir,
