@@ -85,10 +85,10 @@ def download_with_retry(url: str, dest: Path, user_agent: str, retries: int = 4)
                 )
             with zipfile.ZipFile(tmp) as zf:
                 bad = zf.testzip()
-                if bad:
-                    tmp.unlink(missing_ok=True)
-                    raise RuntimeError(f"zip integrity failed at member: {bad}")
                 member_count = len(zf.namelist())
+            if bad:
+                tmp.unlink(missing_ok=True)
+                raise RuntimeError(f"zip integrity failed at member: {bad}")
             if member_count < 1000:
                 tmp.unlink(missing_ok=True)
                 raise RuntimeError(f"zip member count too low: {member_count}")

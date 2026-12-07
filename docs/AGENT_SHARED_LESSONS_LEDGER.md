@@ -8,6 +8,9 @@
 - Test exhaustion and later success with actual temporary files and ZIP CRCs,
   while mocking only network I/O and sleep. Preserve the prior archive until
   the replacement passes the existing size and member-count gates.
+- Open ZIP handles block deletion on Windows. Close the archive before deleting
+  a failed CRC download so it follows the existing retry budget and preserves
+  the accepted archive. Test both repeated corruption and a subsequent valid ZIP.
 
 ### 2026-12-06 — Keep current macro preparation separate from historical authority
 
