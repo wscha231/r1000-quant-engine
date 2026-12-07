@@ -223,6 +223,11 @@ def test_flat_archive_rejects_misaligned_identity_clock_columns() -> None:
 
 
 if __name__ == "__main__":
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("sec_event_preparation_smoke", ROOT / "tests/sec_event_preparation_smoke.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    module.run_smoke()
     test_sec_submissions_collector_includes_older_archive_files()
     test_recent_refresh_does_not_redownload_historical_archives()
     test_recent_refresh_failure_does_not_emit_error_only_manager_history()

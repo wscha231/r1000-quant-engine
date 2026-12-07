@@ -3067,9 +3067,117 @@ def test_weekly_publication_uses_verified_artifact_without_git_writes():
     checks.assertEqual(upload["with"]["path"], "outputs/weekly_data_refresh/")
 
 
+def test_freshness_board_restore_failures_survive_runner_errexit() -> None:
+    """Run the exact diagnostic shell under the hosted runner's bash -e.
+
+    Transport and child commands are local stubs; this proves continuation,
+    original restore status, missing-cache routing and diagnostic publication.
+    It does not run the Form4 transaction or change its failure handling.
+    """
+    import os
+
+    text = read_tracked_text(".github/workflows/sec_form4_daily_refresh.yml")
+    body = extract_yaml_literal_run(text, "Data freshness board (Tier B diagnostic)")
+    stub = r'''
+rclone() {
+  if [ "$1" = lsf ]; then
+    printf '%s\n' 'estimates_20261204.parquet'
+    return "$ESTIMATE_LIST_RC"
+  fi
+  if [ "$1" = copyto ]; then
+    case "${@: -1}" in
+      board_inputs/data_pit/events/earnings_estimates/*)
+        printf '%s\n' "${@: -1}" >> estimate_copy_paths.txt ;;
+    esac
+  fi
+  if [ "$1" = copyto ] && [ "${@: -1}" = board_inputs/cache_prices/replay_price_cache_manifest.json ] && [ "$MAKE_MANIFEST" = yes ]; then
+    mkdir -p board_inputs/cache_prices
+    printf '%s\n' '{}' > board_inputs/cache_prices/replay_price_cache_manifest.json
+  fi
+  return 0
+}
+timeout() {
+  printf '%s\n' "$RESTORE_RC" > restore_called.txt
+  return "$RESTORE_RC"
+}
+gh() { printf '%s\n' '{}'; }
+python() {
+  if [ "$1" = tools/run_data_freshness_contract.py ]; then
+    shift
+    case "$1" in
+      --list-price-files) printf '%s\n' fixture.parquet ;;
+      --list-scheduled-workflows) printf '%s\n' fixture.yml ;;
+      --board-only)
+        while [ "$#" -gt 0 ]; do
+          if [ "$1" = --price-cache ]; then
+            shift
+            printf '%s\n' "$1" > board_price_cache.txt
+          fi
+          shift
+        done
+        printf '%s\n' '{"fixture_board_invoked":true}' > outputs/reports/data_freshness.json
+        printf '%s\n' 'fixture board diagnostic' > outputs/reports/data_freshness.md
+        printf '%s\n' 'BOARD_COMMAND_REACHED'
+        ;;
+      *) return 99 ;;
+    esac
+  elif [ "$1" = - ]; then
+    cat > /dev/null
+    printf '%s\n' '{}'
+  else
+    command "$FRESHNESS_TEST_PYTHON" "$@"
+  fi
+}
+'''
+    cases = (
+        (0, "yes", "board_inputs/cache_prices", 0),
+        (3, "yes", "board_inputs/cache_prices", 0),
+        (124, "yes", "board_inputs/price_cache_not_restored", 0),
+        (7, "no", "board_inputs/price_cache_not_restored", 0),
+        (0, "yes", "board_inputs/cache_prices", 7),
+    )
+    for code, has_manifest, expected_cache, estimate_code in cases:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            env = {
+                **os.environ,
+                "RESTORE_RC": str(code), "MAKE_MANIFEST": has_manifest,
+                "ESTIMATE_LIST_RC": str(estimate_code),
+                "GDRIVE_READY": "yes", "GDRIVE_ROOT_FOLDER_ID": "fixture",
+                "GDRIVE_FOLDER_NAME": "fixture", "UNIVERSE_CSV": "fixture.csv",
+                "GITHUB_REPOSITORY": "fixture/repository",
+                "GITHUB_STEP_SUMMARY": str(root / "summary.md"),
+                "FRESHNESS_TEST_PYTHON": sys.executable,
+            }
+            script = stub + body + '\nprintf "%s\\n" "$rc" > restore_observed_rc.txt\nprintf "%s\\n" "$latest_estimate" > estimate_list_value.txt\n'
+            result = subprocess.run(
+                [bash_executable(), "--noprofile", "--norc", "-e", "-o", "pipefail"],
+                input=script, cwd=tmp, env=env, text=True, capture_output=True, timeout=15,
+            )
+            assert result.returncode == 0, (code, estimate_code, result.returncode, result.stdout, result.stderr)
+            assert (root / "restore_called.txt").read_text().strip() == str(code)
+            assert (root / "restore_observed_rc.txt").read_text().strip() == str(code)
+            assert (root / "board_price_cache.txt").read_text().strip() == expected_cache
+            assert (root / "outputs/reports/workflow_runs.jsonl").stat().st_size > 0
+            assert (root / "outputs/reports/data_freshness.json").is_file()
+            assert "BOARD_COMMAND_REACHED" in (root / "outputs/full_rebuild_logs/data_freshness_board.log").read_text()
+            assert (root / "summary.md").is_file()
+            if estimate_code:
+                assert (root / "estimate_list_value.txt").read_text().strip() == ""
+                assert not (root / "estimate_copy_paths.txt").exists()
+                assert "estimate listing unavailable; estimate rows will read MISSING" in result.stdout
+            else:
+                assert (root / "estimate_list_value.txt").read_text().strip() == "estimates_20261204.parquet"
+                assert (root / "estimate_copy_paths.txt").is_file()
+            if expected_cache.endswith("price_cache_not_restored"):
+                assert f"restore incomplete (rc={code})" in result.stdout
+                assert "price rows will read MISSING" in result.stdout
+
+
 def main() -> int:
     test_weekly_publication_uses_verified_artifact_without_git_writes()
     subprocess.run([sys.executable, str(ROOT / "tests/weekly_refresh_publication_smoke.py")], check=True)
+    test_freshness_board_restore_failures_survive_runner_errexit()
     test_legacy_migration_workflow_is_dispatch_only_and_manifest_last()
     test_full_rebuild_routes_only_from_scoped_breadth_gate()
     test_workflow_yaml_files_parse()
