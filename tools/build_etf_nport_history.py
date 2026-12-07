@@ -13,9 +13,13 @@ timestamp when it became public (~60 days after period end). Stamping each
 holding with available_from = SEC accepted timestamp gives a true point-in-time
 holdings series going back years with no lookahead.
 
-This module separates a pure, unit-tested PARSER (parse_nport_holdings) from the
-network layer (resolve_ticker_cik / fetch_nport_filings), so the
-correctness-critical XML + PIT logic is fully testable offline. Output:
+This module separates pure, unit-tested parsers (parse_nport_holdings,
+parse_mf_ticker_map, parse_series_filing_feed, parse_acceptance_datetime,
+filing_matches_series) from the network layer (load_fund_series_map /
+fetch_series_nport_filings / build_history), so the correctness-critical XML,
+series-identity and PIT-clock logic is fully testable offline. An ETF resolves
+to one trust series; only filings whose primary document names that series and
+whose SEC header carries an acceptance clock are kept. Output:
 data_pit/etf_holdings/etf_holdings_nport_history.parquet with the same schema
 run_etf_holdings_refresh.py emits, so it concatenates cleanly.
 
@@ -47,7 +51,6 @@ except Exception:  # pragma: no cover
 
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
-SEC_BASE = "https://data.sec.gov"
 SEC_WWW = "https://www.sec.gov"
 DEFAULT_UNIVERSE = "research/etf_holdings_universe_20260520/thematic_etfs.yaml"
 DEFAULT_OUTPUT = "data_pit/etf_holdings/etf_holdings_nport_history.parquet"
@@ -80,15 +83,21 @@ def _text(elem: Optional[ET.Element]) -> str:
 
 
 def _to_weight(pct_text: str) -> float:
-    """N-PORT pctVal is already a percentage of net assets (e.g. 7.34 = 7.34%)."""
+    """N-PORT pctVal is a percentage of net assets at every magnitude.
+
+    7.34 means 7.34% and 0.53 means 0.53%. A magnitude heuristic would turn
+    every sub-1% holding of a broad ETF into a 100x larger fraction, so the
+    value is always divided by 100. Negative (short) exposure is not a long
+    weight and becomes 0.
+    """
     try:
         v = float(str(pct_text).replace("%", "").strip())
     except (TypeError, ValueError):
         return 0.0
-    if v != v:  # NaN
+    if v != v or v in (float("inf"), float("-inf")):  # NaN/inf
         return 0.0
     # Normalise to fraction in [0,1] to match run_etf_holdings_refresh weights.
-    return max(0.0, v / 100.0 if abs(v) > 1.0 else v)
+    return max(0.0, v / 100.0)
 
 
 def parse_nport_holdings(
@@ -170,6 +179,147 @@ def parse_nport_holdings(
 
 
 # --------------------------------------------------------------------------- #
+# Series identity and filing clock (pure; offline-tested).
+#
+# An ETF is one *series* of a trust. The trust CIK files N-PORT for every one of
+# its series, so a trust-level filing list is not the ETF's history. The ETF is
+# resolved to (trust CIK, series id) from SEC's fund ticker file, its filings are
+# listed per series, and every primary document must carry the same seriesId.
+# --------------------------------------------------------------------------- #
+
+NPORT_FORMS = frozenset({"NPORT-P", "NPORT-P/A"})
+_SERIES_ID_RE = re.compile(r"S\d{9}")
+_ARCHIVE_RE = re.compile(r"/Archives/edgar/data/(\d+)/(\d{18})/")
+_ACCEPTANCE_RE = re.compile(r"(?:<|&lt;)ACCEPTANCE-DATETIME(?:>|&gt;)\s*(\d{14})")
+
+
+def nport_series_id(xml_text: str) -> str:
+    """Return the one seriesId an N-PORT primary document names, or ''.
+
+    The id appears in headerData/seriesClassInfo as well as in genInfo. A
+    document whose seriesId elements disagree names no single series, so it
+    returns '' and can never be attributed to an ETF.
+    """
+    if not xml_text or not xml_text.strip():
+        return ""
+    try:
+        root = ET.fromstring(xml_text)
+    except (ET.ParseError, ValueError):
+        return ""
+    ids = {_text(el).upper() for el in root.iter() if _strip_ns(el.tag) == "seriesId"}
+    ids.discard("")
+    return next(iter(ids)) if len(ids) == 1 else ""
+
+
+def filing_matches_series(xml_text: str, expected_series_id: str) -> bool:
+    """True only when the document names exactly the requested series."""
+    expected = str(expected_series_id or "").upper().strip()
+    found = nport_series_id(xml_text)
+    return bool(_SERIES_ID_RE.fullmatch(expected)) and found == expected
+
+
+def parse_mf_ticker_map(payload: Any) -> dict[str, dict[str, str]]:
+    """symbol -> {cik, series_id} from SEC company_tickers_mf.json.
+
+    A symbol that maps to more than one (CIK, series) is ambiguous and is left
+    out rather than resolved to an arbitrary series; so is a row without a
+    well-formed series id.
+    """
+    if not isinstance(payload, dict):
+        return {}
+    fields, data = payload.get("fields"), payload.get("data")
+    if not isinstance(fields, list) or not isinstance(data, list):
+        return {}
+    try:
+        i_cik, i_series, i_symbol = fields.index("cik"), fields.index("seriesId"), fields.index("symbol")
+    except ValueError:
+        return {}
+    width = max(i_cik, i_series, i_symbol)
+    seen: dict[str, set[tuple[str, str]]] = {}
+    for row in data:
+        if not isinstance(row, (list, tuple)) or len(row) <= width:
+            continue
+        symbol = str(row[i_symbol] or "").upper().strip()
+        series = str(row[i_series] or "").upper().strip()
+        cik = str(row[i_cik] or "").strip()
+        if not symbol or not _SERIES_ID_RE.fullmatch(series) or not cik.isdigit():
+            continue
+        seen.setdefault(symbol, set()).add((cik.zfill(10), series))
+    out: dict[str, dict[str, str]] = {}
+    for symbol, pairs in seen.items():
+        if len(pairs) == 1:
+            cik, series = next(iter(pairs))
+            out[symbol] = {"cik": cik, "series_id": series}
+    return out
+
+
+def parse_series_filing_feed(atom_text: str) -> list[dict[str, str]]:
+    """List NPORT-P and NPORT-P/A filings from one EDGAR series Atom feed.
+
+    Each row carries the archive URLs of its primary document and SEC header.
+    The accession comes from the archive folder of filing-href; an accession
+    element in the entry, when present, must agree with it. The form comes from
+    filing-type, else from the entry's category term. The feed's <updated>
+    value is deliberately not used as a publication clock.
+    """
+    if not atom_text or not atom_text.strip():
+        return []
+    try:
+        root = ET.fromstring(atom_text)
+    except (ET.ParseError, ValueError):
+        return []
+    wanted = ("accession-number", "filing-date", "filing-href", "filing-type", "report-date")
+    out: list[dict[str, str]] = []
+    for entry in root.iter():
+        if _strip_ns(entry.tag) != "entry":
+            continue
+        fields: dict[str, str] = {}
+        category_term = ""
+        for el in entry.iter():
+            name = _strip_ns(el.tag)
+            if name in wanted and name not in fields:
+                fields[name] = _text(el)
+            elif name == "category" and not category_term:
+                category_term = str(el.get("term") or "").strip()
+        form = (fields.get("filing-type") or category_term).upper()
+        match = _ARCHIVE_RE.search(fields.get("filing-href", ""))
+        if form not in NPORT_FORMS or not match:
+            continue
+        cik, folder = match.group(1), match.group(2)
+        accession = f"{folder[:10]}-{folder[10:12]}-{folder[12:]}"
+        stated = fields.get("accession-number", "")
+        if stated and stated != accession:
+            continue
+        base = f"{SEC_WWW}/Archives/edgar/data/{int(cik)}/{folder}"
+        out.append({
+            "accession": accession,
+            "form": form,
+            "filing_date": fields.get("filing-date", ""),
+            "report_date": fields.get("report-date", ""),
+            "primary_doc_url": f"{base}/primary_doc.xml",
+            "header_url": f"{base}/{accession}-index-headers.html",
+        })
+    return out
+
+
+def parse_acceptance_datetime(header_text: str) -> str:
+    """EDGAR ACCEPTANCE-DATETIME (US/Eastern wall clock) as ISO-8601 with offset.
+
+    Returns '' when the header has no valid acceptance clock; the filing date or
+    a feed timestamp is never substituted for the public availability time.
+    """
+    match = _ACCEPTANCE_RE.search(header_text or "")
+    if not match:
+        return ""
+    try:
+        naive = pd.to_datetime(match.group(1), format="%Y%m%d%H%M%S")
+        aware = pd.Timestamp(naive).tz_localize("America/New_York", ambiguous="raise", nonexistent="raise")
+    except Exception:
+        return ""
+    return aware.isoformat()
+
+
+# --------------------------------------------------------------------------- #
 # Network layer (isolated; not exercised by the offline smoke test).
 # --------------------------------------------------------------------------- #
 
@@ -179,48 +329,42 @@ def _session(user_agent: str):  # pragma: no cover - network
     return s
 
 
-def load_ticker_cik_map(session, *, user_agent: str) -> dict[str, str]:  # pragma: no cover - network
-    """ticker (upper) -> zero-padded 10-digit CIK from SEC's public mapping."""
-    resp = session.get(f"{SEC_WWW}/files/company_tickers.json", timeout=30)
-    resp.raise_for_status()
-    payload = resp.json()
-    out: dict[str, str] = {}
-    for row in payload.values():
-        t = str(row.get("ticker", "")).upper().strip()
-        cik = str(row.get("cik_str", "")).strip()
-        if t and cik:
-            out[t] = cik.zfill(10)
-    return out
+def _polite_get(session, url: str, *, throttle_s: float, **kwargs):  # pragma: no cover - network
+    """GET and raise on HTTP errors, pausing after every request, failed or not.
+
+    SEC fair access allows at most 10 requests per second, so a run of failing
+    requests must be paced like successful ones.
+    """
+    try:
+        resp = session.get(url, timeout=30, **kwargs)
+        resp.raise_for_status()
+        return resp
+    finally:
+        time.sleep(max(0.0, float(throttle_s)))
 
 
-def fetch_nport_filings(  # pragma: no cover - network
-    session, cik: str, *, max_filings: int, throttle_s: float = 0.2,
+def load_fund_series_map(session, *, throttle_s: float = 0.2) -> dict[str, dict[str, str]]:  # pragma: no cover - network
+    """ETF symbol -> {cik, series_id} from SEC's fund ticker file.
+
+    ETFs are trust series and are absent from the operating-company ticker
+    file, which is why a company-ticker lookup resolved no ETF at all.
+    """
+    resp = _polite_get(session, f"{SEC_WWW}/files/company_tickers_mf.json", throttle_s=throttle_s)
+    return parse_mf_ticker_map(resp.json())
+
+
+def fetch_series_nport_filings(  # pragma: no cover - network
+    session, series_id: str, *, max_filings: int, throttle_s: float = 0.2,
 ) -> list[dict[str, str]]:
-    """Return [{accepted, report_date, primary_doc_url}] for NPORT-P filings."""
-    resp = session.get(f"{SEC_BASE}/submissions/CIK{cik}.json", timeout=30)
-    resp.raise_for_status()
-    recent = resp.json().get("filings", {}).get("recent", {})
-    forms = recent.get("form", [])
-    accepted = recent.get("acceptanceDateTime", [])
-    report_dates = recent.get("reportDate", [])
-    accession = recent.get("accessionNumber", [])
-    primary = recent.get("primaryDocument", [])
-    out: list[dict[str, str]] = []
-    for i, form in enumerate(forms):
-        if not str(form).upper().startswith("NPORT-P"):
-            continue
-        acc = accession[i].replace("-", "") if i < len(accession) else ""
-        doc = primary[i] if i < len(primary) else "primary_doc.xml"
-        url = f"{SEC_WWW}/Archives/edgar/data/{int(cik)}/{acc}/{doc}"
-        out.append({
-            "accepted": accepted[i] if i < len(accepted) else "",
-            "report_date": report_dates[i] if i < len(report_dates) else "",
-            "primary_doc_url": url,
-        })
-        if len(out) >= max_filings:
-            break
-        time.sleep(throttle_s)
-    return out
+    """Newest-first NPORT-P filings of one series from EDGAR's series feed."""
+    resp = _polite_get(
+        session,
+        f"{SEC_WWW}/cgi-bin/browse-edgar",
+        throttle_s=throttle_s,
+        params={"action": "getcompany", "CIK": series_id, "type": "NPORT-P",
+                "dateb": "", "owner": "include", "count": "100", "output": "atom"},
+    )
+    return parse_series_filing_feed(resp.text)[: max(0, int(max_filings))]
 
 
 def build_history(  # pragma: no cover - network
@@ -229,33 +373,55 @@ def build_history(  # pragma: no cover - network
     user_agent: str,
     max_filings_per_etf: int,
     max_holdings: int,
+    throttle_s: float = 0.2,
 ) -> pd.DataFrame:
+    """Series-verified N-PORT history. Each kept filing has a header clock.
+
+    Skips are counted and printed per ETF so that an empty result is visibly a
+    resolution, listing, clock or identity failure rather than a quiet success.
+    """
     session = _session(user_agent)
-    cik_map = load_ticker_cik_map(session, user_agent=user_agent)
+    series_map = load_fund_series_map(session, throttle_s=throttle_s)
     frames: list[pd.DataFrame] = []
     for spec in specs:
-        cik = cik_map.get(spec["etf_ticker"])
-        if not cik:
-            print(f"[nport] no CIK for {spec['etf_ticker']}; skipping")
+        ticker = spec["etf_ticker"]
+        ident = series_map.get(ticker)
+        if not ident:
+            print(f"[nport] {ticker} unresolved: no unique fund series in SEC fund ticker file; skipping")
             continue
         try:
-            filings = fetch_nport_filings(session, cik, max_filings=max_filings_per_etf)
+            filings = fetch_series_nport_filings(
+                session, ident["series_id"], max_filings=max_filings_per_etf, throttle_s=throttle_s
+            )
         except Exception as exc:
-            print(f"[nport] {spec['etf_ticker']} filing list failed: {exc!r}")
+            print(f"[nport] {ticker} series {ident['series_id']} filing list failed: {type(exc).__name__}")
             continue
+        counts = {"listed": len(filings), "kept": 0, "no_clock": 0, "series_mismatch": 0,
+                  "no_holdings": 0, "fetch_error": 0}
         for f in filings:
             try:
-                doc = session.get(f["primary_doc_url"], timeout=30)
-                doc.raise_for_status()
+                header = _polite_get(session, f["header_url"], throttle_s=throttle_s)
+                accepted = parse_acceptance_datetime(header.text)
+                if not accepted:
+                    counts["no_clock"] += 1
+                    continue
+                doc = _polite_get(session, f["primary_doc_url"], throttle_s=throttle_s)
+                if not filing_matches_series(doc.text, ident["series_id"]):
+                    counts["series_mismatch"] += 1
+                    continue
                 parsed = parse_nport_holdings(
-                    doc.text, spec=spec, accepted_ts=f["accepted"], max_holdings=max_holdings
+                    doc.text, spec=spec, accepted_ts=accepted, max_holdings=max_holdings
                 )
-                if not parsed.empty:
-                    frames.append(parsed)
-                time.sleep(0.2)
+                if parsed.empty:
+                    counts["no_holdings"] += 1
+                    continue
+                frames.append(parsed)
+                counts["kept"] += 1
             except Exception as exc:
-                print(f"[nport] {spec['etf_ticker']} doc {f['primary_doc_url']} failed: {exc!r}")
-        print(f"[nport] {spec['etf_ticker']} cik={cik} filings={len(filings)}")
+                counts["fetch_error"] += 1
+                print(f"[nport] {ticker} {f['accession']} failed: {type(exc).__name__}")
+        print(f"[nport] {ticker} cik={ident['cik']} series={ident['series_id']} " +
+              " ".join(f"{k}={v}" for k, v in counts.items()))
     if not frames:
         return pd.DataFrame(columns=OUTPUT_COLUMNS)
     return pd.concat(frames, ignore_index=True)

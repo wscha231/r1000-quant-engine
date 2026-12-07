@@ -1,5 +1,21 @@
 # Agent Shared Lessons Ledger
 
+### 2026-12-07 — Resolve ETFs as trust series before reading N-PORT holdings
+
+- The scheduled ETF holdings refresh concluded `success` while its N-PORT
+  history step wrote 0 rows: all 16 thematic ETFs printed `no CIK` because the
+  lookup used SEC's operating-company ticker file, which lists no fund series.
+  A green conclusion is not evidence that a producer wrote eligible rows.
+- Resolving the symbol alone would still be wrong: one trust CIK files N-PORT
+  for every series, so a trust-level filing list attributes other funds'
+  holdings to the ETF. Resolve symbol -> (trust CIK, series id) from the fund
+  ticker file, list filings per series, and keep a document only when every
+  `seriesId` copy in it (headerData and genInfo) names that series and its SEC
+  header has an acceptance clock.
+- N-PORT `pctVal` is a percent at every magnitude. A `> 1` heuristic turned
+  every sub-1% holding into a 100x larger fraction; tests that only used
+  weights above 1% could not see it.
+
 ### 2026-12-06 — Keep unavailable exchange calendars unknown in diagnostics
 
 - A weekday fallback treated the NYSE holiday July 3 as a completed session
