@@ -12719,3 +12719,10 @@ price grid and cannot establish future suspensions.
   in its adjusted field, and keep the existing raw-to-adjusted fallback for
   a provider that supplies raw closes alone. The daily regression cases cover
   refusal of missing and boolean closes, and retained-cache repair in both modes.
+
+## 2026-12-07 — Preserve the requested prefix during incremental price refreshes
+
+- At #867 head `426da4f1`, an overlap-only refresh left older provider bars
+  outside the cache and reported a completed download. When the earliest cached
+  bar follows the requested start, fetch from the requested start. The
+  regression verifies the provider request and the resulting coverage window.

@@ -1510,6 +1510,26 @@ def test_incremental_overlap_merges_matching_history() -> None:
         assert again["ticker_coverage"]["AAA"]["source"] == "fake_provider"
 
 
+def test_incremental_refresh_backfills_the_requested_history_prefix() -> None:
+    with TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        cache = root / "cache_prices"
+        cache.mkdir()
+        truth = daily_history("2025-12-01", "2026-02-20")
+        path = cache / px_cache_name("AAA")
+        truth.loc["2025-12-15":"2026-02-06"].to_parquet(path)
+        provider = FakeProvider({"AAA": truth})
+
+        payload = run(universe_args(root), download_fn=provider)
+
+        assert payload["status"] == "completed", payload
+        assert provider.calls == [(("AAA",), "2025-12-01")], provider.calls
+        assert payload["ticker_coverage"]["AAA"]["first_date"] == "2025-12-01"
+        pd.testing.assert_frame_equal(
+            pd.read_parquet(path), truth, check_dtype=False, check_freq=False, check_exact=True,
+        )
+
+
 def test_incremental_split_rebase_replaces_full_history() -> None:
     with TemporaryDirectory() as tmp:
         root = Path(tmp)
@@ -1844,6 +1864,7 @@ if __name__ == "__main__":
     test_replay_price_refresh_attempt_binds_final_manifest()
     test_universe_file_tickers_are_never_capped_and_use_own_manifest()
     test_incremental_overlap_merges_matching_history()
+    test_incremental_refresh_backfills_the_requested_history_prefix()
     test_incremental_split_rebase_replaces_full_history()
     test_incremental_dividend_adj_close_rebase_is_detected()
     test_incremental_break_without_full_history_keeps_cache()

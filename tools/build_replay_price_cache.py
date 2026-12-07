@@ -1567,11 +1567,11 @@ def download_prices_incremental(
     required_through_date: pd.Timestamp | None = None,
     download_fn: DownloadFn | None = None,
 ) -> dict[str, Any]:
-    """Re-fetch the last sessions of each cached ticker and merge.
+    """Refresh cached prices across the requested history and recent overlap.
 
-    Tickers without a usable cache get their full history from ``start``.
-    Cached tickers are fetched from about ``overlap_sessions`` business days
-    before their last cached bar. When an overlapping bar differs from the
+    Request from ``start`` if a ticker has no usable cache or its cache starts
+    later. With the prefix present, fetch about ``overlap_sessions`` business
+    days before the last cached bar. When an overlapping bar differs from the
     cache (``adjustment_break_reason``), the ticker's whole history is fetched
     again from its first cached date and replaces the cache file. If that
     history is not available or does not reach back to the cached start,
@@ -1588,10 +1588,9 @@ def download_prices_incremental(
         frame = read_existing_price_frame(output_dir, ticker)
         existing_frames[ticker] = frame
         cached_bounds[ticker] = frame_date_bounds(frame)
-        _, last_cached = cached_bounds[ticker]
-        if last_cached is None:
-            group_start = requested_start
-        else:
+        first_cached, last_cached = cached_bounds[ticker]
+        group_start = requested_start
+        if first_cached is not None and last_cached is not None and first_cached <= requested_start:
             group_start = max(
                 requested_start,
                 (last_cached - pd.offsets.BDay(int(overlap_sessions))).normalize(),
