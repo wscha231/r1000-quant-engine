@@ -12,6 +12,7 @@ import hashlib
 import json
 import math
 import os
+import re
 import sys
 import time
 from datetime import datetime, timedelta, timezone
@@ -26,6 +27,7 @@ if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
 from r1000_helpers import normalize_cik10  # noqa: E402
+from tools.research_data_access import clock as exact_source_clock  # noqa: E402
 
 DEFAULT_FORMS = "4,4/A,SC 13D,SC 13D/A,SC 13G,SC 13G/A,8-K,13F-HR,13F-HR/A,144"
 DEFAULT_OUTPUT_DIR = "data_pit/sec"
@@ -33,6 +35,29 @@ DEFAULT_RAW_DIR = "data_raw/sec"
 COMPANY_TICKERS_URL = "https://www.sec.gov/files/company_tickers.json"
 SUBMISSIONS_URL = "https://data.sec.gov/submissions/CIK{cik10}.json"
 SUBMISSIONS_ARCHIVE_URL = "https://data.sec.gov/submissions/{name}"
+
+FILING_COLUMNS = ["ticker", "cik10", "accession_number", "form_type", "filing_date", "accepted_at",
+                  "available_from", "period_of_report", "primary_document", "filing_url", "source",
+                  "download_status", "parse_status", "acceptance_original", "acceptance_clock_status",
+                  "sec_acceptance_at_exact", "sec_available_at_exact", "raw_items", "items_status",
+                  "item_2_02_reported_results", "earnings_announcement_time_verified", "fiscal_period_verified"]
+
+
+def event_metadata(accepted, raw_items=None, items_status="ABSENT", form_type="", safety_delay_hours=0.0):
+    """SEC acceptance is distinct from the first earnings release and fiscal period."""
+    original = accepted if isinstance(accepted, str) else ""
+    try:
+        exact = exact_source_clock(original)
+        known = (exact + timedelta(hours=validated_safety_delay(safety_delay_hours))).isoformat()
+    except (ValueError, TypeError, OverflowError):
+        exact, known = None, ""
+    tokens = {part.strip() for part in re.split(r"[,;]", raw_items or "")}
+    return {"acceptance_original": original,
+            "acceptance_clock_status": "EXACT_AWARE" if exact is not None else "UNVERIFIED_ACCEPTANCE_CLOCK",
+            "sec_acceptance_at_exact": exact.isoformat() if exact is not None else "",
+            "sec_available_at_exact": known, "raw_items": raw_items, "items_status": items_status,
+            "item_2_02_reported_results": form_type in {"8-K", "8-K/A"} and "2.02" in tokens and exact is not None,
+            "earnings_announcement_time_verified": False, "fiscal_period_verified": False}
 
 
 def utc_now() -> str:
@@ -318,6 +343,11 @@ def filings_from_submissions(
                        or len({len(recent[key]) for key in required}) != 1):
             raise ValueError("SEC submissions archive columns are missing or misaligned")
     form_values = recent.get("form") or []
+    if "items" in recent:
+        items = recent["items"]
+        if (not isinstance(items, list) or len(items) != len(form_values) or
+                any(value is not None and not isinstance(value, str) for value in items)):
+            raise ValueError("SEC submissions items are malformed or misaligned")
     rows: list[dict[str, Any]] = []
     norm_cik = cik10(cik)
     for idx, form in enumerate(form_values):
@@ -329,6 +359,9 @@ def filings_from_submissions(
         accepted = _recent_value(recent, "acceptanceDateTime", idx)
         filing_date = _recent_value(recent, "filingDate", idx)
         period = _recent_value(recent, "reportDate", idx)
+        raw_items = recent["items"][idx] if "items" in recent else None
+        items_status = ("ABSENT" if "items" not in recent else "NULL" if raw_items is None else
+                        "EMPTY" if not raw_items.strip() else "PRESENT")
         if not _in_history_window(
             accepted=accepted,
             filing_date=filing_date,
@@ -352,9 +385,10 @@ def filings_from_submissions(
                 "source": source,
                 "download_status": "indexed",
                 "parse_status": "pending",
+                **event_metadata(accepted, raw_items, items_status, form_type, safety_delay_hours),
             }
         )
-    return pd.DataFrame(rows)
+    return pd.DataFrame(rows, columns=FILING_COLUMNS)
 
 
 def older_submission_file_names(payload: dict[str, Any], *, max_files: int = 0) -> list[str]:
@@ -463,6 +497,7 @@ def collect_filings_index(
                             "source": "sec_submissions_recent",
                             "download_status": "fetch_error",
                             "parse_status": f"fetch_error: {type(exc).__name__}: {str(exc)[:180]}",
+                            **event_metadata(None),
                         }
                     ]
                 )
@@ -520,28 +555,13 @@ def collect_filings_index(
                                     "source": f"sec_submissions_archive:{file_name}",
                                     "download_status": "fetch_error",
                                     "parse_status": f"archive_fetch_error: {type(exc).__name__}: {str(exc)[:180]}",
+                                    **event_metadata(None),
                                 }
                             ]
                         )
                     )
     if not frames:
-        return pd.DataFrame(
-            columns=[
-                "ticker",
-                "cik10",
-                "accession_number",
-                "form_type",
-                "filing_date",
-                "accepted_at",
-                "available_from",
-                "period_of_report",
-                "primary_document",
-                "filing_url",
-                "source",
-                "download_status",
-                "parse_status",
-            ]
-        )
+        return pd.DataFrame(columns=FILING_COLUMNS)
     out = pd.concat(frames, ignore_index=True)
     out["cik10"] = out["cik10"].map(cik10)
     out = out.sort_values(["ticker", "accepted_at", "accession_number"]).drop_duplicates(
