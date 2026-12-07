@@ -120,7 +120,7 @@ def prepare(*, raw_dir, output_dir, ciks, history_start, history_end, decision_t
         payload = source_payload(source / "submissions" / f"CIK{cik}.json", source, cik, checks)
         collector.validate_submissions(payload, cik)
         require("cik" in payload and collector.cik10(payload["cik"]) == cik, "cached_recent_cik_required")
-        frames.append(collector.filings_from_submissions(label, cik, payload, forms=["8-K", "8-K/A"],
+        frames.append(collector.filings_from_submissions(label, cik, payload,
                                                        source="sec_submissions_recent_cached"))
         listed = collector.older_submission_file_names(payload)
         original_files = payload["filings"].get("files", [])
@@ -133,15 +133,20 @@ def prepare(*, raw_dir, output_dir, ciks, history_start, history_end, decision_t
         for name in selected:
             archive = source_payload(source / "submissions" / name, source, cik, checks)
             require("cik" not in archive or collector.cik10(archive["cik"]) == cik, "archive_cik_conflict")
-            frames.append(collector.filings_from_submissions(label, cik, archive, forms=["8-K", "8-K/A"],
+            frames.append(collector.filings_from_submissions(label, cik, archive,
                                                            source="sec_submissions_archive:" + name))
-    combined = pd.concat(frames, ignore_index=True)
-    require(combined.empty or combined["accession_number"].str.fullmatch(r"[0-9]{10}-[0-9]{2}-[0-9]{6}").all(),
+    all_filings = pd.concat(frames, ignore_index=True)
+    events = all_filings[all_filings["form_type"].isin({"8-K", "8-K/A"})]
+    require(events.empty or events["accession_number"].str.fullmatch(r"[0-9]{10}-[0-9]{2}-[0-9]{6}").all(),
             "filing_accession_identity")
+    accession_key = ["cik10", "accession_number"]
+    event_accessions = events[accession_key].drop_duplicates()
+    # Compare every form associated with the accessions in scope for publication.
+    candidates = all_filings.merge(event_accessions, on=accession_key)
     stable_columns = [c for c in collector.FILING_COLUMNS if c not in {"source"}]
-    for _, group in combined.groupby(["cik10", "accession_number"]):
+    for _, group in candidates.groupby(accession_key):
         require(len(group[stable_columns].fillna("").drop_duplicates()) == 1, "conflicting_cached_accession")
-    combined = combined.drop_duplicates(["cik10", "accession_number"]).copy()
+    combined = events.drop_duplicates(accession_key).copy()
     known = pd.to_datetime(combined["sec_available_at_exact"], format="ISO8601", utc=True, errors="coerce")
     filing_dates = pd.to_datetime(combined["filing_date"], format="%Y-%m-%d", utc=True, errors="coerce")
     selection_clock = known.where(known.notna(), filing_dates)

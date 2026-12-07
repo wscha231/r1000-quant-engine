@@ -12809,3 +12809,10 @@ price grid and cannot establish future suspensions.
   FSDS. Omitted receipts remain eligible for the existing unverified freshness
   state. Readback must inventory the receipt when the manifest records an
   external receipt or a download performed by the preparation.
+
+## 2026-12-07 — Check SEC accession conflicts across forms before publication
+
+- Filtering the retained submissions to 8-K and 8-K/A hid conflicting form
+  values for the same CIK and accession. Compare every selected-source entry
+  that shares a candidate accession, then deduplicate and publish the eligible
+  forms. Unrelated accessions stay outside the event inventory.

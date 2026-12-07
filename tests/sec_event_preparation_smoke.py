@@ -122,6 +122,27 @@ class SECEventPreparationTests(unittest.TestCase):
                 else:
                     self.assertEqual(adapter.prepare(**args)["selected_event_rows"], 1)
 
+    def test_other_form_cannot_hide_an_event_accession_conflict(self):
+        for recent_form, archive_form in (("8-K", "10-Q"), ("10-Q", "8-K")):
+            with self.subTest(recent_form=recent_form), tempfile.TemporaryDirectory() as tmp:
+                args, current, names = self.fixture(Path(tmp))
+                payload = json.loads(current.read_bytes())
+                payload["filings"]["recent"] = filing(form=recent_form)
+                current.write_text(json.dumps(payload))
+                archive = args["raw_dir"] / "submissions" / names[0]
+                archive.write_text(json.dumps(filing(form=archive_form)))
+                with self.assertRaisesRegex(ValueError, "conflicting_cached_accession"):
+                    adapter.prepare(**args)
+                self.assertFalse(args["output_dir"].exists())
+
+        with tempfile.TemporaryDirectory() as tmp:
+            args, _, names = self.fixture(Path(tmp))
+            archive = args["raw_dir"] / "submissions" / names[0]
+            archive.write_text(json.dumps(filing(form="10-Q", accession="0000000001-26-000002")))
+            result = adapter.prepare(**args)
+            self.assertEqual(result["input_event_rows"], 1)
+            self.assertEqual(result["selected_event_rows"], 1)
+
     def test_scope_and_paths_refuse_before_any_output_write(self):
         with tempfile.TemporaryDirectory() as tmp:
             root=Path(tmp); args, current, names=self.fixture(root)
