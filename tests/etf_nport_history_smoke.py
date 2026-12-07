@@ -13,31 +13,36 @@ spec = importlib.util.spec_from_file_location("benh", str(REPO / "tools" / "buil
 benh = importlib.util.module_from_spec(spec); spec.loader.exec_module(benh)
 
 
-# Realistic namespaced N-PORT primary_doc.xml fragment with two holdings,
+# Realistic namespaced N-PORT primary_doc.xml fragment with two equity holdings,
 # one duplicated across two lots (must collapse), one with no ticker (must drop).
+# repPdEnd is the fund's fiscal year end; repPdDate is the report date.
 NPORT_XML = """<?xml version="1.0" encoding="UTF-8"?>
 <edgarSubmission xmlns="http://www.sec.gov/edgar/nport">
   <formData>
-    <genInfo><repPdEnd>2023-03-31</repPdEnd></genInfo>
+    <genInfo><repPdEnd>2023-09-30</repPdEnd><repPdDate>2023-03-31</repPdDate></genInfo>
     <invstOrSecs>
       <invstOrSec>
         <name>NVIDIA CORP</name>
         <pctVal>12.50</pctVal>
+        <assetCat>EC</assetCat>
         <identifiers><ticker value="NVDA"/></identifiers>
       </invstOrSec>
       <invstOrSec>
         <name>ADVANCED MICRO DEVICES</name>
         <pctVal>5.00</pctVal>
+        <assetCat>EC</assetCat>
         <identifiers><ticker value="AMD"/></identifiers>
       </invstOrSec>
       <invstOrSec>
         <name>ADVANCED MICRO DEVICES</name>
         <pctVal>1.50</pctVal>
+        <assetCat>EC</assetCat>
         <identifiers><ticker value="AMD"/></identifiers>
       </invstOrSec>
       <invstOrSec>
         <name>SOME CASH SWEEP</name>
         <pctVal>0.30</pctVal>
+        <assetCat>EC</assetCat>
         <identifiers><ticker value="N/A"/></identifiers>
       </invstOrSec>
     </invstOrSecs>
@@ -57,7 +62,8 @@ def test_parse_pit_and_schema() -> None:
     assert abs(amd["holding_weight"] - 0.065) < 1e-9, amd["holding_weight"]
     nvda = out[out.holding_ticker.eq("NVDA")].iloc[0]
     assert abs(nvda["holding_weight"] - 0.125) < 1e-9, nvda["holding_weight"]
-    # PIT: available_from is the accepted timestamp, as_of_date is the period end
+    # PIT: available_from is the accepted timestamp; as_of_date is the report
+    # date (repPdDate), never the fiscal year end (repPdEnd = 2023-09-30).
     assert out["available_from"].iloc[0].startswith("2023-05-30"), out["available_from"].iloc[0]
     assert (out["as_of_date"] == "2023-03-31").all(), out["as_of_date"].tolist()
     assert (out["source"] == "sec_nport").all()
@@ -112,11 +118,13 @@ def test_merge_pit_dedup() -> None:
     print(f"PASS test_merge_pit_dedup  rows={len(merged)} nvda_years={sorted(avail)}")
 
 
-def _nport_doc(series_id: str, holdings: list[tuple[str, str]], header_series_id: str = "") -> str:
+def _nport_doc(series_id: str, holdings: list[tuple[str, ...]], header_series_id: str = "") -> str:
+    # holdings: (ticker, pctVal) or (ticker, pctVal, assetCat); assetCat defaults to EC.
     rows = "".join(
-        f"<invstOrSec><name>{t}</name><pctVal>{p}</pctVal>"
-        f"<identifiers><ticker value=\"{t}\"/></identifiers></invstOrSec>"
-        for t, p in holdings
+        f"<invstOrSec><name>{h[0] or 'UNNAMED'}</name><pctVal>{h[1]}</pctVal>"
+        f"<assetCat>{h[2] if len(h) > 2 else 'EC'}</assetCat>"
+        f"<identifiers><ticker value=\"{h[0]}\"/></identifiers></invstOrSec>"
+        for h in holdings
     )
     header = (
         "<headerData><filerInfo><seriesClassInfo>"
@@ -126,7 +134,8 @@ def _nport_doc(series_id: str, holdings: list[tuple[str, str]], header_series_id
     )
     return (
         f'<edgarSubmission xmlns="http://www.sec.gov/edgar/nport">{header}<formData>'
-        f"<genInfo><seriesId>{series_id}</seriesId><repPdEnd>2024-06-30</repPdEnd></genInfo>"
+        f"<genInfo><seriesId>{series_id}</seriesId><repPdEnd>2025-04-30</repPdEnd>"
+        "<repPdDate>2024-06-30</repPdDate></genInfo>"
         f"<invstOrSecs>{rows}</invstOrSecs></formData></edgarSubmission>"
     )
 
@@ -265,8 +274,94 @@ def test_acceptance_comes_from_the_filing_header_in_eastern_time() -> None:
     print("PASS test_acceptance_comes_from_the_filing_header_in_eastern_time")
 
 
+def test_only_equity_positions_are_holdings() -> None:
+    # Live run 47734428315: the only ticker-bearing rows of ITA, PAVE, ROBO, BOTZ
+    # and URA filings were futures, money-market funds and repo counterparties.
+    xml = _nport_doc("S000004347", [
+        ("ARKB", "4.00"),               # common equity -> kept
+        ("PFD", "1.00", "EP"),          # preferred equity -> kept
+        ("AIXZ26", "0.01", "DE"),       # equity index future -> dropped
+        ("FRGXX", "2.00", "STIV"),      # money-market vehicle -> dropped
+        ("BNYREPOS", "3.00", "RA"),     # repurchase agreement -> dropped
+    ])
+    out = benh.parse_nport_holdings(xml, spec=SPEC, accepted_ts="2024-08-27T16:32:10-04:00")
+    assert sorted(out["holding_ticker"]) == ["ARKB", "PFD"], out["holding_ticker"].tolist()
+    assert (out["as_of_date"] == "2024-06-30").all(), "as_of_date must be repPdDate, not repPdEnd 2025-04-30"
+    junk_only = _nport_doc("S000004347", [("AIXZ26", "0.01", "DE"), ("BNYREPOS", "3.00", "RA")])
+    assert benh.parse_nport_holdings(junk_only, spec=SPEC, accepted_ts="x").empty
+    print("PASS test_only_equity_positions_are_holdings")
+
+
+def test_ticker_coverage_gates_partially_identified_filings() -> None:
+    full = _nport_doc("S000004347", [("NVDA", "9.0"), ("AMD", "8.0"), ("MU", "1.0")])
+    assert abs(benh.nport_ticker_coverage(full, max_holdings=25) - 1.0) < 1e-12
+    # Top holdings identified only by CUSIP/ISIN: the ticker rows are not the
+    # ETF's top holdings, so coverage falls far below the default threshold.
+    partial = _nport_doc("S000004347", [("", "9.0"), ("", "8.0"), ("NVDA", "1.0")])
+    cov = benh.nport_ticker_coverage(partial, max_holdings=25)
+    assert abs(cov - 1.0 / 18.0) < 1e-12, cov
+    assert cov < benh.DEFAULT_MIN_TICKER_COVERAGE
+    # Coverage is measured over the top-N only: an untickered tail outside it
+    # does not count against the filing.
+    tail = _nport_doc("S000004347", [("NVDA", "9.0"), ("AMD", "8.0"), ("", "0.5")])
+    assert abs(benh.nport_ticker_coverage(tail, max_holdings=2) - 1.0) < 1e-12
+    no_equity = _nport_doc("S000004347", [("BNYREPOS", "3.0", "RA")])
+    assert benh.nport_ticker_coverage(no_equity, max_holdings=25) == 0.0
+    assert benh.nport_ticker_coverage("", max_holdings=25) == 0.0
+    assert benh.nport_ticker_coverage("<bad", max_holdings=25) == 0.0
+    assert 0.0 < benh.DEFAULT_MIN_TICKER_COVERAGE <= 1.0
+    print(f"PASS test_ticker_coverage_gates_partially_identified_filings  partial={cov:.4f}")
+
+
+def test_merge_keeps_columns_and_replaces_reread_filings() -> None:
+    if not _has_parquet():
+        print("SKIP test_merge_keeps_columns_and_replaces_reread_filings (no parquet engine; covered in CI)")
+        return
+    tmp = Path(tempfile.mkdtemp())
+    existing_path = tmp / "etf_holdings.parquet"
+    base = {"etf_label": "x", "theme": "t", "holding_name": "n", "holding_weight": 0.05}
+    t1, t2, t3 = "2026-09-29T20:30:44Z", "2026-06-26T17:12:18Z", "2026-03-31T21:13:27Z"
+    pd.DataFrame([
+        # Snapshot row written by run_etf_holdings_refresh.py with its extra columns.
+        {**base, "etf_ticker": "ARKK", "holding_ticker": "TSLA", "source": "yfinance",
+         "as_of_date": "2026-12-02", "available_from": "2026-12-02T00:00:00Z",
+         "source_weight_unit": "fraction", "coverage_kind": "TOP_ONLY"},
+        # Rows an earlier, defective N-PORT parse wrote for three filings.
+        {**base, "etf_ticker": "ARKK", "holding_ticker": "BNYREPOS", "source": "sec_nport",
+         "as_of_date": "2027-07-31", "available_from": t1},
+        {**base, "etf_ticker": "ARKK", "holding_ticker": "TSLA", "source": "sec_nport",
+         "as_of_date": "2027-07-31", "available_from": t1},
+        {**base, "etf_ticker": "ARKK", "holding_ticker": "AIXZ26", "source": "sec_nport",
+         "as_of_date": "2027-07-31", "available_from": t2},
+        {**base, "etf_ticker": "ARKK", "holding_ticker": "ROKU", "source": "sec_nport",
+         "as_of_date": "2026-01-31", "available_from": t3},
+    ]).to_parquet(existing_path, index=False)
+    history = pd.DataFrame([{**base, "etf_ticker": "ARKK", "etf_label": "x", "theme": "t",
+                             "holding_ticker": "TSLA", "holding_weight": 0.11, "source": "sec_nport",
+                             "as_of_date": "2026-07-31", "available_from": "2026-09-29T16:30:44-04:00"}])
+    history = history[benh.OUTPUT_COLUMNS]
+    # t1 re-read and kept, t2 re-read and now skipped, t3 not re-read this run.
+    merged = benh.merge_with_existing(history, existing_path,
+                                      replace_filings={("ARKK", t1), ("ARKK", t2)})
+    assert {"source_weight_unit", "coverage_kind"} <= set(merged.columns), merged.columns.tolist()
+    snap = merged[merged.source.eq("yfinance")].iloc[0]
+    assert snap["coverage_kind"] == "TOP_ONLY" and snap["source_weight_unit"] == "fraction", snap.to_dict()
+    nport = merged[merged.source.eq("sec_nport")]
+    by_filing = {k: sorted(g.holding_ticker) for k, g in nport.groupby("available_from")}
+    assert by_filing == {t1: ["TSLA"], t3: ["ROKU"]}, by_filing
+    tsla = nport[nport.available_from.eq(t1)].iloc[0]
+    assert tsla["as_of_date"] == "2026-07-31" and abs(tsla["holding_weight"] - 0.11) < 1e-12, tsla.to_dict()
+    # Without replace_filings the merge stays additive (earlier contract).
+    additive = benh.merge_with_existing(history, existing_path)
+    assert len(additive) == 5 and "BNYREPOS" in set(additive.holding_ticker), additive.holding_ticker.tolist()
+    print(f"PASS test_merge_keeps_columns_and_replaces_reread_filings  rows={len(merged)} cols={len(merged.columns)}")
+
+
 def main() -> int:
     tests = [test_parse_pit_and_schema, test_parse_empty_and_malformed, test_merge_pit_dedup,
+             test_only_equity_positions_are_holdings,
+             test_ticker_coverage_gates_partially_identified_filings,
+             test_merge_keeps_columns_and_replaces_reread_filings,
              test_pctval_is_always_a_percent, test_mf_ticker_map_resolves_trust_cik_and_series,
              test_series_identity_gates_each_filing,
              test_series_feed_lists_only_nport_filings_with_archive_paths,

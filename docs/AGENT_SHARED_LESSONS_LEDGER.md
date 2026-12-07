@@ -15,6 +15,21 @@
 - N-PORT `pctVal` is a percent at every magnitude. A `> 1` heuristic turned
   every sub-1% holding into a 100x larger fraction; tests that only used
   weights above 1% could not see it.
+- A producer that has never written a row hides defects in every step after
+  it. The first live run on the fixed branch (47734428315, 2,782 rows) exposed
+  three latent defects that offline review had missed:
+  - `as_of_date` read `repPdEnd`, the fund's fiscal year end, which is often a
+    future date. The report date is `repPdDate`.
+  - The only ticker-bearing rows of five ETFs were futures, money-market funds
+    and repo counterparties. Keep equity positions (`assetCat` EC/EP) only, and
+    skip filings whose top equity weight is mostly identified by CUSIP/ISIN.
+  - The merge returned only its own columns, so writing back to the shared
+    holdings file silently stripped `coverage_kind` and `source_weight_unit`
+    from every snapshot row.
+- Before the first write into a shared store, run the merge against a copy of
+  the real target file and compare its columns and row sources.
+- A monthly snapshot workflow dispatched mid-month also adds a snapshot, which
+  shortens the window of the next change signal.
 
 ### 2026-12-06 — Keep unavailable exchange calendars unknown in diagnostics
 

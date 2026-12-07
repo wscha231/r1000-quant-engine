@@ -14,12 +14,14 @@ holding with available_from = SEC accepted timestamp gives a true point-in-time
 holdings series going back years with no lookahead.
 
 This module separates pure, unit-tested parsers (parse_nport_holdings,
-parse_mf_ticker_map, parse_series_filing_feed, parse_acceptance_datetime,
-filing_matches_series) from the network layer (load_fund_series_map /
-fetch_series_nport_filings / build_history), so the correctness-critical XML,
-series-identity and PIT-clock logic is fully testable offline. An ETF resolves
-to one trust series; only filings whose primary document names that series and
-whose SEC header carries an acceptance clock are kept. Output:
+nport_ticker_coverage, parse_mf_ticker_map, parse_series_filing_feed,
+parse_acceptance_datetime, filing_matches_series, merge_with_existing) from the
+network layer (load_fund_series_map / fetch_series_nport_filings /
+build_history), so the correctness-critical XML, series-identity, PIT-clock and
+merge logic is fully testable offline. An ETF resolves to one trust series; only
+filings whose primary document names that series, whose SEC header carries an
+acceptance clock and whose top equity weight is mostly ticker-identified are
+kept, and only their equity positions become holdings. Output:
 data_pit/etf_holdings/etf_holdings_nport_history.parquet with the same schema
 run_etf_holdings_refresh.py emits, so it concatenates cleanly.
 
@@ -100,6 +102,72 @@ def _to_weight(pct_text: str) -> float:
     return max(0.0, v / 100.0)
 
 
+EQUITY_ASSET_CATEGORIES = frozenset({"EC", "EP"})
+DEFAULT_MIN_TICKER_COVERAGE = 0.9
+
+
+def _equity_positions(root: ET.Element) -> list[dict[str, Any]]:
+    """Every equity position (assetCat EC or EP), with ticker '' when it has none.
+
+    Repurchase agreements, futures and other derivatives, money-market vehicles
+    and other categories are not ETF holdings for the overlay, even when the
+    filer gives them a ticker-like code (BNYREPOS, AIXZ26, FRGXX).
+    """
+    out: list[dict[str, Any]] = []
+    for sec in root.iter():
+        if _strip_ns(sec.tag) != "invstOrSec":
+            continue
+        name = ticker = pct = category = ""
+        for child in sec:
+            tag = _strip_ns(child.tag)
+            if tag == "name" and not name:
+                name = _text(child)
+            elif tag == "pctVal":
+                pct = _text(child)
+            elif tag == "assetCat":
+                category = _text(child).upper()
+            elif tag == "identifiers":
+                # ticker can appear as <ticker value="AAPL"/>; fall back to none.
+                for ident in child.iter():
+                    if _strip_ns(ident.tag) == "ticker":
+                        val = (ident.get("value") or _text(ident)).strip()
+                        if val and val.upper() not in {"N/A", "NA", "NONE"}:
+                            ticker = val
+        if category not in EQUITY_ASSET_CATEGORIES:
+            continue
+        out.append({
+            "holding_ticker": ticker.upper().strip(),
+            "holding_name": name,
+            "holding_weight": _to_weight(pct),
+        })
+    return out
+
+
+def nport_ticker_coverage(xml_text: str, *, max_holdings: int) -> float:
+    """Share of the top long equity weight that carries a ticker, in [0, 1].
+
+    The top `max_holdings` equity positions are ranked by weight whether or not
+    they have a ticker. When a filer identifies most holdings only by CUSIP or
+    ISIN, the ticker-bearing rows are not the ETF's top holdings, so callers skip
+    the filing below a threshold. Returns 0.0 without positive equity weight.
+    """
+    if not xml_text or not xml_text.strip():
+        return 0.0
+    try:
+        root = ET.fromstring(xml_text)
+    except (ET.ParseError, ValueError):
+        return 0.0
+    longs = sorted(
+        (p for p in _equity_positions(root) if p["holding_weight"] > 0),
+        key=lambda p: p["holding_weight"],
+        reverse=True,
+    )[: max(1, int(max_holdings))]
+    total = sum(p["holding_weight"] for p in longs)
+    if total <= 0:
+        return 0.0
+    return sum(p["holding_weight"] for p in longs if p["holding_ticker"]) / total
+
+
 def parse_nport_holdings(
     xml_text: str,
     *,
@@ -107,11 +175,12 @@ def parse_nport_holdings(
     accepted_ts: str,
     max_holdings: int = 200,
 ) -> pd.DataFrame:
-    """Parse one N-PORT primary_doc.xml into normalised holding rows.
+    """Parse one N-PORT primary_doc.xml into normalised equity holding rows.
 
     available_from is the SEC accepted timestamp (PIT-correct public
-    availability), NOT the reporting-period end. as_of_date is the
-    reporting-period end (repPdEnd) when present, for provenance only.
+    availability). as_of_date is repPdDate, the date as of which the report is
+    made, for provenance only. repPdEnd is the fund's fiscal year end, often a
+    future date, and is never used. Only equity positions with a ticker are kept.
     """
     if not xml_text or not xml_text.strip():
         return pd.DataFrame(columns=OUTPUT_COLUMNS)
@@ -121,43 +190,13 @@ def parse_nport_holdings(
         return pd.DataFrame(columns=OUTPUT_COLUMNS)
 
     # NOTE: a childless ElementTree Element is falsy, so `a or b` would silently
-    # drop a valid <repPdEnd> that has only text. Use explicit `is not None`.
-    rep_pd_end = ""
-    gen = _find_first(root, "repPdEnd")
-    if gen is None:
-        gen = _find_first(root, "repPdDate")
-    if gen is not None:
-        rep_pd_end = _text(gen)
+    # drop a valid <repPdDate> that has only text. Use explicit `is not None`.
+    report_date = ""
+    rep = _find_first(root, "repPdDate")
+    if rep is not None:
+        report_date = _text(rep)
 
-    rows: list[dict[str, Any]] = []
-    for sec in root.iter():
-        if _strip_ns(sec.tag) != "invstOrSec":
-            continue
-        name = ""
-        ticker = ""
-        pct = ""
-        for child in sec:
-            tag = _strip_ns(child.tag)
-            if tag == "name" and not name:
-                name = _text(child)
-            elif tag == "pctVal":
-                pct = _text(child)
-            elif tag == "identifiers":
-                # ticker can appear as <ticker value="AAPL"/>; fall back to none.
-                for ident in child.iter():
-                    itag = _strip_ns(ident.tag)
-                    if itag == "ticker":
-                        val = (ident.get("value") or _text(ident)).strip()
-                        if val and val.upper() not in {"N/A", "NA", "NONE"}:
-                            ticker = val
-        ticker = ticker.upper().strip()
-        if not ticker:
-            continue
-        rows.append({
-            "holding_ticker": ticker,
-            "holding_name": name,
-            "holding_weight": _to_weight(pct),
-        })
+    rows = [p for p in _equity_positions(root) if p["holding_ticker"]]
 
     if not rows:
         return pd.DataFrame(columns=OUTPUT_COLUMNS)
@@ -173,7 +212,7 @@ def parse_nport_holdings(
     out["etf_label"] = spec["etf_label"]
     out["theme"] = spec["theme"]
     out["source"] = "sec_nport"
-    out["as_of_date"] = rep_pd_end
+    out["as_of_date"] = report_date
     out["available_from"] = accepted_ts
     return out[OUTPUT_COLUMNS].reset_index(drop=True)
 
@@ -373,16 +412,23 @@ def build_history(  # pragma: no cover - network
     user_agent: str,
     max_filings_per_etf: int,
     max_holdings: int,
+    min_ticker_coverage: float = DEFAULT_MIN_TICKER_COVERAGE,
     throttle_s: float = 0.2,
-) -> pd.DataFrame:
+) -> tuple[pd.DataFrame, set[tuple[str, str]]]:
     """Series-verified N-PORT history. Each kept filing has a header clock.
 
+    Returns the history rows and the (etf_ticker, available_from) key of every
+    filing whose document was read, kept or not, so the merge can replace rows
+    an earlier run wrote for the same filing.
+
     Skips are counted and printed per ETF so that an empty result is visibly a
-    resolution, listing, clock or identity failure rather than a quiet success.
+    resolution, listing, clock, identity or coverage failure rather than a quiet
+    success.
     """
     session = _session(user_agent)
     series_map = load_fund_series_map(session, throttle_s=throttle_s)
     frames: list[pd.DataFrame] = []
+    processed: set[tuple[str, str]] = set()
     for spec in specs:
         ticker = spec["etf_ticker"]
         ident = series_map.get(ticker)
@@ -397,7 +443,7 @@ def build_history(  # pragma: no cover - network
             print(f"[nport] {ticker} series {ident['series_id']} filing list failed: {type(exc).__name__}")
             continue
         counts = {"listed": len(filings), "kept": 0, "no_clock": 0, "series_mismatch": 0,
-                  "no_holdings": 0, "fetch_error": 0}
+                  "low_ticker_coverage": 0, "no_holdings": 0, "fetch_error": 0}
         for f in filings:
             try:
                 header = _polite_get(session, f["header_url"], throttle_s=throttle_s)
@@ -406,8 +452,12 @@ def build_history(  # pragma: no cover - network
                     counts["no_clock"] += 1
                     continue
                 doc = _polite_get(session, f["primary_doc_url"], throttle_s=throttle_s)
+                processed.add((str(ticker).upper().strip(), normalize_available_from_value(accepted)))
                 if not filing_matches_series(doc.text, ident["series_id"]):
                     counts["series_mismatch"] += 1
+                    continue
+                if nport_ticker_coverage(doc.text, max_holdings=max_holdings) < float(min_ticker_coverage):
+                    counts["low_ticker_coverage"] += 1
                     continue
                 parsed = parse_nport_holdings(
                     doc.text, spec=spec, accepted_ts=accepted, max_holdings=max_holdings
@@ -419,12 +469,14 @@ def build_history(  # pragma: no cover - network
                 counts["kept"] += 1
             except Exception as exc:
                 counts["fetch_error"] += 1
-                print(f"[nport] {ticker} {f['accession']} failed: {type(exc).__name__}")
+                status = getattr(getattr(exc, "response", None), "status_code", None)
+                print(f"[nport] {ticker} {f['accession']} failed: {type(exc).__name__}"
+                      + (f" {status}" if status else ""))
         print(f"[nport] {ticker} cik={ident['cik']} series={ident['series_id']} " +
               " ".join(f"{k}={v}" for k, v in counts.items()))
     if not frames:
-        return pd.DataFrame(columns=OUTPUT_COLUMNS)
-    return pd.concat(frames, ignore_index=True)
+        return pd.DataFrame(columns=OUTPUT_COLUMNS), processed
+    return pd.concat(frames, ignore_index=True), processed
 
 
 def load_universe(path: Path) -> list[dict[str, Any]]:
@@ -445,9 +497,24 @@ def load_universe(path: Path) -> list[dict[str, Any]]:
     return out
 
 
-def merge_with_existing(history: pd.DataFrame, existing_path: Path) -> pd.DataFrame:
-    """Concatenate N-PORT history with any existing holdings file, dedup on the
-    PIT key (etf_ticker, holding_ticker, available_from)."""
+def merge_with_existing(
+    history: pd.DataFrame,
+    existing_path: Path,
+    *,
+    replace_filings: set[tuple[str, str]] | frozenset[tuple[str, str]] = frozenset(),
+) -> pd.DataFrame:
+    """Union of the existing holdings file and N-PORT history.
+
+    - Every column of the existing file is kept, in its order. Other producers
+      write columns this tool does not (coverage_kind, source_weight_unit); an
+      OUTPUT_COLUMNS-only result would silently strip them from their rows.
+    - Existing sec_nport rows of a filing in replace_filings, keyed by
+      (etf_ticker, available_from), are dropped first. A re-read filing thus
+      replaces its earlier rows instead of leaving stale holdings beside them,
+      and a filing now skipped leaves no rows behind.
+    - The result is deduplicated on the PIT key
+      (etf_ticker, holding_ticker, available_from), new rows winning.
+    """
     if existing_path.exists():
         try:
             existing = pd.read_parquet(existing_path)
@@ -455,16 +522,26 @@ def merge_with_existing(history: pd.DataFrame, existing_path: Path) -> pd.DataFr
             existing = pd.DataFrame(columns=OUTPUT_COLUMNS)
     else:
         existing = pd.DataFrame(columns=OUTPUT_COLUMNS)
-    combined = pd.concat([existing, history], ignore_index=True) if not existing.empty else history
+    if replace_filings and not existing.empty and {"etf_ticker", "available_from", "source"} <= set(existing.columns):
+        keys = zip(
+            existing["etf_ticker"].astype(str).str.upper().str.strip(),
+            existing["available_from"].map(normalize_available_from_value),
+        )
+        stale = [str(src) == "sec_nport" and key in replace_filings
+                 for src, key in zip(existing["source"], keys)]
+        existing = existing.loc[[not s for s in stale]]
+    columns = list(existing.columns) + [c for c in OUTPUT_COLUMNS if c not in existing.columns]
+    columns += [c for c in history.columns if c not in columns]
+    combined = (pd.concat([existing, history], ignore_index=True, sort=False)
+                if not existing.empty else history.copy())
     if combined.empty:
-        return combined
+        return pd.DataFrame(columns=columns)
     for col in OUTPUT_COLUMNS:
         if col not in combined.columns:
             combined[col] = "" if col not in {"holding_weight"} else 0.0
-    if "available_from" in combined.columns:
-        combined["available_from"] = combined["available_from"].map(normalize_available_from_value)
+    combined["available_from"] = combined["available_from"].map(normalize_available_from_value)
     combined = combined.drop_duplicates(["etf_ticker", "holding_ticker", "available_from"], keep="last")
-    return combined[OUTPUT_COLUMNS].reset_index(drop=True)
+    return combined[columns].reset_index(drop=True)
 
 
 def normalize_available_from_value(value: Any) -> str:
@@ -483,6 +560,8 @@ def parse_args() -> argparse.Namespace:
     p.add_argument("--user-agent", default="R1000QuantEngine research andrewcha231@gmail.com")
     p.add_argument("--max-filings-per-etf", type=int, default=24, help="~6 years of quarterly N-PORT.")
     p.add_argument("--max-holdings", type=int, default=200)
+    p.add_argument("--min-ticker-coverage", type=float, default=DEFAULT_MIN_TICKER_COVERAGE,
+                   help="Skip a filing when tickers cover less than this share of its top equity weight.")
     p.add_argument("--offline", action="store_true", help="Skip network; only re-merge existing files.")
     return p.parse_args()
 
@@ -493,14 +572,16 @@ def main() -> int:  # pragma: no cover - orchestration
     out_path = repo_path(args.output)
     print(f"[nport] universe etfs={len(specs)}  offline={args.offline}")
 
+    replaced: set[tuple[str, str]] = set()
     if args.offline:
         history = pd.read_parquet(out_path) if out_path.exists() else pd.DataFrame(columns=OUTPUT_COLUMNS)
     else:
-        history = build_history(
+        history, replaced = build_history(
             specs,
             user_agent=args.user_agent,
             max_filings_per_etf=args.max_filings_per_etf,
             max_holdings=args.max_holdings,
+            min_ticker_coverage=args.min_ticker_coverage,
         )
         out_path.parent.mkdir(parents=True, exist_ok=True)
         history.to_parquet(out_path, index=False)
@@ -508,14 +589,20 @@ def main() -> int:  # pragma: no cover - orchestration
     print(f"[nport] history rows={len(history)}  etfs={history['etf_ticker'].nunique() if not history.empty else 0}")
     if not history.empty:
         af = pd.to_datetime(history["available_from"], errors="coerce", utc=True)
+        asof = pd.to_datetime(history["as_of_date"], errors="coerce")
+        lag = (af.dt.tz_convert(None).dt.normalize() - asof).dt.days
         print(f"[nport] available_from range: {af.min()} .. {af.max()}")
+        print(f"[nport] as_of_date range: {asof.min()} .. {asof.max()}  "
+              f"publication_lag_days min={lag.min()} median={lag.median()}  "
+              f"rows_available_before_report_date={int((lag < 0).sum())}")
 
-    if args.merge_into and not history.empty:
+    if args.merge_into and (not history.empty or replaced):
         merge_path = repo_path(args.merge_into)
-        merged = merge_with_existing(history, merge_path)
+        merged = merge_with_existing(history, merge_path, replace_filings=replaced)
         merge_path.parent.mkdir(parents=True, exist_ok=True)
         merged.to_parquet(merge_path, index=False)
-        print(f"[nport] merged into {merge_path}  total_rows={len(merged)}")
+        print(f"[nport] merged into {merge_path}  total_rows={len(merged)}  "
+              f"filings_replaced={len(replaced)}  columns={len(merged.columns)}")
     return 0
 
 
