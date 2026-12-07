@@ -217,11 +217,12 @@ def build_data_extension_plan(
     pit_safe: bool,
     min_years: float,
     label: str,
+    price_target_end: date | None = None,
 ) -> dict[str, Any]:
     observed_ends = [
         item
         for item in [
-            price_end,
+            price_target_end if price_target_end is not None else price_end,
             parse_date(main_book.get("max_date")),
             parse_date(concentrated_book.get("max_date")),
             parse_date(main_broker.get("end_date")),
@@ -319,7 +320,8 @@ def build_data_extension_plan(
     }
 
 
-def build_payload(args: argparse.Namespace) -> dict[str, Any]:
+def build_payload(args: argparse.Namespace, *, now_utc: datetime | None = None) -> dict[str, Any]:
+    now = now_utc if now_utc is not None else datetime.now(timezone.utc)
     latest_run = repo_path(args.latest_run)
     coverage = read_json(repo_path(args.coverage), {}) or {}
     manifest = read_json(repo_path(args.manifest), {}) or {}
@@ -339,6 +341,43 @@ def build_payload(args: argparse.Namespace) -> dict[str, Any]:
     coverage_sec = (coverage.get("sources") or {}).get("sec_companyfacts") or {}
     price_start = parse_date(price_manifest.get("start"))
     price_end = parse_date(price_manifest.get("end"))
+    # end is the newest bar of any ticker. The window is only as complete as
+    # the oldest last bar, so judge it by common_coverage_end when present.
+    price_common_present = "common_coverage_end" in price_manifest
+    price_common_end = parse_date(price_manifest.get("common_coverage_end"))
+    # Only a legacy manifest without the field may fall back to end. A
+    # present-but-invalid value means common coverage has not been proved.
+    price_window_end = price_common_end if price_common_present else price_end
+    # Reuse the existing close calendar only as an upper bound. Its daily
+    # settlement/age readiness is irrelevant to a requested historical window.
+    latest_completed_session = None
+    price_clock_error = None
+    try:
+        try:
+            from tools.run_daily_market_session_gate import evaluate_market_session
+        except ModuleNotFoundError as exc:
+            if exc.name not in {"tools", "tools.run_daily_market_session_gate"}:
+                raise
+            from run_daily_market_session_gate import evaluate_market_session
+        session_clock = evaluate_market_session(now_utc=now)
+        latest_completed_session = parse_date(session_clock.get("latest_completed_session_date"))
+        if latest_completed_session is None:
+            price_clock_error = "completed NYSE session unavailable"
+    except Exception:
+        price_clock_error = "completed NYSE session unavailable"
+    price_future_fields = [
+        key for key, value in (("start", price_start), ("end", price_end),
+                               ("common_coverage_end", price_common_end))
+        if value is not None and latest_completed_session is not None
+        and value > latest_completed_session
+    ]
+    price_coverage_error = None
+    if price_common_present and price_end is None:
+        price_coverage_error = "price manifest end is missing or invalid while common_coverage_end is present"
+    elif price_common_present and price_common_end is not None and price_common_end > price_end:
+        price_coverage_error = "price manifest common_coverage_end exceeds end"
+    price_dates_valid = (latest_completed_session is not None and not price_future_fields
+                         and price_coverage_error is None)
     required_tickers = int(price_manifest.get("book_ticker_count") or coverage_prices.get("required_target_book_ticker_count") or 0)
     requested_tickers = int(price_manifest.get("ticker_count") or coverage_prices.get("requested_ticker_count") or 0)
     manifest_price_files = int(coverage_prices.get("cache_data_file_count") or 0)
@@ -348,8 +387,9 @@ def build_payload(args: argparse.Namespace) -> dict[str, Any]:
     slug = window_slug(min_years)
     label = window_label(min_years)
     price_window_ready = (
-        coverage.get("readiness") == "ready_for_proxy_replay"
-        and years_ready(price_start, price_end, min_years)
+        price_dates_valid
+        and coverage.get("readiness") == "ready_for_proxy_replay"
+        and years_ready(price_start, price_window_end, min_years)
         and required_tickers > 0
         and effective_price_files >= required_tickers
     )
@@ -377,6 +417,15 @@ def build_payload(args: argparse.Namespace) -> dict[str, Any]:
 
     blockers: list[str] = []
     warnings: list[str] = []
+    if price_clock_error:
+        blockers.append(price_clock_error)
+    if price_future_fields:
+        blockers.append("price manifest dates exceed latest completed NYSE session: "
+                        + ", ".join(price_future_fields))
+    if price_coverage_error:
+        blockers.append(price_coverage_error)
+    if price_common_present and price_common_end is None:
+        blockers.append("price manifest common_coverage_end is present but empty or invalid")
     if not price_window_ready:
         blockers.append(f"{label} price cache/manifest is not ready for proxy replay")
     if not main_book_ready or not concentrated_book_ready:
@@ -385,6 +434,12 @@ def build_payload(args: argparse.Namespace) -> dict[str, Any]:
         blockers.append(f"broker-ledger official replay does not yet cover the requested {label} window")
     if not sec_available:
         warnings.append("SEC companyfacts archive is not available under data_raw/free/sec")
+    if price_common_present and price_common_end is None:
+        warnings.append("price manifest common_coverage_end is empty or invalid: common coverage is unproven")
+    elif price_common_end and price_end and (price_end - price_common_end).days > 7:
+        warnings.append(
+            f"price manifest common_coverage_end {price_common_end.isoformat()} lags end {price_end.isoformat()}"
+        )
     if not pit_safe:
         warnings.append("universe is labeled proxy, not PIT-safe official Russell 1000 history")
     for gap in coverage.get("known_gaps", []) or []:
@@ -393,7 +448,7 @@ def build_payload(args: argparse.Namespace) -> dict[str, Any]:
     data_extension_plan = build_data_extension_plan(
         latest_run=latest_run,
         price_start=price_start,
-        price_end=price_end,
+        price_end=price_window_end if price_dates_valid else None,
         required_tickers=required_tickers,
         requested_tickers=requested_tickers,
         effective_price_files=effective_price_files,
@@ -405,6 +460,12 @@ def build_payload(args: argparse.Namespace) -> dict[str, Any]:
         pit_safe=pit_safe,
         min_years=min_years,
         label=label,
+        # Missing common coverage does not move the requested target to today;
+        # lagging common coverage does not shorten the target to that cutoff.
+        # An impossible future end cannot anchor a future recovery request.
+        price_target_end=(min(price_end, latest_completed_session)
+                          if price_end is not None and latest_completed_session is not None
+                          else price_end if latest_completed_session is None else None),
     )
 
     if slug == "ten_year":
@@ -413,7 +474,7 @@ def build_payload(args: argparse.Namespace) -> dict[str, Any]:
         status = f"official_{slug}_ready" if official_ready else (f"proxy_{slug}_price_ready" if proxy_ready else "not_ready")
     return {
         "schema_version": "backtest-window-readiness-v2",
-        "generated_at_utc": datetime.now(timezone.utc).isoformat(),
+        "generated_at_utc": now.isoformat(),
         "latest_run": str(latest_run),
         "min_years": min_years,
         "requested_years": min_years,
@@ -431,6 +492,12 @@ def build_payload(args: argparse.Namespace) -> dict[str, Any]:
             "cache_path": str(price_cache),
             "start_date": price_start.isoformat() if price_start else None,
             "end_date": price_end.isoformat() if price_end else None,
+            "common_coverage_end": price_common_end.isoformat() if price_common_end else None,
+            "window_end_basis": "common_coverage_end" if price_common_present else "end",
+            "latest_completed_session_date": iso_or_none(latest_completed_session),
+            "future_date_fields": price_future_fields,
+            "clock_error": price_clock_error,
+            "coverage_metadata_error": price_coverage_error,
             "local_price_files": local_price_files,
             "manifest_price_files": manifest_price_files,
             "effective_price_files": effective_price_files,

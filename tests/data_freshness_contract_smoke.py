@@ -469,6 +469,364 @@ def test_main_writes_contract_files(tmp: Path) -> None:
     print("PASS test_main_writes_contract_files")
 
 
+BOARD_NOW = "2026-12-05T06:00:00+00:00"  # Saturday; latest completed session 2026-12-04
+
+
+def write_price_file(path: Path, last: str) -> None:
+    import pandas as pd
+
+    path.parent.mkdir(parents=True, exist_ok=True)
+    index = pd.bdate_range(end=last, periods=30, name="Date")
+    pd.DataFrame({"Close": range(len(index)), "Adj Close": range(len(index))}, index=index).to_parquet(path)
+
+
+def write_macro_file(path: Path, last: str, freq: str = "B") -> None:
+    import pandas as pd
+
+    path.parent.mkdir(parents=True, exist_ok=True)
+    dates = pd.date_range(end=last, periods=20, freq=freq)
+    frame = pd.DataFrame({"date": dates, "value": [1.0] * len(dates)})
+    frame.loc[len(frame)] = [pd.Timestamp(last) + pd.Timedelta(days=1), float("nan")]  # FRED "." row
+    frame.to_parquet(path, index=False)
+
+
+def board_fixture(tmp: Path, *, common_end: str = "2026-07-02", bbb_last: str = "2026-07-02") -> dict:
+    dfc.REPO_ROOT = tmp
+    price = tmp / "cache_prices"
+    write_price_file(price / dfc.price_cache_file_name("AAA"), "2026-12-04")
+    write_price_file(price / dfc.price_cache_file_name("BBB"), bbb_last)
+    write_json(
+        price / "replay_price_cache_manifest.json",
+        {
+            "start": "2016-01-04",
+            "end": "2026-12-04",
+            "common_coverage_end": common_end,
+            "cache_files": {
+                "AAA": {"file": dfc.price_cache_file_name("AAA")},
+                "BBB": {"file": dfc.price_cache_file_name("BBB")},
+            },
+        },
+    )
+    write_csv(tmp / "universe.csv", [{"ticker": "AAA"}, {"ticker": "BBB"}, {"ticker": "CCC"}])
+    write_macro_file(tmp / "cache_macro" / "fred_vix_VIXCLS.parquet", "2026-12-03")
+    write_macro_file(tmp / "cache_macro" / "fred_m2_M2SL.parquet", "2026-04-01", freq="MS")
+    write_json(tmp / "data_pit" / "macro" / "latest.json", {"asof_date": "2026-12-04"})
+    estimates = tmp / "data_pit" / "events" / "earnings_estimates"
+    estimates.mkdir(parents=True, exist_ok=True)
+    import pandas as pd
+
+    pd.DataFrame({"ticker": ["AAA", "BBB"], "has_forward_estimate": [1, 0]}).to_parquet(
+        estimates / "estimates_20261003.parquet", index=False
+    )
+    workflows = tmp / "workflows"
+    workflows.mkdir(parents=True, exist_ok=True)
+    (workflows / "daily_job.yml").write_text(
+        "on:\n  schedule:\n    - cron: '30 0 * * 2-6'\n", encoding="utf-8"
+    )
+    (workflows / "broken_job.yml").write_text(
+        "on:\n  schedule:\n    - cron: '35 0 * * 2-6'\n", encoding="utf-8"
+    )
+    (workflows / "manual_only.yml").write_text("on:\n  workflow_dispatch:\n", encoding="utf-8")
+    runs = tmp / "workflow_runs.jsonl"
+    runs.write_text(
+        json.dumps({"workflow": "daily_job.yml", "last_success": {"id": 1, "created_at": "2026-12-05T00:31:00Z"},
+                    "latest": {"id": 1, "conclusion": "success"}}) + "\n"
+        + json.dumps({"workflow": "broken_job.yml", "last_success": {"id": 2, "created_at": "2026-10-03T00:40:00Z"},
+                      "latest": {"id": 3, "conclusion": "failure"}}) + "\n",
+        encoding="utf-8",
+    )
+    return {
+        "roots": [tmp],
+        "price_cache": price,
+        "now": dfc.parse_dt(BOARD_NOW),
+        "universe_csv": tmp / "universe.csv",
+        "workflow_dir": workflows,
+        "workflow_runs": runs,
+    }
+
+
+def board_items(board: dict) -> dict:
+    return {row["item"]: row for row in board["items"]}
+
+
+def test_board_marks_stale_fixture_feeds(tmp: Path) -> None:
+    board = dfc.build_freshness_board(**board_fixture(tmp))
+    items = board_items(board)
+    assert board["latest_completed_session"] == "2026-12-04", board["latest_completed_session"]
+    assert board["changes_selection_gate"] is False
+    manifest = items["prices/replay_manifest"]
+    assert manifest["status"] == "STALE", manifest
+    assert manifest["last_value_date"] == "2026-07-02"
+    assert manifest["detail"]["manifest_end"] == "2026-12-04"
+    assert manifest["detail"]["tickers_behind_sample"] == ["BBB"], manifest["detail"]
+    universe = items["prices/universe_cache"]
+    assert universe["status"] == "STALE", universe
+    assert universe["detail"]["stale_tickers"] == 2 and universe["detail"]["missing_files"] == 1
+    assert universe["detail"]["missing_latest_session_bar"] == 2, universe["detail"]
+    assert set(universe["detail"]["stale_sample"]) == {"BBB", "CCC"}
+    assert items["cache_macro/fred_vix_VIXCLS"]["status"] == "OK"
+    assert items["cache_macro/fred_vix_VIXCLS"]["last_value_date"] == "2026-12-03", "NaN rows are not observations"
+    assert items["cache_macro/fred_m2_M2SL"]["status"] == "STALE"
+    assert items["cache_macro/fred_dgs3mo_DGS3MO"]["status"] == "MISSING"
+    assert items["cache_macro/cnn_fear_greed"]["status"] == "MISSING"
+    assert items["daily_macro_snapshot"]["status"] == "OK"
+    estimates = items["earnings_estimate_snapshots"]
+    assert estimates["status"] == "STALE" and estimates["last_value_date"] == "2026-10-03", estimates
+    assert estimates["detail"]["coverage"]["universe_coverage_ratio"] == round(1 / 3, 6)
+    assert items["fiscal_series"]["status"] == "MISSING"
+    assert items["earnings_dates_8k"]["status"] == "MISSING"
+    assert items["long_history_lake"]["status"] == "UNKNOWN"
+    assert items["a4_primary_sources"]["status"] == "UNKNOWN"
+    assert items["job/daily_job.yml"]["status"] == "OK", items["job/daily_job.yml"]
+    assert items["job/broken_job.yml"]["status"] == "FAILED", items["job/broken_job.yml"]
+    assert "job/manual_only.yml" not in items
+    markdown = dfc.render_board_markdown(board)
+    assert "| item | last value date |" in markdown and "STALE" in markdown
+    print("PASS test_board_marks_stale_fixture_feeds")
+
+
+def test_board_fresh_prices_are_ok(tmp: Path) -> None:
+    fixture = board_fixture(tmp, common_end="2026-12-04", bbb_last="2026-12-04")
+    write_price_file(fixture["price_cache"] / dfc.price_cache_file_name("CCC"), "2026-12-04")
+    items = board_items(dfc.build_freshness_board(**fixture))
+    assert items["prices/replay_manifest"]["status"] == "OK", items["prices/replay_manifest"]
+    assert items["prices/universe_cache"]["status"] == "OK", items["prices/universe_cache"]
+    assert items["prices/universe_cache"]["detail"]["missing_latest_session_bar"] == 0
+    print("PASS test_board_fresh_prices_are_ok")
+
+
+def test_board_manifest_without_common_end_fails_closed(tmp: Path) -> None:
+    fixture = board_fixture(tmp, common_end="")
+    items = board_items(dfc.build_freshness_board(**fixture))
+    assert items["prices/replay_manifest"]["status"] == "FAILED", items["prices/replay_manifest"]
+    manifest = json.loads((fixture["price_cache"] / "replay_price_cache_manifest.json").read_text())
+    manifest.pop("common_coverage_end")
+    write_json(fixture["price_cache"] / "replay_price_cache_manifest.json", manifest)
+    items = board_items(dfc.build_freshness_board(**fixture))
+    assert items["prices/replay_manifest"]["status"] == "UNKNOWN", items["prices/replay_manifest"]
+    print("PASS test_board_manifest_without_common_end_fails_closed")
+
+
+def test_board_future_price_dates_fail_closed(tmp: Path) -> None:
+    fixture = board_fixture(tmp, common_end="2026-12-04", bbb_last="2026-12-04")
+    cache = fixture["price_cache"]
+    write_price_file(cache / dfc.price_cache_file_name("CCC"), "2026-12-04")
+    sessions = [dfc.parse_date("2026-12-03"), dfc.parse_date("2026-12-04")]
+    manifest_path = cache / "replay_price_cache_manifest.json"
+    manifest = json.loads(manifest_path.read_text())
+    for key in ("end", "common_coverage_end"):
+        write_json(manifest_path, {**manifest, key: "2026-12-07"})
+        row = dfc.price_manifest_row(cache, sessions, 1)
+        assert row["status"] == "FAILED", (key, row)
+        assert key in row["detail"]["future_manifest_fields"], row
+    write_json(manifest_path, manifest)
+    write_price_file(cache / dfc.price_cache_file_name("BBB"), "2026-12-07")
+    row = dfc.price_manifest_row(cache, sessions, 1)
+    assert row["status"] == "FAILED", row
+    assert row["detail"]["future_tickers_sample"] == ["BBB"], row
+    for universe in (fixture["universe_csv"], None):
+        row = dfc.price_universe_row(cache, sessions, universe_csv=universe,
+                                     max_lag=1, max_stale_ratio=1.0)
+        assert row["status"] == "FAILED", row
+        assert row["detail"]["future_tickers"] == 1, row
+        assert row["detail"]["reason"] == "price_date_after_latest_completed_session", row
+    print("PASS test_board_future_price_dates_fail_closed")
+
+
+def test_board_common_coverage_requires_a_consistent_end(tmp: Path) -> None:
+    fixture = board_fixture(tmp, common_end="2026-12-04", bbb_last="2026-12-04")
+    cache = fixture["price_cache"]
+    sessions = [dfc.parse_date("2026-12-03"), dfc.parse_date("2026-12-04")]
+    manifest_path = cache / "replay_price_cache_manifest.json"
+    manifest = json.loads(manifest_path.read_text())
+    assert dfc.price_manifest_row(cache, sessions, 1)["status"] == "OK"
+    legacy = {key: value for key, value in manifest.items() if key != "common_coverage_end"}
+    write_json(manifest_path, legacy)
+    assert dfc.price_manifest_row(cache, sessions, 1)["status"] == "UNKNOWN"
+    cases = [{key: value for key, value in manifest.items() if key != "end"}]
+    cases.extend({**manifest, "end": value} for value in (None, "", "not-a-date", "2020-12-04"))
+    for candidate in cases:
+        write_json(manifest_path, candidate)
+        row = dfc.price_manifest_row(cache, sessions, 1)
+        assert row["status"] == "FAILED", (candidate, row)
+        expected = ("common_coverage_end_exceeds_end" if candidate.get("end") == "2020-12-04"
+                    else "manifest_end_missing_or_invalid")
+        assert row["detail"]["reason"] == expected, (candidate, row)
+    print("PASS test_board_common_coverage_requires_a_consistent_end")
+
+
+def test_board_prices_without_completed_sessions_are_unknown(tmp: Path) -> None:
+    fixture = board_fixture(tmp, common_end="2026-12-04", bbb_last="2026-12-04")
+    cache = fixture["price_cache"]
+    write_price_file(cache / dfc.price_cache_file_name("CCC"), "2026-12-04")
+    assert dfc.price_manifest_row(cache, [], 1)["status"] == "UNKNOWN"
+    for universe in (fixture["universe_csv"], None):
+        row = dfc.price_universe_row(cache, [], universe_csv=universe,
+                                     max_lag=1, max_stale_ratio=0.02)
+        assert row["status"] == "UNKNOWN", row
+    print("PASS test_board_prices_without_completed_sessions_are_unknown")
+
+
+def test_board_calendar_failure_cannot_admit_a_holiday_price(tmp: Path) -> None:
+    from unittest.mock import patch
+
+    fixture = board_fixture(tmp, common_end="2026-07-03", bbb_last="2026-07-03")
+    fixture["now"] = dfc.parse_dt("2026-07-03T22:00:00+00:00")
+    for ticker in ("AAA", "BBB", "CCC"):
+        write_price_file(fixture["price_cache"] / dfc.price_cache_file_name(ticker), "2026-07-03")
+    manifest_path = fixture["price_cache"] / "replay_price_cache_manifest.json"
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    write_json(manifest_path, {**manifest, "end": "2026-07-03"})
+
+    actual = dfc.build_freshness_board(**fixture)
+    assert actual["latest_completed_session"] == "2026-07-02", actual
+    for name in ("prices/replay_manifest", "prices/universe_cache"):
+        assert board_items(actual)[name]["status"] == "FAILED", actual
+
+    parsed = type("Args", (), {
+        "price_cache": str(fixture["price_cache"]),
+        "board_output": str(tmp / "reports" / "data_freshness.json"),
+        "board_only": True,
+        "board_root": [str(tmp)],
+        "board_now": fixture["now"].isoformat(),
+        "board_universe_csv": str(fixture["universe_csv"]),
+        "board_workflow_dir": str(fixture["workflow_dir"]),
+        "board_workflow_runs": str(fixture["workflow_runs"]),
+        "board_long_history_quality": "",
+        "board_max_price_lag_sessions": 1,
+        "board_max_price_stale_ratio": 0.02,
+        "list_scheduled_workflows": False,
+    })()
+    with patch("pandas_market_calendars.get_calendar", side_effect=RuntimeError("calendar unavailable")):
+        with patch.object(dfc, "parse_args", return_value=parsed):
+            assert dfc.main() == 0
+    board = json.loads((tmp / "reports" / "data_freshness.json").read_text(encoding="utf-8"))
+    assert board["calendar"] == "UNAVAILABLE", board
+    assert board["latest_completed_session"] == "", board
+    for name in ("prices/replay_manifest", "prices/universe_cache"):
+        assert board_items(board)[name]["status"] == "UNKNOWN", board
+    assert "job/broken_job.yml" in board_items(board)
+    assert board["changes_selection_gate"] is False
+    assert (tmp / "reports" / "data_freshness.md").exists()
+    assert not (tmp / "contract" / "status.json").exists()
+    print("PASS test_board_calendar_failure_cannot_admit_a_holiday_price")
+
+
+def test_board_without_universe_judges_median_file(tmp: Path) -> None:
+    fixture = board_fixture(tmp)
+    fixture["universe_csv"] = None
+    items = board_items(dfc.build_freshness_board(**fixture))
+    universe = items["prices/universe_cache"]
+    assert universe["basis"].startswith("all price files"), universe
+    assert universe["status"] == "STALE", universe  # median of {12-04, 07-02} is the older file
+    print("PASS test_board_without_universe_judges_median_file")
+
+
+def test_board_only_main_never_blocks(tmp: Path) -> None:
+    fixture = board_fixture(tmp)
+    parsed = type("Args", (), {
+        "price_cache": str(fixture["price_cache"]),
+        "board_output": str(tmp / "reports" / "data_freshness.json"),
+        "board_only": True,
+        "board_root": [str(tmp)],
+        "board_now": BOARD_NOW,
+        "board_universe_csv": str(tmp / "universe.csv"),
+        "board_workflow_dir": str(fixture["workflow_dir"]),
+        "board_workflow_runs": str(fixture["workflow_runs"]),
+        "board_long_history_quality": "",
+        "board_max_price_lag_sessions": 1,
+        "board_max_price_stale_ratio": 0.02,
+        "list_scheduled_workflows": False,
+    })()
+    original_parse_args = dfc.parse_args
+    dfc.parse_args = lambda: parsed
+    try:
+        assert dfc.main() == 0
+    finally:
+        dfc.parse_args = original_parse_args
+    board = json.loads((tmp / "reports" / "data_freshness.json").read_text(encoding="utf-8"))
+    assert board["schema_version"] == "data-freshness-board-v1"
+    assert board["status_counts"]["STALE"] >= 3, board["status_counts"]
+    assert (tmp / "reports" / "data_freshness.md").exists()
+    assert not (tmp / "contract" / "status.json").exists(), "board-only must not write a gate status"
+    print("PASS test_board_only_main_never_blocks")
+
+
+def test_long_history_quality_rows(tmp: Path) -> None:
+    quality = tmp / "quality.json"
+    write_json(quality, {"macro_coverage": {
+        "alfred/UNRATE": {"status": "COLLECTED", "latest": "2026-10-01"},
+        "alfred/WALCL": {"status": "BLOCKED", "latest": "2026-09-30"},
+        "current/UNRATE": {"status": "COLLECTED", "latest": "2026-11-01"},
+    }})
+    rows = {row["item"]: row for row in dfc.long_history_rows(quality, dfc.parse_date("2026-12-05"))}
+    assert rows["long_history/alfred/UNRATE"]["status"] == "OK", rows
+    assert rows["long_history/alfred/WALCL"]["status"] == "FAILED", rows
+    assert "long_history/current/UNRATE" not in rows
+    print("PASS test_long_history_quality_rows")
+
+
+def test_schedule_limits_follow_cron_gaps(tmp: Path) -> None:
+    today = dfc.parse_date("2026-12-06")
+    assert dfc.schedule_limit_days(["30 0 * * 2-6"], today) == 5
+    assert dfc.schedule_limit_days(["55 23 1 * *"], today) == 33
+    # Daily on Tue-Sat but only outside 13F months: one month gap, not a quarter.
+    assert dfc.schedule_limit_days(["20 0 * 1,3,4,6,7,9,10,12 2-6"], today) == 35
+    print("PASS test_schedule_limits_follow_cron_gaps")
+
+
+def test_board_mirrors_engine_macro_and_price_names(tmp: Path) -> None:
+    import ast
+    import hashlib
+
+    config = ast.parse((REPO / "r1000_config.py").read_text(encoding="utf-8"))
+    engine_series = None
+    for node in config.body:
+        if isinstance(node, ast.Assign) and any(getattr(t, "id", "") == "MACRO_FRED_SERIES" for t in node.targets):
+            engine_series = ast.literal_eval(node.value)
+    assert engine_series, "MACRO_FRED_SERIES not found"
+    board_series = {name: series for name, series, _freq in dfc.CACHE_MACRO_FRED_SERIES}
+    assert board_series == engine_series, sorted(set(board_series.items()) ^ set(engine_series.items()))
+    helpers = ast.parse((REPO / "r1000_helpers.py").read_text(encoding="utf-8"))
+    function = next(n for n in helpers.body if isinstance(n, ast.FunctionDef) and n.name == "px_cache_name")
+    namespace: dict = {"hashlib": hashlib}
+    exec(compile(ast.Module(body=[function], type_ignores=[]), "r1000_helpers", "exec"), namespace)
+    for ticker in ("AAA", "BRK.B", "GOOG"):
+        assert namespace["px_cache_name"](ticker) == dfc.price_cache_file_name(ticker)
+    print("PASS test_board_mirrors_engine_macro_and_price_names")
+
+
+def test_gate_warns_but_does_not_block_on_stale_common_coverage(tmp: Path) -> None:
+    latest, price = base_fixture(tmp)
+    manifest = json.loads((price / "replay_price_cache_manifest.json").read_text(encoding="utf-8"))
+    manifest["common_coverage_end"] = "2026-05-01"
+    write_json(price / "replay_price_cache_manifest.json", manifest)
+    payload = dfc.build_payload(args(tmp, latest, price))
+    assert payload["selection_allowed"] is True, payload["blockers"]
+    assert any("common_coverage_end is stale" in w for w in payload["warnings"]), payload["warnings"]
+    assert payload["price_common_coverage"]["common_coverage_end"] == "2026-05-01"
+    assert payload["price_common_coverage"]["gate_judged_by"] == "end"
+    print("PASS test_gate_warns_but_does_not_block_on_stale_common_coverage")
+
+
+def test_board_remote_listing_and_price_file_list(tmp: Path) -> None:
+    fixture = board_fixture(tmp)
+    listing = tmp / "remote_mtimes.json"
+    write_json(listing, {"data_raw/free/sec/companyfacts.zip": "2026-06-16", "data_pit/fiscal": "2026-12-04"})
+    items = board_items(dfc.build_freshness_board(**fixture, remote_mtimes=listing))
+    assert items["sec_companyfacts"]["status"] == "STALE", items["sec_companyfacts"]
+    assert items["sec_companyfacts"]["basis"] == "Drive modification time (proxy)"
+    assert items["sec_companyfacts"]["path"] == "drive:data_raw/free/sec/companyfacts.zip"
+    assert items["fiscal_series"]["status"] == "OK", items["fiscal_series"]
+    assert items["form4_transactions"]["status"] == "MISSING", "content feeds are never judged by a listing"
+    assert "latest run failure" in items["job/broken_job.yml"]["basis"], items["job/broken_job.yml"]
+    names = dfc.board_price_files(fixture["price_cache"], fixture["universe_csv"])
+    assert names[0] == "replay_price_cache_manifest.json"
+    assert names.count(dfc.price_cache_file_name("AAA")) == 1, "manifest and universe tickers are listed once"
+    assert dfc.price_cache_file_name("CCC") in names
+    print("PASS test_board_remote_listing_and_price_file_list")
+
+
 def main() -> int:
     failed = 0
     tests = [
@@ -486,6 +844,20 @@ def main() -> int:
         test_strict_main_returns_nonzero_for_blocked_selection,
         test_mutation_snapshot_stream_hashes_files_above_diagnostic_limit,
         test_main_writes_contract_files,
+        test_board_marks_stale_fixture_feeds,
+        test_board_fresh_prices_are_ok,
+        test_board_manifest_without_common_end_fails_closed,
+        test_board_future_price_dates_fail_closed,
+        test_board_common_coverage_requires_a_consistent_end,
+        test_board_prices_without_completed_sessions_are_unknown,
+        test_board_calendar_failure_cannot_admit_a_holiday_price,
+        test_board_without_universe_judges_median_file,
+        test_board_only_main_never_blocks,
+        test_long_history_quality_rows,
+        test_schedule_limits_follow_cron_gaps,
+        test_board_mirrors_engine_macro_and_price_names,
+        test_gate_warns_but_does_not_block_on_stale_common_coverage,
+        test_board_remote_listing_and_price_file_list,
     ]
     tmp = Path(tempfile.mkdtemp())
     for test in tests:
