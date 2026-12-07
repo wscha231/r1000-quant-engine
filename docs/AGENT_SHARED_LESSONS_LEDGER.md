@@ -12645,3 +12645,22 @@ price grid and cannot establish future suspensions.
   available dispatch button still does not establish a fresh market window.
   The December 6 weekend check remained stale under the existing 18-hour gate;
   preserve it and distinguish an older recovered session from current A4 ACK.
+
+### 2026-12-06 KST — Bind a manual archive exception separately from budget renewal
+
+- A successful renewal integration does not remove the weekend 18-hour market
+  gate. Keep the ordinary gate and require a separate manual-only archive
+  profile, exact OWNER digest, COMPLETE parent and one-slot renewal before a
+  bounded 18-to-72-hour historical capture can be considered. A generic renewal
+  approval does not approve this protective exception.
+- Replay the native calendar and validate the event at both the hosted entry
+  and execution boundary. Preserve the profile hash and actual archive check in
+  the checkpoint/result; later retrieval is not earlier decision availability.
+- A final check must order the initial capture, completed-at and final-check
+  clocks. Comparing only the last two admits a joint regression. Recheck the
+  latest session at completion, preserve BLOCKED receipts/cost on a rollover,
+  and have the next Source/A4 reader independently verify the manual event.
+- Prepared fixture tests do not establish native integration or real Source
+  execution. Check native parent/OWNER/meter and no-capture paths, then obtain
+  review of the exact changed head. Do not issue a runtime grant, update secrets
+  or dispatch as a side effect of a code proposal.

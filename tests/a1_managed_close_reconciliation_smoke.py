@@ -1,6 +1,6 @@
 """Verify coverage, lifecycle and original-run invariants without external calls."""
 from copy import deepcopy
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 import gzip
 import io
 from pathlib import Path
@@ -725,6 +725,295 @@ class ManagedCloseTests(unittest.TestCase):
         spec.update(request=ref(990, b"request"), completion=ref(991, b"completion"))
         with self.assertRaisesRegex(close.Refused, "^MANAGED_BUDGET_RENEWAL_SCOPE$"):
             close.managed.budget_renewal(f.child)
+
+
+class ArchiveRecoveryTests(unittest.TestCase):
+    def fixture(self, now='2026-12-06T02:00:00Z', session='2026-12-04', complete=False):
+        host = ManagedCloseTests()
+        host.setUp()
+        f = host.renewal_complete_fixture() if complete else host.renewal_fixture()
+        f.host = host
+        f.now = close.managed.campaign.utc(now)
+        f.child['not_before'] = (f.now - timedelta(minutes=10)).isoformat()
+        f.child['expires_at'] = (f.now + timedelta(hours=2)).isoformat()
+        f.child['historical_recovery'] = {
+            'schema': 'a1-managed-adjacent-archive-recovery-v1', 'session': session}
+        f.child['reviewed_close_continuation']['target_session'] = session
+        stamp = (f.now - timedelta(minutes=5)).isoformat()
+        f.comment.update(created_at=stamp, updated_at=stamp)
+        f.validate = lambda: close.managed.validate_control(f.child, INVENTORY, 'f' * 64, f.now)
+        self.rebind(f)
+        return f
+
+    @staticmethod
+    def rebind(f):
+        f.record.update(
+            control_sha256=close.managed.sha({k: v for k, v in f.child.items() if k != 'approval_reference'}),
+            expires_at=f.child['expires_at'],
+            historical_recovery_sha256=close.managed.sha(f.child['historical_recovery']))
+        f.comment['body'] = close.managed.TAG + close.encoded(f.record).decode()
+
+    def test_real_weekend_calendar_and_native_budget_grant(self):
+        f = self.fixture()
+        h = f.validate()
+        self.assertEqual(close.managed.owner_grant(f.child, h, f.objects.__getitem__, f.now),
+                         close.managed.campaign.utc(f.comment['created_at']))
+        g = close.managed.capture_market_gate(f.child, f.now)
+        self.assertEqual(g['session_date'], '2026-12-04')
+        self.assertTrue(g['ready'])
+        self.assertTrue(g['archive_recovery_only'])
+        self.assertEqual(g['historical_recovery_sha256'], close.managed.sha(f.child['historical_recovery']))
+        ordinary = deepcopy(f.child)
+        ordinary.pop('historical_recovery')
+        before = close.managed.capture_market_gate(ordinary, f.now)
+        self.assertFalse(before['ready'])
+        self.assertEqual(before['status'], 'SKIP_STALE_SESSION')
+
+    def test_owner_must_explicitly_name_archive_profile(self):
+        for change in ('missing', 'wrong'):
+            with self.subTest(change=change):
+                f = self.fixture()
+                if change == 'missing':
+                    f.record.pop('historical_recovery_sha256')
+                else:
+                    f.record['historical_recovery_sha256'] = '0' * 64
+                f.comment['body'] = close.managed.TAG + close.encoded(f.record).decode()
+                with self.assertRaisesRegex(close.managed.Refused, 'MANAGED_OWNER_SCOPE'):
+                    close.managed.owner_grant(f.child, f.validate(), f.objects.__getitem__, f.now)
+
+    def test_normal_18h_boundary_is_unchanged(self):
+        f = self.fixture(now='2026-12-05T15:00:00Z')
+        with self.assertRaisesRegex(close.managed.Refused, 'MANAGED_ARCHIVE_RECOVERY_CALENDAR'):
+            close.managed.capture_market_gate(f.child, f.now)
+        g = close.managed.capture_market_gate(f.child, f.now + timedelta(seconds=1))
+        self.assertTrue(g['ready'])
+        self.assertGreater(g['close_age_minutes'], 18 * 60)
+
+    def test_actual_early_close_and_holiday_72h_boundary(self):
+        f = self.fixture(now='2026-12-27T18:00:00Z', session='2026-12-24')
+        # Christmas Eve is an NYSE early close, Christmas is closed, then weekend.
+        g = close.managed.capture_market_gate(f.child, f.now)
+        self.assertEqual(g['market_close_utc'], '2026-12-24T18:00:00+00:00')
+        self.assertEqual(g['close_age_minutes'], 72 * 60)
+        with self.assertRaisesRegex(close.managed.Refused, 'MANAGED_ARCHIVE_RECOVERY_CLOCK'):
+            close.managed.capture_market_gate(f.child, f.now + timedelta(seconds=1))
+
+    def test_new_latest_close_refuses_old_archive(self):
+        f = self.fixture(now='2026-12-07T21:00:00Z')
+        with self.assertRaisesRegex(close.managed.Refused, 'MANAGED_ARCHIVE_RECOVERY_CALENDAR'):
+            close.managed.capture_market_gate(f.child, f.now)
+
+    def test_archival_profile_never_replaces_fresh_normal_route(self):
+        f = self.fixture(now='2026-12-05T01:00:00Z')
+        with self.assertRaisesRegex(close.managed.Refused, 'MANAGED_ARCHIVE_RECOVERY_CALENDAR'):
+            close.managed.capture_market_gate(f.child, f.now)
+
+    def test_archive_rechecks_window_and_rejects_unapproved_profile_shape(self):
+        for change, reason in (
+            ('expired', 'MANAGED_ARCHIVE_RECOVERY_WINDOW'),
+            ('not_open', 'MANAGED_ARCHIVE_RECOVERY_WINDOW'),
+            ('unknown_field', 'MANAGED_ARCHIVE_RECOVERY_PROFILE'),
+            ('wrong_session', 'MANAGED_ARCHIVE_RECOVERY_SCOPE'),
+            ('missing_renewal', 'MANAGED_ARCHIVE_RECOVERY_SCOPE'),
+        ):
+            with self.subTest(change=change):
+                f = self.fixture()
+                if change == 'expired':
+                    f.child['expires_at'] = f.now.isoformat()
+                elif change == 'not_open':
+                    f.child['not_before'] = (f.now + timedelta(seconds=1)).isoformat()
+                elif change == 'unknown_field':
+                    f.child['historical_recovery']['force'] = True
+                elif change == 'wrong_session':
+                    f.child['historical_recovery']['session'] = '2026-12-03'
+                else:
+                    f.child.pop('budget_renewal')
+                with self.assertRaisesRegex(close.Refused, '^' + reason + '$'):
+                    close.managed.capture_market_gate(f.child, f.now)
+
+    def test_bad_budget_and_conflicting_profiles_fail_native_validation(self):
+        for change in ('budget', 'cadence', 'second_slot', 'grant_over_24h'):
+            with self.subTest(change=change):
+                f = self.fixture()
+                if change == 'budget':
+                    f.child['budget_renewal']['additional_allowance']['provider_gets'] += 1
+                elif change == 'cadence':
+                    f.child['cadence'] = {}
+                elif change == 'second_slot':
+                    f.child['max_runs'] = 2
+                else:
+                    f.child['expires_at'] = (f.now + timedelta(days=2)).isoformat()
+                with self.assertRaises((ValueError, close.managed.Refused)):
+                    f.validate()
+
+    def test_scheduled_execute_refuses_before_private_read(self):
+        f = self.fixture()
+        class ForbiddenDrive:
+            def __getattr__(self, name):
+                raise AssertionError('private read before manual event validation: ' + name)
+        with self.assertRaisesRegex(close.managed.Refused, 'MANAGED_ARCHIVE_RECOVERY_MANUAL_ONLY'):
+            close.managed.execute(f.child, f.validate(), {}, {}, [], ForbiddenDrive(), None,
+                      {'event': 'schedule'}, '', '', lambda: f.now,
+                      market_preflight=close.managed.capture_market_gate(f.child, f.now))
+
+    def test_ordinary_no_capture_replay_cannot_accept_archive_ready_marker(self):
+        f = self.fixture()
+        run = dict(id=1000, run_attempt=1, head_sha=HEAD,
+                   created_at=(f.now - timedelta(minutes=1)).isoformat(),
+                   updated_at=(f.now + timedelta(minutes=1)).isoformat())
+        h = f.validate()
+        ordinary = close.managed.managed.cadence_market_gate(now_utc=f.now)
+        marker = dict(schema='a1-managed-no-capture-v1', status='SKIP_MARKET_WINDOW',
+            managed_control_sha256=h, run_id=run['id'], run_attempt=1, source_sha=HEAD,
+            phase='BEFORE_CREDENTIALS', provider_requests=0, drive_requests=0,
+            collection_enabled=False, observed_at_utc=f.now.isoformat(), market_gate=ordinary)
+        self.assertEqual(close.managed.verify_final_meter(marker, run, None, h, f.child['per_run_allowance']),
+                         {'no_capture_verified': True})
+        marker['market_gate'] = close.managed.capture_market_gate(f.child, f.now)
+        with self.assertRaisesRegex(close.managed.Refused, 'MANAGED_NO_CAPTURE_CALENDAR'):
+            close.managed.verify_final_meter(marker, run, None, h, f.child['per_run_allowance'])
+
+    def test_native_complete_parent_lineage_retains_lifecycle_expiry(self):
+        # Dec3 is stale just before the Dec4 close; native source target stays Dec3.
+        f = self.fixture(now='2026-12-04T18:00:00Z', session='2026-12-03', complete=True)
+        self.assertTrue(close.managed.capture_market_gate(f.child, f.now)['ready'])
+        # The original fixture's target lifecycle evidence expires at 14:00.
+        # An archive profile cannot revive it, even with a new OWNER digest.
+        with self.assertRaisesRegex(close.managed.Refused, 'EXPIRED|EXPIRY|LIFECYCLE'):
+            f.verify()
+
+    def exercise_execute(self, mode):
+        import importlib.util
+        import tempfile
+        spec = importlib.util.spec_from_file_location(
+            'archive_memory_drive', Path(__file__).with_name('alpaca_sip_managed_refresh_smoke.py'))
+        component = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(component)
+        at = '2026-12-07T20:59:58Z' if mode == 'rollover' else '2026-12-06T02:00:00Z'
+        f = self.fixture(now=at)
+        quota = dict(provider_gets=1000, drive_requests=6000,
+                     drive_bytes=512 * 1024**2, storage_bytes=8 * 1024**2)
+        f.child['per_run_allowance'] = quota
+        reserve = dict(quota, active_seconds=close.managed.JOB_RESERVATION_SECONDS, dispatches=1)
+        f.child['budget_renewal']['additional_allowance'] = reserve
+        f.child['cumulative_ceiling'] = {k: f.child['opening_usage'][k] + reserve[k] for k in close.managed.TOTAL_KEYS}
+        f.record['budget_renewal_sha256'] = close.managed.sha(f.child['budget_renewal'])
+        self.rebind(f)
+        h = f.validate()
+        clock = [f.now]
+        eligible = set(f.child['execution_tickers']) - {'AES', 'TECH'}
+        retained_receipts = [{'retained_test_receipt_sha256': '6' * 64}]
+        gate = close.managed.capture_market_gate(f.child, f.now)
+        proof = dict(nontrading={'AES': {}, 'TECH': {}}, target_session='2026-12-04',
+                     expires_at=f.child['expires_at'])
+        with tempfile.TemporaryDirectory() as directory:
+            meter = close.managed.campaign.RuntimeMeter(quota, Path(directory) / 'meter.json',
+                (f.now + timedelta(hours=1)).isoformat(),
+                dict(run_id=1000, run_attempt=1, source_sha=HEAD,
+                     managed_control_sha256=h, parent_checkpoint_sha256=None, examined_before=0),
+                clock=lambda: clock[0])
+            drive = component.MemoryDrive(meter)
+
+            def collect(*args, **kwargs):
+                meter.debit({'provider_gets': 7})
+                if mode == 'rollover':
+                    clock[0] = close.managed.campaign.utc('2026-12-07T21:00:00Z')
+                elif mode == 'regression':
+                    clock[0] = f.now - timedelta(seconds=1)
+                return dict.fromkeys(eligible, '2026-12-04'), {}, [], retained_receipts, 1212
+
+            def execute():
+                return close.managed.execute(f.child, h,
+                    dict(active_tickers=f.child['execution_tickers'], watch_tickers=[]), {},
+                    [dict(id=1000, head_sha=HEAD)], drive, meter,
+                    dict(event='workflow_dispatch', run_id=1000, head=HEAD),
+                    'fixture-key', 'fixture-secret', lambda: clock[0], market_preflight=gate)
+
+            with patch.object(close, 'reviewed_continuation', return_value=proof), \
+                    patch.object(close.managed, 'collect_groups', side_effect=collect):
+                if mode == 'ok':
+                    result = execute()
+                    self.assertTrue(result['historical_recovery']['archive_recovery_only'])
+                    self.assertEqual(result['historical_recovery']['completion_market_gate']['session_date'],
+                                     '2026-12-04')
+                    self.assertTrue(all(result[k] is False for k in
+                                        ('source_admission', 'pit_verified', 'economic_authority')))
+                else:
+                    reason = 'MANAGED_ARCHIVE_RECOVERY_CALENDAR' if mode == 'rollover' else 'MANAGED_MARKET_CLOCK_REGRESSION'
+                    with self.assertRaisesRegex(close.managed.Refused, reason):
+                        execute()
+            states = {row['state']: row for _, row in close.managed.journal_rows(drive, f.child)}
+            expected = 'COMPLETE' if mode == 'ok' else 'BLOCKED'
+            self.assertEqual(set(states), {'RESERVED', expected})
+            terminal = states[expected]
+            self.assertEqual(terminal['receipts'], retained_receipts)
+            self.assertEqual(terminal['coverage_updates'], dict.fromkeys(eligible, '2026-12-04'))
+            self.assertEqual(terminal['rows'], 1212)
+            self.assertEqual(meter.used['provider_gets'], 7)
+            if mode != 'ok':
+                self.assertNotIn('managed_checkpoint_sha256', meter.identity)
+
+    def test_collection_crossing_new_close_preserves_blocked_originals_and_cost(self):
+        self.exercise_execute('rollover')
+
+    def test_both_completion_clocks_cannot_regress_before_capture(self):
+        self.exercise_execute('regression')
+
+    def test_successful_archive_is_visible_without_source_pit_economic_authority(self):
+        self.exercise_execute('ok')
+
+    def test_full_parent_reader_accepts_only_separately_rebound_valid_lifecycle(self):
+        f = self.fixture(now='2026-12-04T18:00:00Z', session='2026-12-03', complete=True)
+        spec = f.child['reviewed_close_continuation']
+        ref = spec['target_lifecycle']
+        witness = close.decode(f.host.files[ref['file_id']])
+        witness['expires_at'] = (f.now + timedelta(hours=3)).isoformat()
+        raw = close.encoded(witness)
+        f.host.files[ref['file_id']] = raw
+        spec['target_lifecycle'] = dict(ref, bytes=len(raw), sha256=close.digest(raw))
+        self.rebind(f)
+        f.validate()
+        self.assertTrue(close.managed.capture_market_gate(f.child, f.now)['ready'])
+        result = f.verify()
+        self.assertEqual((result['baseline_session'], result['target_session']),
+                         ('2026-12-02', '2026-12-03'))
+        self.assertEqual(set(result['nontrading']), {'AES', 'TECH'})
+
+
+    def test_independent_readers_refuse_scheduled_archive_source_before_private_reads(self):
+        from tools import a4_a1_price_monitor as monitor
+        f = self.fixture(complete=True)
+        with self.assertRaisesRegex(close.Refused, "MANAGED_ARCHIVE_RECOVERY_MANUAL_ONLY"):
+            close.complete_parent(f.objects.__getitem__, f.child, {}, {"run_id": 900}, {}, None)
+        with self.assertRaisesRegex(close.Refused, "MANAGED_ARCHIVE_RECOVERY_MANUAL_ONLY"):
+            monitor.verify_reviewed_current(None, f.child, {"event": "schedule"}, {}, None,
+                                           f.now, f.validate())
+
+    def test_scheduled_hosted_run_refuses_before_metadata_or_credentials(self):
+        import tempfile
+        f = self.fixture()
+        runtime = close.managed
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            args = SimpleNamespace(policy=root / "policy.json", inventory=root / "inventory.json",
+                                   output=root / "result.json", meter=root / "meter.json")
+            with (patch.object(runtime.managed, "load", side_effect=[
+                      ({"automatic_capture_enabled": True}, "f" * 64), ({}, INVENTORY)]),
+                  patch.object(runtime.managed, "inventory_rows"),
+                  patch.object(runtime.managed, "policy_rows"),
+                  patch.object(runtime.managed, "transition"),
+                  patch.object(runtime, "deployed_source") as deployed,
+                  patch.object(runtime.campaign, "RuntimeMeter") as meter,
+                  patch.dict("os.environ", {"A1_MANAGED_OHLCV_CONTROL": close.encoded(f.child).decode(),
+                                             "GITHUB_EVENT_NAME": "schedule"}, clear=True)):
+                with self.assertRaisesRegex(close.Refused, "MANAGED_ARCHIVE_RECOVERY_MANUAL_ONLY"):
+                    runtime.run(args, gh=lambda path: self.fail("GitHub transport reached"),
+                                clock=lambda: f.now,
+                                drive_factory=lambda *a, **kw: self.fail("private transport reached"))
+                deployed.assert_not_called()
+                meter.assert_not_called()
+                self.assertFalse(args.output.exists())
+                self.assertFalse(args.meter.exists())
 
 
 if __name__ == "__main__":

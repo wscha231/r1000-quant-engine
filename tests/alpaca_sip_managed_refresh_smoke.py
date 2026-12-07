@@ -1382,6 +1382,7 @@ def load_tests(loader, standard_tests, pattern):
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     standard_tests.addTests(loader.loadTestsFromTestCase(module.ManagedCloseTests))
+    standard_tests.addTests(loader.loadTestsFromTestCase(module.ArchiveRecoveryTests))
     return standard_tests
 
 
