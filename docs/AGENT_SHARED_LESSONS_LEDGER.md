@@ -31,6 +31,21 @@
 - A monthly snapshot workflow dispatched mid-month also adds a snapshot, which
   shortens the window of the next change signal.
 
+### 2026-12-06 — Preserve SEC event metadata without inventing exact knowledge
+
+- A date-only or timezone-free SEC acceptance value previously became an
+  aware UTC timestamp and passed the recent delta's exact-acceptance gate.
+  Retain original values and validate an explicit source clock before the
+  consumer can label acceptance exact; match the daily-index form as well.
+- Keep Item 2.02 tokens for both recent and flat historical submissions,
+  distinguish absent/null/empty items, and limit reported-results metadata to
+  8-K/8-K amendments with a verified acceptance clock. SEC acceptance is not
+  first earnings-announcement time; reportDate is not a certified fiscal end.
+- A bounded cached-only adapter must require explicit CIKs, dates, positive
+  limits and isolated output before writing. Reuse existing parsing and file
+  formats, preserve source bytes, reject conflicting accessions, and leave
+  source checks CACHED_NOT_CHECKED with no current/PIT/target authority.
+
 ### 2026-12-06 — Use the canonical master base for financial preparation review
 
 - A stacked PR checkout lacked a master ref. The unchanged training-release
@@ -12825,3 +12840,10 @@ price grid and cannot establish future suspensions.
   FSDS. Omitted receipts remain eligible for the existing unverified freshness
   state. Readback must inventory the receipt when the manifest records an
   external receipt or a download performed by the preparation.
+
+## 2026-12-07 — Check SEC accession conflicts across forms before publication
+
+- Filtering the retained submissions to 8-K and 8-K/A hid conflicting form
+  values for the same CIK and accession. Compare every selected-source entry
+  that shares a candidate accession, then deduplicate and publish the eligible
+  forms. Unrelated accessions stay outside the event inventory.

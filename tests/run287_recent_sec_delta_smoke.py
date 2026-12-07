@@ -18,7 +18,7 @@ if str(ROOT) not in sys.path:
 from tools.collect_run287_recent_sec_delta import build  # noqa: E402
 
 
-def test_daily_prefilter_and_exact_acceptance_join() -> None:
+def test_daily_prefilter_and_exact_acceptance_join(acceptance="2026-07-13T21:00:00.000Z", expected_exact=True, submission_form="8-K") -> None:
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp)
         universe = root / "universe.csv"
@@ -40,9 +40,9 @@ def test_daily_prefilter_and_exact_acceptance_join() -> None:
                 "filings": {
                     "recent": {
                         "accessionNumber": ["0000001234-26-000001"],
-                        "form": ["8-K"],
+                        "form": [submission_form],
                         "filingDate": ["2026-07-13"],
-                        "acceptanceDateTime": ["2026-07-13T21:00:00.000Z"],
+                        "acceptanceDateTime": [acceptance],
                         "reportDate": ["2026-07-13"],
                         "primaryDocument": ["a.htm"],
                         "items": ["2.02"],
@@ -70,19 +70,33 @@ def test_daily_prefilter_and_exact_acceptance_join() -> None:
             ),
             fetcher=fetcher,
         )
-        assert payload["status"] == "READY_RECENT_SEC_ACCEPTED_DELTA"
+        expected_ready = expected_exact and submission_form == "8-K"
+        assert payload["status"] == ("READY_RECENT_SEC_ACCEPTED_DELTA" if expected_ready else "BLOCKED_RECENT_SEC_ACCEPTED_DELTA")
         assert payload["network_requests_executed"] == 2
-        assert payload["coverage"]["exact_acceptance_count"] == 1
+        assert payload["coverage"]["exact_acceptance_count"] == int(expected_exact)
         assert payload["coverage"]["event_metadata_count"] == 1
         assert payload["coverage"]["fundamental_refresh_candidate_count"] == 0
         audit = pd.read_csv(root / "output" / "event_actual_audit.csv")
-        assert bool(audit.iloc[0]["exact_acceptance"])
-        assert bool(audit.iloc[0]["item_2_02_reported_results"])
-        assert str(audit.iloc[0]["accepted_at"]).startswith("2026-07-13T21:00:00")
+        assert bool(audit.iloc[0]["exact_acceptance"]) is expected_exact
+        assert bool(audit.iloc[0]["item_2_02_reported_results"]) is expected_ready
+        assert not bool(audit.iloc[0]["earnings_announcement_time_verified"])
+        if expected_exact:
+            assert str(audit.iloc[0]["accepted_at"]).startswith("2026-07-13T21:00:00")
+        else:
+            assert pd.isna(audit.iloc[0]["accepted_at"])
+            assert pd.isna(audit.iloc[0]["available_from"])
+            assert "missing_exact_acceptance:1" in payload["blockers"]
+            assert payload["event_actual_refresh_gate_resolved"] is False
+        if submission_form != "8-K":
+            assert "daily_index_submissions_form_mismatch:1" in payload["blockers"]
+            assert payload["event_actual_refresh_gate_resolved"] is False
 
 
 def main() -> int:
     test_daily_prefilter_and_exact_acceptance_join()
+    for value in ("2026-07-13", "2026-07-13T21:00:00", "2026-07-13T21:00:00-00:00"):
+        test_daily_prefilter_and_exact_acceptance_join(value, False)
+    test_daily_prefilter_and_exact_acceptance_join(submission_form="10-Q")
     print("run287_recent_sec_delta_smoke: PASS")
     return 0
 
