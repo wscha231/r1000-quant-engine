@@ -1582,8 +1582,62 @@ def test_historical_universe_reuses_book_bytes_after_a_full_range_request() -> N
         provider.calls.clear()
         payload = run(universe, download_fn=provider)
 
-        assert provider.calls == [(("AAA", "BBB"), "2025-12-01")], provider.calls
+        assert provider.calls == [(("AAA",), "2025-12-01")], provider.calls
         assert payload["ticker_coverage"]["AAA"]["first_date"] == "2025-12-15"
+
+
+def test_successful_history_request_survives_later_incremental_refreshes() -> None:
+    with TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        args = universe_args(root)
+        args.start = "2016-01-01"
+        # The first provider session after the holiday is January 4.
+        truth = daily_history("2016-01-04", "2016-02-26")
+        first = FakeProvider({"AAA": truth.loc[:"2016-02-19"]})
+        payload = run(args, download_fn=first)
+        assert first.calls == [(("AAA",), "2016-01-01")]
+        assert payload["ticker_coverage"]["AAA"]["first_date"] == "2016-01-04"
+        assert payload["ticker_coverage"]["AAA"]["earliest_successful_request_start"] == "2016-01-01"
+
+        args.refresh_stale_days = -1
+        assert run(args, download_fn=first)["status"] == "already_cached"
+        assert first.calls == [(("AAA",), "2016-01-01")]
+
+        args.refresh_stale_days = 2
+        later = FakeProvider({"AAA": truth})
+        payload = run(args, download_fn=later)
+        assert later.calls == [(("AAA",), "2016-02-05")], later.calls
+        assert payload["ticker_coverage"]["AAA"]["first_date"] == "2016-01-04"
+        assert payload["ticker_coverage"]["AAA"]["last_date"] == "2016-02-26"
+        assert payload["ticker_coverage"]["AAA"]["earliest_successful_request_start"] == "2016-01-01"
+
+        args.start = "2015-12-01"
+        expanded = pd.concat([daily_history("2015-12-01", "2015-12-31"), truth])
+        earlier = FakeProvider({"AAA": expanded})
+        payload = run(args, download_fn=earlier)
+        assert earlier.calls == [(("AAA",), "2015-12-01")], earlier.calls
+        assert payload["ticker_coverage"]["AAA"]["earliest_successful_request_start"] == "2015-12-01"
+
+
+def test_exact_session_overlaps_a_usable_cache_without_a_recorded_prefix() -> None:
+    for session, expected_start in (("2026-12-04", "2026-11-19"), ("2026-11-10", "2026-10-27")):
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            cache = root / "cache_prices"
+            cache.mkdir()
+            truth = daily_history("2026-11-02", "2026-12-04")
+            path = cache / px_cache_name("AAA")
+            truth.drop(pd.Timestamp(session)).to_parquet(path)
+            args = universe_args(root, refresh_stale_days=-1)
+            args.start = "2016-01-01"
+            args.refresh_through_date = session
+            provider = FakeProvider({"AAA": truth})
+
+            payload = run(args, download_fn=provider)
+
+            assert provider.calls == [(("AAA",), expected_start)], provider.calls
+            assert payload["refresh_through_exact_coverage"] is True
+            pd.testing.assert_frame_equal(pd.read_parquet(path), truth, check_freq=False)
 
 
 def test_incremental_split_rebase_replaces_full_history() -> None:
@@ -1923,6 +1977,8 @@ if __name__ == "__main__":
     test_incremental_refresh_backfills_the_requested_history_prefix()
     test_fresh_incremental_cache_backfills_only_tickers_missing_the_prefix()
     test_historical_universe_reuses_book_bytes_after_a_full_range_request()
+    test_successful_history_request_survives_later_incremental_refreshes()
+    test_exact_session_overlaps_a_usable_cache_without_a_recorded_prefix()
     test_incremental_split_rebase_replaces_full_history()
     test_incremental_dividend_adj_close_rebase_is_detected()
     test_incremental_break_without_full_history_keeps_cache()

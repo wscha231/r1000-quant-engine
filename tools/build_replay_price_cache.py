@@ -17,6 +17,7 @@ import re
 import sys
 import uuid
 from collections.abc import Callable
+from datetime import date
 from pathlib import Path
 from typing import Any
 
@@ -1564,16 +1565,18 @@ def download_prices_incremental(
     batch_size: int,
     *,
     overlap_sessions: int,
+    check_history_start: set[str],
     required_through_date: pd.Timestamp | None = None,
     download_fn: DownloadFn | None = None,
 ) -> dict[str, Any]:
     """Refresh cached prices across the requested history and recent overlap.
 
-    Request from ``start`` if a ticker has no usable cache or its cache starts
-    later. With the prefix present, fetch about ``overlap_sessions`` business
-    days before the last cached bar. When an overlapping bar differs from the
-    cache (``adjustment_break_reason``), the ticker's whole history is fetched
-    again from its first cached date and replaces the cache file. If that
+    Request from ``start`` if a ticker has no usable cache or its cache needs
+    an earlier history request. Otherwise fetch about ``overlap_sessions``
+    business days before the latest cached bar or the required session,
+    whichever comes first. When an overlapping bar differs from the cache
+    (``adjustment_break_reason``), the ticker's whole history is fetched
+    again and replaces the cache file. If that
     history is not available or does not reach back to the cached start,
     the cache file is left untouched and the ticker is reported as
     unresolved (fail closed: no stitched scales, no lost history).
@@ -1590,14 +1593,19 @@ def download_prices_incremental(
         cached_bounds[ticker] = frame_date_bounds(frame)
         first_cached, last_cached = cached_bounds[ticker]
         group_start = requested_start
-        if first_cached is not None and last_cached is not None and first_cached <= requested_start:
+        if (
+            first_cached is not None and last_cached is not None
+            and (ticker not in check_history_start or first_cached <= requested_start)
+        ):
+            overlap_end = min(last_cached, required_through_date) if required_through_date is not None else last_cached
             group_start = max(
                 requested_start,
-                (last_cached - pd.offsets.BDay(int(overlap_sessions))).normalize(),
+                (overlap_end - pd.offsets.BDay(int(overlap_sessions))).normalize(),
             )
         groups.setdefault(group_start.date().isoformat(), []).append(ticker)
 
     accepted: dict[str, pd.DataFrame] = {}
+    accepted_request_starts: dict[str, str] = {}
     pending: list[str] = []
     failure_reasons: dict[str, str] = {}
     observed_latest_dates: dict[str, str] = {}
@@ -1629,6 +1637,7 @@ def download_prices_incremental(
         )
         absorb(fetched, group_start=group_start, phase="incremental")
         accepted.update(fetched["accepted"])
+        accepted_request_starts.update(dict.fromkeys(fetched["accepted"], group_start))
         pending.extend(fetched["pending"])
         failure_reasons.update(fetched["failure_reasons"])
         group_summary.append(
@@ -1729,6 +1738,7 @@ def download_prices_incremental(
                 unresolved[ticker] = f"full_history_{reason}"
                 continue
             replaced[ticker] = provider
+            accepted_request_starts[ticker] = group_start
 
     write_aborted = bool(
         required_through_date is not None and (pending or unresolved)
@@ -1779,6 +1789,9 @@ def download_prices_incremental(
             ticker for ticker in replaced if ticker in merged_frames
         ),
         "adjustment_break_unresolved": dict(sorted(unresolved.items())),
+        "_history_request_starts": {
+            ticker: accepted_request_starts[ticker] for ticker in merged_frames
+        },
         "_price_cache_transaction": transaction,
     }
 
@@ -1798,40 +1811,40 @@ def read_json_object(path: Path) -> dict[str, Any]:
     return payload if isinstance(payload, dict) else {}
 
 
-def completed_book_history_requests(
-    output_dir: Path, start: str, end: str,
+def cached_history_request_starts(
+    output_dir: Path, tickers: set[str],
 ) -> dict[str, str]:
-    """Find file digests for book prices fetched across this same window."""
-    books = read_json_object(output_dir / REPLAY_PRICE_CACHE_MANIFEST)
-    if (
-        books.get("status") != "completed"
-        or books.get("failed_count") != 0
-        or books.get("requested_start") != start
-        or books.get("requested_end") != end
-        or books.get("refresh_through_date")
-    ):
-        return {}
-    files = books.get("cache_files")
-    written = books.get("written_tickers")
-    audits = books.get("download_batch_audits")
-    if not isinstance(files, dict) or not isinstance(written, list) or not isinstance(audits, list):
-        return {}
-    requested = {
-        ticker
-        for audit in audits
-        if isinstance(audit, dict)
-        and audit.get("download_group_start") == start
-        and isinstance(audit.get("requested_tickers"), list)
-        for ticker in audit["requested_tickers"]
-        if isinstance(ticker, str)
-    }
-    return {
-        ticker: files[ticker]["sha256"]
-        for ticker in written
-        if isinstance(ticker, str) and ticker in requested
-        and isinstance(files.get(ticker), dict)
-        and isinstance(files[ticker].get("sha256"), str)
-    }
+    """Read prior successful request starts bound to the current cache bytes."""
+    request_starts: dict[str, str] = {}
+    current_digests: dict[str, str] = {}
+    for manifest_name in PRICE_CACHE_MANIFEST_NAMES:
+        manifest = read_json_object(output_dir / manifest_name)
+        if manifest.get("schema_version") != "run287-replay-price-cache-manifest-v2":
+            continue
+        coverage = manifest.get("ticker_coverage")
+        files = manifest.get("cache_files")
+        if not isinstance(coverage, dict) or not isinstance(files, dict):
+            continue
+        for ticker in tickers.intersection(coverage, files):
+            row = coverage[ticker]
+            file = files[ticker]
+            if not isinstance(row, dict) or not isinstance(file, dict):
+                continue
+            start = row.get("earliest_successful_request_start")
+            try:
+                if date.fromisoformat(start).isoformat() != start:
+                    continue
+            except (TypeError, ValueError):
+                continue
+            if ticker not in current_digests:
+                try:
+                    current_digests[ticker] = sha256_file(output_dir / px_cache_name(ticker))
+                except OSError:
+                    current_digests[ticker] = ""
+            digest = current_digests[ticker]
+            if digest and file.get("sha256") == digest:
+                request_starts[ticker] = min(request_starts.get(ticker, start), start)
+    return request_starts
 
 
 def download_source(result: dict[str, Any]) -> str:
@@ -1852,6 +1865,7 @@ def ticker_coverage(
     written: set[str],
     previous: Any,
     source: str,
+    history_request_starts: dict[str, str],
 ) -> dict[str, dict[str, Any]]:
     """Per-ticker first/last observed bar, rows, and when it was fetched.
 
@@ -1885,6 +1899,8 @@ def ticker_coverage(
                 source if ticker in written else str(before.get("source") or "")
             ),
         }
+        if ticker in history_request_starts:
+            rows[ticker]["earliest_successful_request_start"] = history_request_starts[ticker]
     return rows
 
 
@@ -1897,6 +1913,7 @@ def finalize_run_result(
     refresh_through_date: pd.Timestamp | None,
     book_paths: list[Path],
     transaction: dict[str, Any] | None,
+    history_request_starts: dict[str, str],
 ) -> dict[str, Any]:
     try:
         behind_required_date_after = cache_tickers_behind_date(
@@ -1959,6 +1976,7 @@ def finalize_run_result(
             written=set(result.get("written_tickers") or []),
             previous=read_json_object(manifest).get("ticker_coverage"),
             source=download_source(result),
+            history_request_starts=history_request_starts,
         )
         result["ticker_coverage"] = coverage
         result["tickers_behind_latest_bar"] = sorted(
@@ -2119,27 +2137,16 @@ def run(
     )
     behind_required_date = cache_tickers_behind_date(output_dir, set(tickers), refresh_through_date)
     download_targets = set(missing) | set(stale) | set(behind_required_date)
+    requested_start = start_dt.date().isoformat()
+    history_request_starts = cached_history_request_starts(output_dir, set(tickers))
+    check_history_start: set[str] = set()
     if overlap_sessions > 0 and args.start and refresh_through_date is None:
-        # An explicit replay window has a start requirement. Daily preparation
-        # instead selects files with missing or invalid exact-session closes.
-        book_digests = (
-            completed_book_history_requests(
-                output_dir, start_dt.date().isoformat(), end_dt.date().isoformat(),
-            ) if manifest_name == UNIVERSE_PRICE_CACHE_MANIFEST else {}
-        )
-        for ticker in sorted(set(tickers) - download_targets):
+        check_history_start = set(tickers) - {
+            ticker for ticker, start in history_request_starts.items() if start <= requested_start
+        }
+        for ticker in sorted(check_history_start - download_targets):
             first_cached, _ = frame_date_bounds(read_existing_price_frame(output_dir, ticker))
             if first_cached is None or first_cached > start_dt:
-                # Reuse unchanged book files after the first pass already asked
-                # the provider for this window, even if it returned fewer dates.
-                path = output_dir / px_cache_name(ticker)
-                if (
-                    first_cached is not None
-                    and ticker in book_digests
-                    and path.is_file()
-                    and sha256_file(path) == book_digests[ticker]
-                ):
-                    continue
                 download_targets.add(ticker)
     result: dict[str, Any] = {
         "books": [str(path) for path in book_paths],
@@ -2167,7 +2174,7 @@ def run(
         "refresh_through_date": refresh_through_date.date().isoformat() if refresh_through_date is not None else "",
         "behind_refresh_through_before": len(behind_required_date),
         "download_target_count": len(download_targets),
-        "requested_start": start_dt.date().isoformat(),
+        "requested_start": requested_start,
         "requested_end": end_dt.date().isoformat(),
         "output_dir": str(output_dir),
         "transaction_recovery": transaction_recovery,
@@ -2183,6 +2190,7 @@ def run(
             output_dir,
             args.batch_size,
             overlap_sessions=overlap_sessions,
+            check_history_start=check_history_start,
             required_through_date=refresh_through_date,
             download_fn=download_fn,
         )
@@ -2190,6 +2198,8 @@ def run(
             "_price_cache_transaction",
             None,
         )
+        for ticker, start in download_result.pop("_history_request_starts").items():
+            history_request_starts[ticker] = min(history_request_starts.get(ticker, start), start)
         result.update(download_result)
         result["status"] = "completed"
     else:
@@ -2206,6 +2216,8 @@ def run(
             "_price_cache_transaction",
             None,
         )
+        for ticker in download_result["written_tickers"]:
+            history_request_starts.pop(ticker, None)
         result.update(download_result)
         result["status"] = "completed"
     return finalize_run_result(
@@ -2216,6 +2228,7 @@ def run(
         refresh_through_date=refresh_through_date,
         book_paths=book_paths,
         transaction=transaction,
+        history_request_starts=history_request_starts,
     )
 
 

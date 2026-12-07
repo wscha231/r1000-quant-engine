@@ -12728,7 +12728,9 @@ price grid and cannot establish future suspensions.
   regression verifies the provider request and the resulting coverage window.
 - The independent check at `a843debf` showed that freshness alone can exclude
   a file whose earliest bar follows the requested start. Select it for explicit
-  historical windows. In the broad pass, reuse the same window's completed
-  book download only when the file digest still matches. Report actual coverage
-  dates when a provider returns a shorter history. Exact-day preparation still
-  uses the exact-close check and reuses already current book files.
+  historical windows when the provider has yet to receive that request.
+- At `94d8cd2c`, a holiday or a later listing made full downloads recur. Record
+  the earliest successful request and keep actual coverage dates, even when the
+  provider returns a shorter history. Reuse the request record only with its
+  bound cache digest across book, broad and subsequent overlap runs. Exact-day
+  preparation refreshes existing files by overlap and checks the actual close.
