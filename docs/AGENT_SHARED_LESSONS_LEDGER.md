@@ -1,5 +1,26 @@
 # Agent Shared Lessons Ledger
 
+### 2026-12-06 — Isolate reviewed fixture epochs and check credential entrypoints
+
+- A historical group_577 positive replaces the shared config in its temporary root. A current group_556 positive must select its own already hash-pinned config and restore the historical bytes afterwards; never repin production or waive the hash guard to fix this fixture collision.
+- CI 47656280364 reproduced two errors in one manual-foundation method. The isolated snapshot correction passes the complete 182-test manual suite and preserves current-versus-historical rejection.
+- Follow credentials through actual command entrypoints. Removing EngineConfig literals is incomplete when COMMON_CFG_OVERRIDES restores an embedded fallback. Let per-instance environment defaults supply credentials.
+- Credential tests must compare booleans, not pass secret strings to unittest assertions. Inject synthetic failures and verify that the failure output contains no credential value. Never print old credential-bearing source diffs; historical copies still require owner rotation/revocation.
+- No key rotation, provider validation, operational dispatch, approval, or merge is implied by offline regression success.
+
+### 2026-12-06 — Inject provider credentials without a repository fallback
+
+- A provider credential embedded as a configuration default survives missing
+  environment injection and can mask a failed secret rotation. Read FRED and
+  Alpha Vantage credentials at configuration construction, preserve explicit
+  caller injection, and leave missing credentials empty. Exclude both fields
+  from the configuration representation; never print old values in diagnostics.
+- Keep missing-environment, per-instance injection and legacy-alias regressions
+  in the existing credential smoke entrypoint. Refresh only active reuse
+  dependency digests for the changed config bytes; historical evidence and
+  Source owner pins remain unchanged. Removing defaults does not revoke old
+  credentials: the owner still rotates them and updates the injected secrets.
+
 ### 2026-12-06 — Keep unavailable exchange calendars unknown in diagnostics
 
 - A weekday fallback treated the NYSE holiday July 3 as a completed session
