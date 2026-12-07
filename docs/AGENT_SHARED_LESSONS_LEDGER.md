@@ -12708,3 +12708,14 @@ price grid and cannot establish future suspensions.
   available dispatch button still does not establish a fresh market window.
   The December 6 weekend check remained stale under the existing 18-hour gate;
   preserve it and distinguish an older recovered session from current A4 ACK.
+
+## 2026-12-07 — Require an observed raw close before daily price certification
+
+- A6 reproduced daily certification with a missing raw close or a boolean
+  adjusted close at #867 head `0bac5512`. Apply the same exact-session check
+  to the provider frame, retained cache and manifest verification. Re-fetch
+  a retained session when its raw close is missing.
+- Validate market value types before coercion. Preserve an adjusted-only bar
+  in its adjusted field, and keep the existing raw-to-adjusted fallback for
+  a provider that supplies raw closes alone. The daily regression cases cover
+  refusal of missing and boolean closes, and retained-cache repair in both modes.

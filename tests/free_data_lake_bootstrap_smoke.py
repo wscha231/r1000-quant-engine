@@ -452,13 +452,15 @@ class DailyPriceContractTests(unittest.TestCase):
         self.assertEqual(option_values(command, "--refresh-stale-days"), ["-1"])
 
 
-    def real_producer(self, *, after_book=None, fail_broad=False):
+    def real_producer(self, *, after_book=None, fail_broad=False, provider_frames=None):
         calls, downloads, book_hashes = {}, [], {}
         def provider(tickers, start, end):
             downloads.append(list(tickers))
-            return {ticker: pd.DataFrame({"Open": [99., 100.], "High": [101., 102.],
+            frames = {ticker: pd.DataFrame({"Open": [99., 100.], "High": [101., 102.],
                 "Low": [98., 99.], "Close": [100., 101.], "Adj Close": [100., 101.], "Volume": [1000., 1100.]},
-                index=pd.to_datetime(["2026-12-03", "2026-12-04"])) for ticker in tickers}, {"provider": "offline_fixture"}
+                index=pd.to_datetime(["2026-12-03", "2026-12-04"])) for ticker in tickers}
+            frames.update({ticker: frame.copy() for ticker, frame in (provider_frames or {}).items() if ticker in frames})
+            return frames, {"provider": "offline_fixture"}
         def execute(name, command, required):
             calls.setdefault(name, []).append(command)
             if name == "universe_price_cache" and fail_broad:
@@ -473,6 +475,58 @@ class DailyPriceContractTests(unittest.TestCase):
             code = replay_prices.exit_code_for_payload(payload)
             return bootstrap.CommandResult(name, command, code, "passed" if code == 0 else "failed", required, "offline real producer")
         return execute, calls, downloads, book_hashes
+
+    def test_daily_books_refuse_invalid_provider_closes(self):
+        dates = pd.to_datetime(["2026-12-03", "2026-12-04"])
+        cases = {
+            "adjusted_only": {"Adj Close": [99.0, 100.0]},
+            "missing_raw_on_session": {"Close": [100.0, float("nan")], "Adj Close": [99.0, 100.0]},
+            "boolean_raw": {"Close": [100.0, True], "Adj Close": [99.0, 100.0]},
+            "boolean_adjusted": {"Close": [100.0, 101.0], "Adj Close": [99.0, True]},
+        }
+        self.args.price_mode = "target_books"
+        for name, columns in cases.items():
+            with self.subTest(name=name):
+                cache = self.root / name
+                cache.mkdir()
+                self.args.price_cache = str(cache)
+                existing = cache / replay_prices.px_cache_name("NVDA")
+                pd.DataFrame({"Close": [100.0], "Adj Close": [99.0]}, index=dates[:1]).to_parquet(existing)
+                original = existing.read_bytes()
+                execute, calls, _, _ = self.real_producer(provider_frames={"NVDA": pd.DataFrame(columns, index=dates)})
+                with patch('tools.run_daily_market_session_gate.evaluate_market_session', return_value=self.gate), \
+                     patch.object(bootstrap, 'run_command', execute):
+                    result = self.quiet_run()
+                verification = result["coverage"]["sources"]["prices"]["verification"]
+                self.assertFalse(verification["current_session_certified"])
+                self.assertEqual(list(calls), ["price_cache"])
+                self.assertEqual(existing.read_bytes(), original)
+
+    def test_daily_modes_refetch_retained_adjusted_only_close(self):
+        dates = pd.to_datetime(["2026-12-03", "2026-12-04"])
+        for mode in ("target_books", "universe"):
+            with self.subTest(mode=mode):
+                cache = self.root / mode
+                cache.mkdir()
+                self.args.price_cache = str(cache)
+                self.args.price_mode = mode
+                existing = cache / replay_prices.px_cache_name("NVDA")
+                pd.DataFrame({"Close": [100.0, float("nan")], "Adj Close": [100.0, 101.0]}, index=dates).to_parquet(existing)
+                execute, _, downloads, _ = self.real_producer()
+                with patch('tools.run_daily_market_session_gate.evaluate_market_session', return_value=self.gate), \
+                     patch.object(bootstrap, 'run_command', execute):
+                    result = self.quiet_run()
+                self.assertIn("NVDA", set().union(*map(set, downloads)))
+                self.assertTrue(result["coverage"]["sources"]["prices"]["verification"]["current_session_certified"])
+                self.assertEqual(pd.read_parquet(existing)["Close"].tolist(), [100.0, 101.0])
+
+    def test_legacy_merge_keeps_adjusted_only_observation_without_filling_raw(self):
+        dates = pd.to_datetime(["2026-12-03", "2026-12-04"])
+        existing = pd.DataFrame({"Close": [100.0], "Adj Close": [99.0]}, index=dates[:1])
+        provider = pd.DataFrame({"Adj Close": [100.0]}, index=dates[1:])
+        merged = replay_prices.merge_price_history(existing, provider)
+        self.assertEqual(merged.at[dates[1], "Adj Close"], 100.0)
+        self.assertTrue(pd.isna(merged.at[dates[1], "Close"]))
 
     def test_real_two_passes_bind_exact_union_and_do_not_redownload_current_books(self):
         main_book = self.latest / "reports/main_monthly_weights.csv"

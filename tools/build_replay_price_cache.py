@@ -258,6 +258,27 @@ def cached_max_date(output_dir: Path, ticker: str) -> pd.Timestamp | None:
     return pd.Timestamp(idx.max()).normalize()
 
 
+def market_observation_values(raw: pd.Series, *, allow_zero: bool = False) -> pd.Series:
+    """Keep finite values from supported market data types at their original index."""
+    if any(check(raw) for check in (
+        pd.api.types.is_bool_dtype,
+        pd.api.types.is_datetime64_any_dtype,
+        pd.api.types.is_timedelta64_dtype,
+        pd.api.types.is_complex_dtype,
+    )):
+        return pd.Series(index=raw.index, dtype=float)
+    numeric_type = raw.map(lambda value: (
+        isinstance(value, str) or pd.api.types.is_number(value)
+    ) and not (
+        pd.api.types.is_bool(value)
+        or pd.api.types.is_timedelta64_dtype(type(value))
+        or pd.api.types.is_complex_dtype(type(value))
+    ))
+    values = pd.to_numeric(raw.where(numeric_type), errors="coerce").astype(float)
+    valid = values.map(math.isfinite) & (values >= 0.0 if allow_zero else values > 0.0)
+    return values.where(valid)
+
+
 def has_valid_exact_close(
     frame: pd.DataFrame,
     required_date: pd.Timestamp,
@@ -270,19 +291,14 @@ def has_valid_exact_close(
         required = required.tz_localize(None)
     required = required.normalize()
     mask = dates.normalize() == required
-    if int(mask.sum()) != 1:
+    if int(mask.sum()) != 1 or "Close" not in frame.columns:
         return False
-    close_column = "Adj Close" if "Adj Close" in frame.columns else "Close"
-    if close_column not in frame.columns:
-        return False
-    close_values = pd.to_numeric(
-        frame.loc[mask, close_column],
-        errors="coerce",
-    ).dropna()
-    if len(close_values) != 1:
-        return False
-    close = float(close_values.iloc[0])
-    return math.isfinite(close) and close > 0.0
+    columns = ("Close", "Adj Close") if "Adj Close" in frame.columns else ("Close",)
+    for column in columns:
+        observed = frame.loc[mask, column]
+        if not isinstance(observed, pd.Series) or market_observation_values(observed).isna().any():
+            return False
+    return True
 
 
 def cached_date_range(output_dir: Path, tickers: set[str]) -> tuple[pd.Timestamp | None, pd.Timestamp | None, int]:
@@ -526,50 +542,18 @@ def merge_price_history(
     existing_for_merge = existing_normalized.reindex(columns=columns).copy()
     provider_for_merge = provider_normalized.reindex(columns=columns).copy()
 
-    def positive_close_values(
-        frame: pd.DataFrame,
-        column: str,
-    ) -> pd.Series:
-        if column not in frame.columns:
-            return pd.Series(index=frame.index, dtype=float)
-        values = pd.to_numeric(frame[column], errors="coerce")
-        valid = values.map(
-            lambda value: math.isfinite(float(value))
-        ) & (values > 0.0)
-        return values.where(valid)
-
-    provider_effective_close = positive_close_values(
-        provider_normalized,
-        "Adj Close",
-    ).combine_first(
-        positive_close_values(provider_normalized, "Close")
-    )
-    for close_column in ("Close", "Adj Close"):
-        if close_column not in existing_for_merge.columns:
-            continue
-        existing_for_merge[close_column] = positive_close_values(
-            existing_for_merge,
-            close_column,
-        )
-        provider_for_merge[close_column] = positive_close_values(
-            provider_for_merge,
-            close_column,
-        ).combine_first(
-            provider_effective_close,
+    for frame in (existing_for_merge, provider_for_merge):
+        for column in ("Close", "Adj Close"):
+            if column in frame.columns:
+                frame[column] = market_observation_values(frame[column])
+    has_both_closes = {"Close", "Adj Close"}.issubset(columns)
+    if has_both_closes:
+        provider_for_merge["Adj Close"] = provider_for_merge["Adj Close"].combine_first(
+            provider_for_merge["Close"]
         )
     merged = existing_for_merge.combine_first(provider_for_merge)
-    merged_effective_close = positive_close_values(
-        merged,
-        "Adj Close",
-    ).combine_first(
-        positive_close_values(merged, "Close")
-    )
-    for close_column in ("Close", "Adj Close"):
-        if close_column in merged.columns:
-            merged[close_column] = positive_close_values(
-                merged,
-                close_column,
-            ).combine_first(merged_effective_close)
+    if has_both_closes:
+        merged["Adj Close"] = merged["Adj Close"].combine_first(merged["Close"])
     merged = merged.sort_index().reindex(columns=columns)
     merged.index.name = (
         existing_normalized.index.name
@@ -1475,29 +1459,11 @@ def date_indexed_market_observations(
 ) -> pd.Series:
     if frame is None or frame.empty or column not in frame.columns:
         return pd.Series(dtype=float)
-    raw = frame[column]
-    if any(check(raw) for check in (
-        pd.api.types.is_bool_dtype,
-        pd.api.types.is_datetime64_any_dtype,
-        pd.api.types.is_timedelta64_dtype,
-        pd.api.types.is_complex_dtype,
-    )):
-        return pd.Series(dtype=float)
-    numeric_type = raw.map(lambda value: (
-        isinstance(value, str) or pd.api.types.is_number(value)
-    ) and not (
-        pd.api.types.is_bool(value)
-        or pd.api.types.is_timedelta64_dtype(type(value))
-        or pd.api.types.is_complex_dtype(type(value))
-    ))
-    values = pd.to_numeric(raw.where(numeric_type), errors="coerce").astype(float)
+    values = market_observation_values(frame[column], allow_zero=allow_zero)
     values.index = naive_datetime_index(frame.index).normalize()
     values = values.loc[values.index.notna()]
     values = values.loc[~values.index.duplicated(keep="last")]
-    valid = values.map(math.isfinite) & (
-        (values >= 0.0) if allow_zero else (values > 0.0)
-    )
-    return values.where(valid).dropna()
+    return values.dropna()
 
 
 def date_indexed_positive_closes(
