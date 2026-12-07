@@ -17,6 +17,7 @@ import re
 import sys
 import uuid
 from collections.abc import Callable
+from datetime import date
 from pathlib import Path
 from typing import Any
 
@@ -37,6 +38,21 @@ MAX_DOWNLOAD_RETRIES = 2
 MAX_DOWNLOAD_ATTEMPTS = 1 + MAX_DOWNLOAD_RETRIES
 PRICE_CACHE_TRANSACTION_JOURNAL = "replay_price_cache_transaction.json"
 PRICE_CACHE_TRANSACTION_SCHEMA = "run287-price-cache-transaction-v1"
+REPLAY_PRICE_CACHE_MANIFEST = "replay_price_cache_manifest.json"
+# The universe lane (every candidate-universe ticker plus benchmark, sector and
+# macro ETFs) writes its own manifest so the target-book manifest, its
+# common_coverage_end and its readiness consumers keep their exact meaning.
+UNIVERSE_PRICE_CACHE_MANIFEST = "universe_price_cache_manifest.json"
+PRICE_CACHE_MANIFEST_NAMES = (
+    REPLAY_PRICE_CACHE_MANIFEST,
+    UNIVERSE_PRICE_CACHE_MANIFEST,
+)
+# Incremental downloads re-fetch the last N sessions and compare them with the
+# cached bars. A relative difference above this tolerance in Close or Adj Close
+# means the provider re-based the history (split, dividend, late correction),
+# so the cached history is replaced by a full provider history instead of
+# being stitched to bars on a different scale.
+ADJUSTMENT_BREAK_REL_TOL = 1e-6
 
 DownloadFn = Callable[
     [list[str], str, str],
@@ -156,6 +172,32 @@ def collect_scored_tickers(path: Path, max_scored: int) -> set[str]:
     return out
 
 
+def collect_universe_file_tickers(paths: list[Path]) -> set[str]:
+    """Every ticker of each CSV/parquet file (ticker or symbol column)."""
+
+    out: set[str] = set()
+    for path in paths:
+        if not path.is_file():
+            continue
+        if path.suffix.lower() == ".parquet":
+            try:
+                frame = pd.read_parquet(path)
+            except Exception:
+                continue
+        else:
+            frame = read_csv(path)
+        if frame.empty:
+            continue
+        columns = {str(col).strip().lower(): col for col in frame.columns}
+        column = columns.get("ticker", columns.get("symbol"))
+        if column is None:
+            continue
+        for ticker in frame[column].map(normalize_ticker):
+            if ticker:
+                out.add(ticker)
+    return out
+
+
 def parse_required_tickers(values: list[str] | str | None) -> set[str]:
     if not values:
         return set()
@@ -217,6 +259,27 @@ def cached_max_date(output_dir: Path, ticker: str) -> pd.Timestamp | None:
     return pd.Timestamp(idx.max()).normalize()
 
 
+def market_observation_values(raw: pd.Series, *, allow_zero: bool = False) -> pd.Series:
+    """Keep finite values from supported market data types at their original index."""
+    if any(check(raw) for check in (
+        pd.api.types.is_bool_dtype,
+        pd.api.types.is_datetime64_any_dtype,
+        pd.api.types.is_timedelta64_dtype,
+        pd.api.types.is_complex_dtype,
+    )):
+        return pd.Series(index=raw.index, dtype=float)
+    numeric_type = raw.map(lambda value: (
+        isinstance(value, str) or pd.api.types.is_number(value)
+    ) and not (
+        pd.api.types.is_bool(value)
+        or pd.api.types.is_timedelta64_dtype(type(value))
+        or pd.api.types.is_complex_dtype(type(value))
+    ))
+    values = pd.to_numeric(raw.where(numeric_type), errors="coerce").astype(float)
+    valid = values.map(math.isfinite) & (values >= 0.0 if allow_zero else values > 0.0)
+    return values.where(valid)
+
+
 def has_valid_exact_close(
     frame: pd.DataFrame,
     required_date: pd.Timestamp,
@@ -229,19 +292,14 @@ def has_valid_exact_close(
         required = required.tz_localize(None)
     required = required.normalize()
     mask = dates.normalize() == required
-    if int(mask.sum()) != 1:
+    if int(mask.sum()) != 1 or "Close" not in frame.columns:
         return False
-    close_column = "Adj Close" if "Adj Close" in frame.columns else "Close"
-    if close_column not in frame.columns:
-        return False
-    close_values = pd.to_numeric(
-        frame.loc[mask, close_column],
-        errors="coerce",
-    ).dropna()
-    if len(close_values) != 1:
-        return False
-    close = float(close_values.iloc[0])
-    return math.isfinite(close) and close > 0.0
+    columns = ("Close", "Adj Close") if "Adj Close" in frame.columns else ("Close",)
+    for column in columns:
+        observed = frame.loc[mask, column]
+        if not isinstance(observed, pd.Series) or market_observation_values(observed).isna().any():
+            return False
+    return True
 
 
 def cached_date_range(output_dir: Path, tickers: set[str]) -> tuple[pd.Timestamp | None, pd.Timestamp | None, int]:
@@ -485,50 +543,18 @@ def merge_price_history(
     existing_for_merge = existing_normalized.reindex(columns=columns).copy()
     provider_for_merge = provider_normalized.reindex(columns=columns).copy()
 
-    def positive_close_values(
-        frame: pd.DataFrame,
-        column: str,
-    ) -> pd.Series:
-        if column not in frame.columns:
-            return pd.Series(index=frame.index, dtype=float)
-        values = pd.to_numeric(frame[column], errors="coerce")
-        valid = values.map(
-            lambda value: math.isfinite(float(value))
-        ) & (values > 0.0)
-        return values.where(valid)
-
-    provider_effective_close = positive_close_values(
-        provider_normalized,
-        "Adj Close",
-    ).combine_first(
-        positive_close_values(provider_normalized, "Close")
-    )
-    for close_column in ("Close", "Adj Close"):
-        if close_column not in existing_for_merge.columns:
-            continue
-        existing_for_merge[close_column] = positive_close_values(
-            existing_for_merge,
-            close_column,
-        )
-        provider_for_merge[close_column] = positive_close_values(
-            provider_for_merge,
-            close_column,
-        ).combine_first(
-            provider_effective_close,
+    for frame in (existing_for_merge, provider_for_merge):
+        for column in ("Close", "Adj Close"):
+            if column in frame.columns:
+                frame[column] = market_observation_values(frame[column])
+    has_both_closes = {"Close", "Adj Close"}.issubset(columns)
+    if has_both_closes:
+        provider_for_merge["Adj Close"] = provider_for_merge["Adj Close"].combine_first(
+            provider_for_merge["Close"]
         )
     merged = existing_for_merge.combine_first(provider_for_merge)
-    merged_effective_close = positive_close_values(
-        merged,
-        "Adj Close",
-    ).combine_first(
-        positive_close_values(merged, "Close")
-    )
-    for close_column in ("Close", "Adj Close"):
-        if close_column in merged.columns:
-            merged[close_column] = positive_close_values(
-                merged,
-                close_column,
-            ).combine_first(merged_effective_close)
+    if has_both_closes:
+        merged["Adj Close"] = merged["Adj Close"].combine_first(merged["Close"])
     merged = merged.sort_index().reindex(columns=columns)
     merged.index.name = (
         existing_normalized.index.name
@@ -626,7 +652,7 @@ def validate_price_cache_transaction(
         elif kind == "manifest_json":
             manifest_count += 1
             if (
-                destination_name != "replay_price_cache_manifest.json"
+                destination_name not in PRICE_CACHE_MANIFEST_NAMES
                 or index != len(records) - 1
             ):
                 raise ValueError(
@@ -924,37 +950,17 @@ def rollback_price_cache_transaction(
     price_cache_transaction_journal(output_dir).unlink(missing_ok=True)
 
 
-def verify_installed_price_cache_transaction(
-    transaction: dict[str, Any],
-) -> None:
-    validate_price_cache_transaction(transaction)
-    output_dir = transaction["output_dir"]
-    manifest_payload: dict[str, Any] | None = None
-    price_records: list[dict[str, Any]] = []
-    for record in transaction["records"]:
-        destination = transaction_record_path(
-            output_dir,
-            record["destination"],
-        )
-        require_file_identity(
-            destination,
-            expected_sha256=record["staged_sha256"],
-            expected_bytes=record["staged_bytes"],
-            label="price_cache_committed_file",
-        )
-        if record["kind"] == "manifest_json":
-            try:
-                manifest_payload = json.loads(
-                    destination.read_text(encoding="utf-8")
-                )
-            except Exception as exc:
-                raise ValueError(
-                    "price_cache_committed_manifest_unreadable"
-                ) from exc
-        else:
-            price_records.append(record)
-    if manifest_payload is None:
-        return
+def verify_price_cache_manifest(
+    output_dir: Path,
+    manifest_payload: dict[str, Any],
+) -> dict[str, dict[str, Any]]:
+    """Read-only replay of the existing manifest/file integrity contract.
+
+    Exact-session checks remain conditional on the manifest's explicit date.
+    This verifies bytes, not source rights, historical PIT or operating scope.
+    """
+    if not isinstance(manifest_payload, dict):
+        raise ValueError("price_cache_manifest_contract_invalid")
     if (
         manifest_payload.get("schema_version")
         != "run287-replay-price-cache-manifest-v2"
@@ -1031,6 +1037,41 @@ def verify_installed_price_cache_transaction(
                 raise ValueError(
                     f"price_cache_manifest_exact_close_missing:{ticker}"
                 )
+    return manifest_files
+
+
+def verify_installed_price_cache_transaction(
+    transaction: dict[str, Any],
+) -> None:
+    validate_price_cache_transaction(transaction)
+    output_dir = transaction["output_dir"]
+    manifest_payload: dict[str, Any] | None = None
+    price_records: list[dict[str, Any]] = []
+    for record in transaction["records"]:
+        destination = transaction_record_path(
+            output_dir,
+            record["destination"],
+        )
+        require_file_identity(
+            destination,
+            expected_sha256=record["staged_sha256"],
+            expected_bytes=record["staged_bytes"],
+            label="price_cache_committed_file",
+        )
+        if record["kind"] == "manifest_json":
+            try:
+                manifest_payload = json.loads(
+                    destination.read_text(encoding="utf-8")
+                )
+            except Exception as exc:
+                raise ValueError(
+                    "price_cache_committed_manifest_unreadable"
+                ) from exc
+        else:
+            price_records.append(record)
+    if manifest_payload is None:
+        return
+    manifest_files = verify_price_cache_manifest(output_dir, manifest_payload)
     for record in price_records:
         entry = manifest_files.get(record["destination"])
         if (
@@ -1232,19 +1273,30 @@ def write_price_frames_atomically(
         raise
 
 
-def download_prices(
+def read_existing_price_frame(output_dir: Path, ticker: str) -> pd.DataFrame:
+    path = output_dir / px_cache_name(ticker)
+    if not path.exists():
+        return pd.DataFrame()
+    try:
+        return pd.read_parquet(path)
+    except Exception:
+        # A validated provider frame can repair a cache file that cannot
+        # contribute any accepted history. The transaction still backs up and
+        # restores the original bytes on failure.
+        return pd.DataFrame()
+
+
+def fetch_provider_frames(
     tickers: list[str],
     start: str,
     end: str,
-    output_dir: Path,
     batch_size: int,
     *,
-    required_through_date: pd.Timestamp | None = None,
-    download_fn: DownloadFn | None = None,
+    required_through_date: pd.Timestamp | None,
+    downloader: DownloadFn,
 ) -> dict[str, Any]:
-    """Fetch once plus at most two retries; never publish a stale session."""
+    """Fetch once plus at most two retries (single-ticker batches)."""
 
-    downloader = download_fn or download_yfinance
     pending = sorted(set(tickers))
     accepted: dict[str, pd.DataFrame] = {}
     observed_latest_dates: dict[str, str] = {}
@@ -1285,43 +1337,99 @@ def download_prices(
                 accepted[ticker] = frame
                 failure_reasons.pop(ticker, None)
         pending = next_pending
+    return {
+        "accepted": accepted,
+        "pending": pending,
+        "observed_latest_dates": observed_latest_dates,
+        "failure_reasons": failure_reasons,
+        "audits": audits,
+        "attempts": attempts,
+    }
+
+
+def merge_provider_frames(
+    accepted: dict[str, pd.DataFrame],
+    existing_frames: dict[str, pd.DataFrame],
+    *,
+    required_through_date: pd.Timestamp | None,
+) -> dict[str, pd.DataFrame]:
+    merged_frames: dict[str, pd.DataFrame] = {}
+    for ticker, provider in accepted.items():
+        merged = merge_price_history(
+            existing_frames.get(ticker, pd.DataFrame()),
+            provider,
+        )
+        if (
+            required_through_date is not None
+            and not has_valid_exact_close(merged, required_through_date)
+        ):
+            raise ValueError(
+                f"merged_exact_required_close_invalid:{ticker}"
+            )
+        merged_frames[ticker] = merged
+    return merged_frames
+
+
+def install_price_frames(
+    merged_frames: dict[str, pd.DataFrame],
+    output_dir: Path,
+) -> dict[str, Any] | None:
+    if not merged_frames:
+        return None
+    transaction = begin_price_cache_transaction(
+        merged_frames,
+        output_dir,
+    )
+    try:
+        install_price_cache_transaction(transaction)
+    except BaseException:
+        settle_price_cache_transaction(transaction)
+        raise
+    return transaction
+
+
+def download_prices(
+    tickers: list[str],
+    start: str,
+    end: str,
+    output_dir: Path,
+    batch_size: int,
+    *,
+    required_through_date: pd.Timestamp | None = None,
+    download_fn: DownloadFn | None = None,
+) -> dict[str, Any]:
+    """Fetch once plus at most two retries; never publish a stale session."""
+
+    downloader = download_fn or download_yfinance
+    fetched = fetch_provider_frames(
+        tickers,
+        start,
+        end,
+        batch_size,
+        required_through_date=required_through_date,
+        downloader=downloader,
+    )
+    accepted: dict[str, pd.DataFrame] = fetched["accepted"]
+    pending: list[str] = fetched["pending"]
+    failure_reasons: dict[str, str] = fetched["failure_reasons"]
+    observed_latest_dates: dict[str, str] = fetched["observed_latest_dates"]
+    attempts = int(fetched["attempts"])
 
     write_aborted = bool(required_through_date is not None and pending)
     if write_aborted:
         accepted = {}
-    transaction: dict[str, Any] | None = None
-    if accepted:
-        merged_frames: dict[str, pd.DataFrame] = {}
-        for ticker, provider in accepted.items():
-            existing_path = output_dir / px_cache_name(ticker)
-            if existing_path.exists():
-                try:
-                    existing = pd.read_parquet(existing_path)
-                except Exception:
-                    # A validated provider frame can repair a cache file that
-                    # cannot contribute any accepted history. The transaction
-                    # still backs up and restores the original bytes on failure.
-                    existing = pd.DataFrame()
-            else:
-                existing = pd.DataFrame()
-            merged = merge_price_history(existing, provider)
-            if (
-                required_through_date is not None
-                and not has_valid_exact_close(merged, required_through_date)
-            ):
-                raise ValueError(
-                    f"merged_exact_required_close_invalid:{ticker}"
-                )
-            merged_frames[ticker] = merged
-        transaction = begin_price_cache_transaction(
-            merged_frames,
-            output_dir,
-        )
-        try:
-            install_price_cache_transaction(transaction)
-        except BaseException:
-            settle_price_cache_transaction(transaction)
-            raise
+    existing_frames = {
+        ticker: read_existing_price_frame(output_dir, ticker)
+        for ticker in accepted
+    }
+    transaction = install_price_frames(
+        merge_provider_frames(
+            accepted,
+            existing_frames,
+            required_through_date=required_through_date,
+        ),
+        output_dir,
+    )
     return {
         "written": len(accepted),
         "written_tickers": sorted(accepted),
@@ -1329,7 +1437,7 @@ def download_prices(
         "failed_count": len(pending),
         "download_attempt_count": attempts,
         "download_retry_count": max(0, attempts - 1),
-        "download_batch_audits": audits,
+        "download_batch_audits": fetched["audits"],
         "download_observed_latest_dates": {
             ticker: observed_latest_dates.get(ticker, "")
             for ticker in sorted(set(tickers))
@@ -1344,6 +1452,458 @@ def download_prices(
     }
 
 
+def date_indexed_market_observations(
+    frame: pd.DataFrame,
+    column: str,
+    *,
+    allow_zero: bool = False,
+) -> pd.Series:
+    if frame is None or frame.empty or column not in frame.columns:
+        return pd.Series(dtype=float)
+    values = market_observation_values(frame[column], allow_zero=allow_zero)
+    values.index = naive_datetime_index(frame.index).normalize()
+    values = values.loc[values.index.notna()]
+    values = values.loc[~values.index.duplicated(keep="last")]
+    return values.dropna()
+
+
+def date_indexed_positive_closes(
+    frame: pd.DataFrame,
+    column: str,
+) -> pd.Series:
+    return date_indexed_market_observations(frame, column)
+
+
+def incomplete_price_basis(
+    frame: pd.DataFrame,
+    *,
+    required_columns: set[str] | None = None,
+) -> str:
+    """Refuse raw/adjusted fallback within a declared price basis."""
+
+    columns = {name for name in ("Close", "Adj Close") if name in frame.columns}
+    required = columns | (required_columns or set())
+    observed = {
+        name: date_indexed_positive_closes(frame, name)
+        for name in ("Close", "Adj Close")
+    }
+    # Coverage is advertised from dated rows, so a row with both closes
+    # missing must not vanish from the denominator or advance manifest end.
+    dates = naive_datetime_index(frame.index).dropna().normalize().unique()
+    if dates.empty or not required:
+        return "no_valid_price_observations"
+    for name in ("Close", "Adj Close"):
+        if name not in required:
+            continue
+        if name not in columns:
+            return f"missing_price_basis:{name}"
+        if not dates.difference(observed[name].index).empty:
+            return f"incomplete_price_basis:{name}"
+    return ""
+
+
+def adjustment_break_reason(
+    existing: pd.DataFrame,
+    provider: pd.DataFrame,
+    *,
+    tolerance: float = ADJUSTMENT_BREAK_REL_TOL,
+) -> str:
+    """Empty when every overlapping cached close matches the provider.
+
+    A split re-bases Close and Adj Close; a dividend re-bases Adj Close; a
+    late provider correction changes one bar. In each case the cached
+    history and the new bars would sit on different scales if stitched.
+    """
+
+    columns = {name for name in ("Close", "Adj Close") if name in existing.columns}
+    provider_columns = {
+        name for name in ("Close", "Adj Close") if name in provider.columns
+    }
+    if columns != provider_columns:
+        return "price_basis_columns_changed"
+    for label, frame in (("cached", existing), ("provider", provider)):
+        reason = incomplete_price_basis(frame)
+        if reason:
+            return f"{label}_{reason}"
+    compared = 0
+    for column in ("Close", "Adj Close"):
+        if column not in columns:
+            continue
+        cached = date_indexed_positive_closes(existing, column)
+        fresh = date_indexed_positive_closes(provider, column)
+        overlap = cached.index.intersection(fresh.index)
+        if overlap.empty:
+            return "no_overlap"
+        compared += len(overlap)
+        relative = (fresh.loc[overlap] / cached.loc[overlap] - 1.0).abs()
+        broken = relative[relative > float(tolerance)]
+        if not broken.empty:
+            first = pd.Timestamp(broken.index.min()).date().isoformat()
+            return f"overlap_mismatch:{column}:{first}"
+    return "" if compared else "no_overlap"
+
+
+def frame_date_bounds(
+    frame: pd.DataFrame,
+) -> tuple[pd.Timestamp | None, pd.Timestamp | None]:
+    if frame is None or frame.empty:
+        return None, None
+    index = naive_datetime_index(frame.index).dropna()
+    if index.empty:
+        return None, None
+    return (
+        pd.Timestamp(index.min()).normalize(),
+        pd.Timestamp(index.max()).normalize(),
+    )
+
+
+def download_prices_incremental(
+    tickers: list[str],
+    start: str,
+    end: str,
+    output_dir: Path,
+    batch_size: int,
+    *,
+    overlap_sessions: int,
+    check_history_start: set[str],
+    required_through_date: pd.Timestamp | None = None,
+    download_fn: DownloadFn | None = None,
+) -> dict[str, Any]:
+    """Refresh cached prices across the requested history and recent overlap.
+
+    Request from ``start`` if a ticker has no usable cache or its cache needs
+    an earlier history request. Otherwise fetch about ``overlap_sessions``
+    business days before the latest cached bar or the required session,
+    whichever comes first. When an overlapping bar differs from the cache
+    (``adjustment_break_reason``), the ticker's whole history is fetched
+    again and replaces the cache file. If that
+    history is not available or does not reach back to the cached start,
+    the cache file is left untouched and the ticker is reported as
+    unresolved (fail closed: no stitched scales, no lost history).
+    """
+
+    downloader = download_fn or download_yfinance
+    requested_start = naive_normalized_timestamp(start, field="start")
+    existing_frames: dict[str, pd.DataFrame] = {}
+    cached_bounds: dict[str, tuple[pd.Timestamp | None, pd.Timestamp | None]] = {}
+    groups: dict[str, list[str]] = {}
+    for ticker in sorted(set(tickers)):
+        frame = read_existing_price_frame(output_dir, ticker)
+        existing_frames[ticker] = frame
+        cached_bounds[ticker] = frame_date_bounds(frame)
+        first_cached, last_cached = cached_bounds[ticker]
+        group_start = requested_start
+        if (
+            first_cached is not None and last_cached is not None
+            and (ticker not in check_history_start or first_cached <= requested_start)
+        ):
+            overlap_end = min(last_cached, required_through_date) if required_through_date is not None else last_cached
+            group_start = max(
+                requested_start,
+                (overlap_end - pd.offsets.BDay(int(overlap_sessions))).normalize(),
+            )
+        groups.setdefault(group_start.date().isoformat(), []).append(ticker)
+
+    accepted: dict[str, pd.DataFrame] = {}
+    accepted_request_starts: dict[str, str] = {}
+    pending: list[str] = []
+    failure_reasons: dict[str, str] = {}
+    observed_latest_dates: dict[str, str] = {}
+    audits: list[dict[str, Any]] = []
+    attempts = 0
+    group_summary: list[dict[str, Any]] = []
+
+    def absorb(fetched: dict[str, Any], *, group_start: str, phase: str) -> None:
+        nonlocal attempts
+        attempts = max(attempts, int(fetched["attempts"]))
+        for ticker, latest in fetched["observed_latest_dates"].items():
+            observed_latest_dates[ticker] = max(
+                observed_latest_dates.get(ticker, ""),
+                latest,
+            )
+        audits.extend(
+            {**audit, "download_group_start": group_start, "download_phase": phase}
+            for audit in fetched["audits"]
+        )
+
+    for group_start in sorted(groups):
+        fetched = fetch_provider_frames(
+            groups[group_start],
+            group_start,
+            end,
+            batch_size,
+            required_through_date=required_through_date,
+            downloader=downloader,
+        )
+        absorb(fetched, group_start=group_start, phase="incremental")
+        accepted.update(fetched["accepted"])
+        accepted_request_starts.update(dict.fromkeys(fetched["accepted"], group_start))
+        pending.extend(fetched["pending"])
+        failure_reasons.update(fetched["failure_reasons"])
+        group_summary.append(
+            {
+                "start": group_start,
+                "phase": "incremental",
+                "ticker_count": len(groups[group_start]),
+            }
+        )
+
+    breaks: dict[str, str] = {}
+    replacement_bases: dict[str, set[str]] = {}
+    for ticker in sorted(accepted):
+        if cached_bounds[ticker][0] is None:
+            reason = incomplete_price_basis(accepted[ticker])
+            if reason:
+                accepted.pop(ticker)
+                pending.append(ticker)
+                failure_reasons[ticker] = reason
+            continue
+        reason = adjustment_break_reason(existing_frames[ticker], accepted[ticker])
+        if reason:
+            breaks[ticker] = reason
+            replacement_bases[ticker] = {
+                column for column in ("Close", "Adj Close")
+                if column in existing_frames[ticker].columns
+                or column in accepted[ticker].columns
+            }
+    full_groups: dict[str, list[str]] = {}
+    for ticker in breaks:
+        accepted.pop(ticker, None)
+        first_cached = cached_bounds[ticker][0]
+        assert first_cached is not None
+        full_start = min(requested_start, first_cached)
+        full_groups.setdefault(full_start.date().isoformat(), []).append(ticker)
+
+    replaced: dict[str, pd.DataFrame] = {}
+    unresolved: dict[str, str] = {}
+    for group_start in sorted(full_groups):
+        fetched = fetch_provider_frames(
+            full_groups[group_start],
+            group_start,
+            end,
+            batch_size,
+            required_through_date=required_through_date,
+            downloader=downloader,
+        )
+        absorb(fetched, group_start=group_start, phase="full_history")
+        group_summary.append(
+            {
+                "start": group_start,
+                "phase": "full_history",
+                "ticker_count": len(full_groups[group_start]),
+            }
+        )
+        for ticker in full_groups[group_start]:
+            provider = fetched["accepted"].get(ticker)
+            if provider is None:
+                unresolved[ticker] = (
+                    "full_history_download_failed:"
+                    + fetched["failure_reasons"].get(ticker, "download_rejected")
+                )
+                continue
+            provider_first, _ = frame_date_bounds(provider)
+            first_cached = cached_bounds[ticker][0]
+            assert first_cached is not None
+            if provider_first is None or provider_first > first_cached:
+                unresolved[ticker] = "full_history_starts_after_cache"
+                continue
+            # Replacing the whole file may not silently discard an existing
+            # bar at either edge or inside the history. Comparing only the
+            # first date admits truncated responses and interior gaps.
+            cached_dates = naive_datetime_index(
+                existing_frames[ticker].index
+            ).dropna().normalize().unique()
+            provider_dates = naive_datetime_index(
+                provider.index
+            ).dropna().normalize().unique()
+            if not cached_dates.difference(provider_dates).empty:
+                unresolved[ticker] = "full_history_missing_cached_dates"
+                continue
+            if any(
+                not date_indexed_market_observations(
+                    existing_frames[ticker], column, allow_zero=column == "Volume"
+                ).index.difference(
+                    date_indexed_market_observations(
+                        provider, column, allow_zero=column == "Volume"
+                    ).index
+                ).empty
+                for column in ("Open", "High", "Low", "Close", "Adj Close", "Volume")
+            ):
+                unresolved[ticker] = "full_history_missing_cached_values"
+                continue
+            reason = incomplete_price_basis(
+                provider, required_columns=replacement_bases[ticker]
+            )
+            if reason:
+                unresolved[ticker] = f"full_history_{reason}"
+                continue
+            replaced[ticker] = provider
+            accepted_request_starts[ticker] = group_start
+
+    write_aborted = bool(
+        required_through_date is not None and (pending or unresolved)
+    )
+    merged_frames: dict[str, pd.DataFrame] = {}
+    if not write_aborted:
+        merged_frames.update(
+            merge_provider_frames(
+                accepted,
+                existing_frames,
+                required_through_date=required_through_date,
+            )
+        )
+        merged_frames.update(
+            merge_provider_frames(
+                replaced,
+                {},
+                required_through_date=required_through_date,
+            )
+        )
+    transaction = install_price_frames(merged_frames, output_dir)
+    failed = sorted(set(pending) | set(unresolved))
+    reasons = {
+        ticker: failure_reasons.get(ticker, "download_rejected")
+        for ticker in pending
+    }
+    reasons.update(unresolved)
+    return {
+        "written": len(merged_frames),
+        "written_tickers": sorted(merged_frames),
+        "failed": failed[:50],
+        "failed_count": len(failed),
+        "download_attempt_count": attempts,
+        "download_retry_count": max(0, attempts - 1),
+        "download_batch_audits": audits,
+        "download_observed_latest_dates": {
+            ticker: observed_latest_dates.get(ticker, "")
+            for ticker in sorted(set(tickers))
+        },
+        "download_failure_reasons": dict(sorted(reasons.items())),
+        "required_through_write_aborted": write_aborted,
+        "existing_cache_preserved_on_block": write_aborted,
+        "incremental_overlap_sessions": int(overlap_sessions),
+        "download_groups": group_summary,
+        "adjustment_break_count": len(breaks),
+        "adjustment_breaks": dict(sorted(breaks.items())),
+        "adjustment_break_replaced": sorted(
+            ticker for ticker in replaced if ticker in merged_frames
+        ),
+        "adjustment_break_unresolved": dict(sorted(unresolved.items())),
+        "_history_request_starts": {
+            ticker: accepted_request_starts[ticker] for ticker in merged_frames
+        },
+        "_price_cache_transaction": transaction,
+    }
+
+
+def manifest_name_for(args: argparse.Namespace) -> str:
+    name = str(getattr(args, "manifest_name", "") or REPLAY_PRICE_CACHE_MANIFEST)
+    if name not in PRICE_CACHE_MANIFEST_NAMES:
+        raise ValueError(f"price_cache_manifest_name_invalid:{name}")
+    return name
+
+
+def read_json_object(path: Path) -> dict[str, Any]:
+    try:
+        payload = json.loads(path.read_text(encoding="utf-8"))
+    except Exception:
+        return {}
+    return payload if isinstance(payload, dict) else {}
+
+
+def cached_history_request_starts(
+    output_dir: Path, tickers: set[str],
+) -> dict[str, str]:
+    """Read prior successful request starts bound to the current cache bytes."""
+    request_starts: dict[str, str] = {}
+    current_digests: dict[str, str] = {}
+    for manifest_name in PRICE_CACHE_MANIFEST_NAMES:
+        manifest = read_json_object(output_dir / manifest_name)
+        if manifest.get("schema_version") != "run287-replay-price-cache-manifest-v2":
+            continue
+        coverage = manifest.get("ticker_coverage")
+        files = manifest.get("cache_files")
+        if not isinstance(coverage, dict) or not isinstance(files, dict):
+            continue
+        for ticker in tickers.intersection(coverage, files):
+            row = coverage[ticker]
+            file = files[ticker]
+            if not isinstance(row, dict) or not isinstance(file, dict):
+                continue
+            start = row.get("earliest_successful_request_start")
+            try:
+                if date.fromisoformat(start).isoformat() != start:
+                    continue
+            except (TypeError, ValueError):
+                continue
+            if ticker not in current_digests:
+                try:
+                    current_digests[ticker] = sha256_file(output_dir / px_cache_name(ticker))
+                except OSError:
+                    current_digests[ticker] = ""
+            digest = current_digests[ticker]
+            if digest and file.get("sha256") == digest:
+                request_starts[ticker] = min(request_starts.get(ticker, start), start)
+    return request_starts
+
+
+def download_source(result: dict[str, Any]) -> str:
+    providers = sorted(
+        {
+            str(audit.get("provider") or "")
+            for audit in result.get("download_batch_audits") or []
+            if isinstance(audit, dict) and audit.get("provider")
+        }
+    )
+    return ",".join(providers)
+
+
+def ticker_coverage(
+    output_dir: Path,
+    tickers: list[str],
+    *,
+    written: set[str],
+    previous: Any,
+    source: str,
+    history_request_starts: dict[str, str],
+) -> dict[str, dict[str, Any]]:
+    """Per-ticker first/last observed bar, rows, and when it was fetched.
+
+    ``fetched_at_utc`` and ``source`` are this run's for written tickers and
+    are carried from the previous manifest of the same name otherwise.
+    """
+
+    prior = previous if isinstance(previous, dict) else {}
+    fetched_at = pd.Timestamp.utcnow().strftime("%Y-%m-%dT%H:%M:%SZ")
+    rows: dict[str, dict[str, Any]] = {}
+    for ticker in sorted(set(tickers)):
+        path = output_dir / px_cache_name(ticker)
+        if not path.is_file():
+            continue
+        try:
+            frame = pd.read_parquet(path)
+        except Exception:
+            continue
+        first, last = frame_date_bounds(frame)
+        if first is None or last is None:
+            continue
+        before = prior.get(ticker) if isinstance(prior.get(ticker), dict) else {}
+        rows[ticker] = {
+            "first_date": first.date().isoformat(),
+            "last_date": last.date().isoformat(),
+            "rows": int(len(frame)),
+            "fetched_at_utc": (
+                fetched_at if ticker in written else str(before.get("fetched_at_utc") or "")
+            ),
+            "source": (
+                source if ticker in written else str(before.get("source") or "")
+            ),
+        }
+        if ticker in history_request_starts:
+            rows[ticker]["earliest_successful_request_start"] = history_request_starts[ticker]
+    return rows
+
+
 def finalize_run_result(
     result: dict[str, Any],
     *,
@@ -1353,6 +1913,7 @@ def finalize_run_result(
     refresh_through_date: pd.Timestamp | None,
     book_paths: list[Path],
     transaction: dict[str, Any] | None,
+    history_request_starts: dict[str, str],
 ) -> dict[str, Any]:
     try:
         behind_required_date_after = cache_tickers_behind_date(
@@ -1408,6 +1969,28 @@ def finalize_run_result(
             else ""
         )
         result["actual_cached_ticker_count"] = int(actual_ticker_count)
+        manifest = output_dir / manifest_name_for(args)
+        coverage = ticker_coverage(
+            output_dir,
+            tickers,
+            written=set(result.get("written_tickers") or []),
+            previous=read_json_object(manifest).get("ticker_coverage"),
+            source=download_source(result),
+            history_request_starts=history_request_starts,
+        )
+        result["ticker_coverage"] = coverage
+        result["tickers_behind_latest_bar"] = sorted(
+            ticker
+            for ticker, row in coverage.items()
+            if actual_end is not None
+            and row["last_date"] < actual_end.date().isoformat()
+        )[:200]
+        result["tickers_behind_latest_bar_count"] = sum(
+            1
+            for row in coverage.values()
+            if actual_end is not None
+            and row["last_date"] < actual_end.date().isoformat()
+        )
         result["manifest_end_source"] = (
             "actual_cached_bars"
             if actual_end is not None
@@ -1443,7 +2026,6 @@ def finalize_run_result(
                 "live_trading_enabled": False,
             }
         )
-        manifest = output_dir / "replay_price_cache_manifest.json"
         if transaction is None:
             write_json_atomic(manifest, result)
         else:
@@ -1472,6 +2054,15 @@ def run(
     book_tickers, min_dt, max_dt = collect_book_tickers(book_paths)
     scored_tickers = collect_scored_tickers(repo_path(args.scored), args.max_scored) if args.scored else set()
     required_tickers = parse_required_tickers(getattr(args, "required_tickers", None))
+    universe_paths = [
+        repo_path(path)
+        for path in (getattr(args, "universe_files", None) or [])
+    ]
+    universe_tickers = collect_universe_file_tickers(universe_paths)
+    manifest_name = manifest_name_for(args)
+    overlap_sessions = int(getattr(args, "overlap_sessions", 0) or 0)
+    if overlap_sessions < 0:
+        raise ValueError("overlap_sessions_negative")
     today = pd.Timestamp.utcnow().tz_localize(None).normalize()
     refresh_through_raw = str(getattr(args, "refresh_through_date", "") or "").strip()
     refresh_through_date = (
@@ -1511,16 +2102,17 @@ def run(
                 if name.startswith("target:")
             )
         ) if operating_ticker_sources else set()
-        tickers = sorted(operating_tickers | scored_tickers)
+        tickers = sorted(operating_tickers | scored_tickers | universe_tickers)
     else:
         tickers = sorted(
-            book_tickers | scored_tickers | required_tickers
+            book_tickers | scored_tickers | required_tickers | universe_tickers
         )
     if args.max_tickers and args.max_tickers > 0:
         tickers = sorted(
             set(tickers[: int(args.max_tickers)])
             | required_tickers
             | operating_tickers
+            | universe_tickers
         )
     if args.start:
         start_dt = naive_normalized_timestamp(args.start, field="start")
@@ -1544,7 +2136,18 @@ def run(
         refresh_stale_days=args.refresh_stale_days,
     )
     behind_required_date = cache_tickers_behind_date(output_dir, set(tickers), refresh_through_date)
-    download_targets = sorted(set(missing) | set(stale) | set(behind_required_date))
+    download_targets = set(missing) | set(stale) | set(behind_required_date)
+    requested_start = start_dt.date().isoformat()
+    history_request_starts = cached_history_request_starts(output_dir, set(tickers))
+    check_history_start: set[str] = set()
+    if overlap_sessions > 0 and args.start and refresh_through_date is None:
+        check_history_start = set(tickers) - {
+            ticker for ticker, start in history_request_starts.items() if start <= requested_start
+        }
+        for ticker in sorted(check_history_start - download_targets):
+            first_cached, _ = frame_date_bounds(read_existing_price_frame(output_dir, ticker))
+            if first_cached is None or first_cached > start_dt:
+                download_targets.add(ticker)
     result: dict[str, Any] = {
         "books": [str(path) for path in book_paths],
         "scored": str(repo_path(args.scored)) if args.scored else "",
@@ -1553,6 +2156,10 @@ def run(
         "scored_ticker_count": len(scored_tickers),
         "required_tickers": sorted(required_tickers),
         "required_ticker_count": len(required_tickers),
+        "universe_files": [str(path) for path in universe_paths],
+        "universe_file_ticker_count": len(universe_tickers),
+        "manifest_name": manifest_name,
+        "incremental_overlap_sessions": overlap_sessions,
         "exact_operating_universe": bool(
             getattr(args, "exact_operating_universe", False)
         ),
@@ -1567,7 +2174,7 @@ def run(
         "refresh_through_date": refresh_through_date.date().isoformat() if refresh_through_date is not None else "",
         "behind_refresh_through_before": len(behind_required_date),
         "download_target_count": len(download_targets),
-        "requested_start": start_dt.date().isoformat(),
+        "requested_start": requested_start,
         "requested_end": end_dt.date().isoformat(),
         "output_dir": str(output_dir),
         "transaction_recovery": transaction_recovery,
@@ -1575,9 +2182,29 @@ def run(
     transaction: dict[str, Any] | None = None
     if args.dry_run or not download_targets:
         result.update({"downloaded": 0, "failed_count": 0, "failed": [], "status": "dry_run" if args.dry_run else "already_cached"})
+    elif overlap_sessions > 0:
+        download_result = download_prices_incremental(
+            sorted(download_targets),
+            result["requested_start"],
+            result["requested_end"],
+            output_dir,
+            args.batch_size,
+            overlap_sessions=overlap_sessions,
+            check_history_start=check_history_start,
+            required_through_date=refresh_through_date,
+            download_fn=download_fn,
+        )
+        transaction = download_result.pop(
+            "_price_cache_transaction",
+            None,
+        )
+        for ticker, start in download_result.pop("_history_request_starts").items():
+            history_request_starts[ticker] = min(history_request_starts.get(ticker, start), start)
+        result.update(download_result)
+        result["status"] = "completed"
     else:
         download_result = download_prices(
-            download_targets,
+            sorted(download_targets),
             result["requested_start"],
             result["requested_end"],
             output_dir,
@@ -1589,6 +2216,8 @@ def run(
             "_price_cache_transaction",
             None,
         )
+        for ticker in download_result["written_tickers"]:
+            history_request_starts.pop(ticker, None)
         result.update(download_result)
         result["status"] = "completed"
     return finalize_run_result(
@@ -1599,6 +2228,7 @@ def run(
         refresh_through_date=refresh_through_date,
         book_paths=book_paths,
         transaction=transaction,
+        history_request_starts=history_request_starts,
     )
 
 
@@ -1645,6 +2275,28 @@ def parse_args() -> argparse.Namespace:
         "--refresh-through-date",
         default="",
         help="Refresh every selected ticker whose latest cached bar is before this required session date.",
+    )
+    parser.add_argument(
+        "--universe-file",
+        dest="universe_files",
+        action="append",
+        default=[],
+        help="CSV or parquet with a ticker/symbol column; every row is included and never capped by --max-tickers.",
+    )
+    parser.add_argument(
+        "--overlap-sessions",
+        type=int,
+        default=0,
+        help=(
+            "0 keeps the full-window download. N>0 re-fetches about N business days "
+            "before each cached ticker's last bar, compares the overlap, and replaces "
+            "the ticker's history with a full download when the provider re-based it."
+        ),
+    )
+    parser.add_argument(
+        "--manifest-name",
+        default=REPLAY_PRICE_CACHE_MANIFEST,
+        choices=list(PRICE_CACHE_MANIFEST_NAMES),
     )
     parser.add_argument("--dry-run", action="store_true")
     return parser.parse_args()

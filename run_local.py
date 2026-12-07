@@ -26,7 +26,7 @@ Prerequisites
       (verify: `py -3 tests/smoke_test.py --quick`)
     * Drive synced to default `G:/내 드라이브/r1000_top30_institutional/`,
       or pass `--base-dir` pointing at another cached copy.
-    * SEC_USER_AGENT + FRED_API_KEY environment variables (defaults embedded).
+    * SEC_USER_AGENT + FRED_API_KEY environment variables (no embedded provider key).
 
 Exit codes
 ----------
@@ -855,8 +855,7 @@ def print_verdict(base_dir: Path, gate_mode: str = "broker") -> int:
 
 COMMON_CFG_OVERRIDES = {
     "sec_user_agent": "R1000InstitutionalBot (contact: andrewcha231@gmail.com)",
-    # Prefer env var FRED_API_KEY; fallback to user's registered key 2026-04-24.
-    "fred_api_key": os.environ.get("FRED_API_KEY", "dac25101c8dc447c12fa29c8bff99ba3"),
+    # Provider credentials come from EngineConfig at construction time.
     "macro_refresh_days": 0,
     "live_refresh_days": 1,
     "companyfacts_refresh_days": 7,
