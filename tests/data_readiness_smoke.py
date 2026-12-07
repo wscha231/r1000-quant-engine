@@ -692,6 +692,58 @@ def test_companyfacts_small_response_then_valid_archive_replaces_atomically():
             assert archive.testzip() is None and len(archive.namelist()) == 1000
 
 
+def test_companyfacts_crc_failure_closes_archive_before_retry():
+    from tools import refresh_companyfacts_bulk as bulk
+
+    body = io.BytesIO()
+    with zipfile.ZipFile(body, "w") as archive:
+        for index in range(1000):
+            archive.writestr(f"CIK{index:010d}.json", b"crc-pass" if index == 0 else b"{}")
+    valid = body.getvalue()
+    corrupt = valid.replace(b"crc-pass", b"crc-fail", 1)
+    open_zip = zipfile.ZipFile
+    unlink = Path.unlink
+
+    for recover in (False, True):
+        with tempfile.TemporaryDirectory() as tmp:
+            target = Path(tmp) / "companyfacts.zip"
+            partial = target.with_suffix(".zip.part")
+            previous = b"previous accepted bytes"
+            target.write_bytes(previous)
+            inputs = iter([corrupt, valid] if recover else [corrupt] * 4)
+            opened_archives = []
+
+            def response(*args, **kwargs):
+                assert target.read_bytes() == previous
+                return io.BytesIO(next(inputs))
+
+            def track_archive(*args, **kwargs):
+                archive = open_zip(*args, **kwargs)
+                opened_archives.append(archive)
+                return archive
+
+            def require_closed(path, *, missing_ok=False):
+                if path == partial and any(archive.fp is not None for archive in opened_archives):
+                    raise PermissionError("cannot remove an open ZIP")
+                return unlink(path, missing_ok=missing_ok)
+
+            with (patch.object(bulk.urllib.request, "urlopen", side_effect=response) as request,
+                  patch.object(bulk.time, "sleep") as sleep,
+                  patch.object(bulk, "MIN_VALID_BYTES", 1024),
+                  patch.object(bulk.zipfile, "ZipFile", side_effect=track_archive),
+                  patch.object(Path, "unlink", require_closed),
+                  contextlib.redirect_stdout(io.StringIO())):
+                if recover:
+                    bulk.download_with_retry(bulk.SEC_BULK_URL, target, "offline-test")
+                else:
+                    with unittest.TestCase().assertRaisesRegex(RuntimeError, "zip integrity failed at member"):
+                        bulk.download_with_retry(bulk.SEC_BULK_URL, target, "offline-test")
+            assert request.call_count == (2 if recover else 4)
+            assert [call.args[0] for call in sleep.call_args_list] == ([2] if recover else [2, 4, 8])
+            assert target.read_bytes() == (valid if recover else previous)
+            assert not partial.exists()
+
+
 if __name__ == "__main__":
     import importlib.util
     spec = importlib.util.spec_from_file_location("sec_financial_preparation_smoke", ROOT / "tests/sec_financial_preparation_smoke.py")
@@ -700,6 +752,7 @@ if __name__ == "__main__":
     module.run_smoke()
     test_companyfacts_small_response_retries_and_preserves_previous_archive()
     test_companyfacts_small_response_then_valid_archive_replaces_atomically()
+    test_companyfacts_crc_failure_closes_archive_before_retry()
     test_data_readiness_detects_fresh_operating_books_and_snapshots()
     test_data_readiness_reports_feature_source_coverage_and_pit_dates()
     test_data_readiness_caps_target_freshness_to_observable_close()

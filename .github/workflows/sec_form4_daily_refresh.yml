@@ -182,6 +182,127 @@ jobs:
             --source-check-summary data_pit/sec/shards/daily_latest/sec_filings_index_summary.json \
             2>&1 | tee outputs/full_rebuild_logs/sec_form4_signals.log
 
+      - name: Data freshness board (Tier B diagnostic)
+        # Hosted here because this daily job already has Drive and read-only
+        # Actions access, and free_data_daily_update.yml is code-pinned by the
+        # owner-approved A1 managed refresh. The board never gates anything and
+        # never writes data: extra inputs go to board_inputs/, which no other
+        # step reads or syncs.
+        if: always()
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GDRIVE_ROOT_FOLDER_ID: ${{ vars.GDRIVE_ROOT_FOLDER_ID || secrets.GDRIVE_ROOT_FOLDER_ID }}
+          GDRIVE_FOLDER_NAME: r1000_top30_institutional
+          UNIVERSE_CSV: cloud_results/full_rebuild/latest_global_alpha_universe/scored_latest.csv
+        run: |
+          set -uo pipefail
+          mkdir -p outputs/reports outputs/full_rebuild_logs board_inputs
+          PRICE_CACHE=board_inputs/price_cache_not_restored
+          if [ "${GDRIVE_READY:-no}" = "yes" ]; then
+            if [ -n "${GDRIVE_ROOT_FOLDER_ID:-}" ]; then
+              BASE="gdrive:"
+            else
+              BASE="gdrive:${GDRIVE_FOLDER_NAME}/"
+            fi
+            rclone copyto "$BASE"cache_prices/replay_price_cache_manifest.json \
+              board_inputs/cache_prices/replay_price_cache_manifest.json || true
+            python tools/run_data_freshness_contract.py --list-price-files \
+              --price-cache board_inputs/cache_prices \
+              --board-universe-csv "$UNIVERSE_CSV" > board_inputs/price_files.txt
+            # A universe ticker with no file on Drive is reported, not fatal;
+            # only a timeout (partial copy) disables the price rows.
+            # Capture failures without exiting under the runner's inherited -e.
+            if timeout 15m rclone copy "$BASE"cache_prices board_inputs/cache_prices/ \
+                --files-from board_inputs/price_files.txt --transfers 8 --checkers 16 \
+                --stats 60s --stats-one-line; then
+              rc=0
+            else
+              rc=$?
+            fi
+            if [ "$rc" -ne 124 ] && [ -s board_inputs/cache_prices/replay_price_cache_manifest.json ]; then
+              PRICE_CACHE=board_inputs/cache_prices
+            else
+              echo "[freshness-board] price cache restore incomplete (rc=$rc); price rows will read MISSING"
+            fi
+            rclone copy "$BASE"cache_macro board_inputs/cache_macro/ \
+              --include "fred_*.parquet" --include "cnn_fear_greed.parquet" || true
+            for f in data_pit/macro/latest.json \
+                     data_pit/etf_holdings/etf_holdings.parquet \
+                     manifests/free_data/latest_manifest.json; do
+              rclone copyto "$BASE$f" "board_inputs/$f" || true
+            done
+            # Only the newest estimate snapshot: its name carries the date.
+            ESTIMATES=data_pit/events/earnings_estimates
+            if ! latest_estimate=$(rclone lsf "$BASE$ESTIMATES" --files-only --include "estimates_*.parquet" 2>/dev/null | sort | tail -n 1); then
+              latest_estimate=""
+              echo "[freshness-board] estimate listing unavailable; estimate rows will read MISSING"
+            fi
+            if [ -n "$latest_estimate" ]; then
+              rclone copyto "$BASE$ESTIMATES/$latest_estimate" "board_inputs/$ESTIMATES/$latest_estimate" || true
+            fi
+            # Large or many-file feeds: list modification times, never download.
+            python - "$BASE" > board_inputs/remote_mtimes.json <<'PY'
+          import json
+          import subprocess
+          import sys
+
+          base = sys.argv[1]
+          listed = {}
+          for rel, recursive in (
+              ("data_raw/free/sec/companyfacts.zip", False),
+              ("data_pit/events/earnings_8k", True),
+              ("data_pit/macro/series", True),
+              ("data_pit/fiscal", True),
+          ):
+              command = ["rclone", "lsjson", "--files-only"] + (["-R"] if recursive else []) + [base + rel]
+              try:
+                  result = subprocess.run(command, check=True, capture_output=True, text=True, timeout=300)
+                  rows = json.loads(result.stdout or "[]")
+              except Exception:
+                  continue
+              stamps = [str(row.get("ModTime") or "")[:10] for row in rows if row.get("ModTime")]
+              if stamps:
+                  listed[rel] = max(stamps)
+          print(json.dumps(listed, sort_keys=True))
+          PY
+          fi
+          : > outputs/reports/workflow_runs.jsonl
+          for wf in $(python tools/run_data_freshness_contract.py --list-scheduled-workflows); do
+            ok=$(gh api "repos/${GITHUB_REPOSITORY}/actions/workflows/${wf}/runs?branch=master&status=success&per_page=1" \
+              --jq '(.workflow_runs[0] // {}) | {id, created_at: .run_started_at}' 2>/dev/null) || ok='{}'
+            last=$(gh api "repos/${GITHUB_REPOSITORY}/actions/workflows/${wf}/runs?branch=master&per_page=1" \
+              --jq '(.workflow_runs[0] // {}) | {id, conclusion, status}' 2>/dev/null) || last='{}'
+            python -c 'import json,sys; print(json.dumps({"workflow": sys.argv[1], "last_success": json.loads(sys.argv[2] or "{}"), "latest": json.loads(sys.argv[3] or "{}")}))' \
+              "$wf" "$ok" "$last" >> outputs/reports/workflow_runs.jsonl
+          done
+          # data_pit/sec was refreshed by this job; everything else comes from Drive.
+          python tools/run_data_freshness_contract.py --board-only \
+            --board-output outputs/reports/data_freshness.json \
+            --board-root . --board-root board_inputs \
+            --price-cache "$PRICE_CACHE" \
+            --board-universe-csv "$UNIVERSE_CSV" \
+            --board-workflow-dir .github/workflows \
+            --board-workflow-runs outputs/reports/workflow_runs.jsonl \
+            --board-remote-mtimes board_inputs/remote_mtimes.json \
+            2>&1 | tee outputs/full_rebuild_logs/data_freshness_board.log
+          if [ -s outputs/reports/data_freshness.md ]; then
+            cat outputs/reports/data_freshness.md >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+      - name: Upload data freshness board
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: data-freshness-board-${{ github.run_id }}
+          path: |
+            outputs/reports/data_freshness.json
+            outputs/reports/data_freshness.md
+            outputs/reports/workflow_runs.jsonl
+            outputs/full_rebuild_logs/data_freshness_board.log
+          if-no-files-found: ignore
+          retention-days: 30
+
       - name: Upload SEC Form 4 artifact
         if: always()
         uses: actions/upload-artifact@v4
