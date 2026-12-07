@@ -651,6 +651,13 @@ def test_board_distinguishes_run_conclusion_from_workflow_evidence(tmp: Path) ->
                                                    now, "wscha231/r1000-quant-engine")
         assert status == "HOLLOW_SUCCESS", "the actual output precedes the next group within the same second"
 
+        etf_job["jobs"][0]["steps"][-1]["started_at"] = None
+        api[etf_path] = json.dumps(etf_job).encode()
+        api["actions/jobs/13/logs"] = group + b"2026-12-06T01:12:00.250Z [nport] history rows=0  etfs=0\n"
+        status, _ = dfc.workflow_effective_status("etf_holdings_monthly_refresh.yml", records[2]["latest"],
+                                                   now, "wscha231/r1000-quant-engine")
+        assert status == "UNKNOWN", "a completed following step with no start clock leaves the boundary unresolved"
+
         # A different attempt or evidence outside the selected step can't be reused.
         api["actions/jobs/13/logs"] = b"2026-12-06T01:13:00.0000000Z [nport] history rows=0  etfs=0\n"
         api["actions/runs/2/attempts/1/jobs?per_page=100"] = api[

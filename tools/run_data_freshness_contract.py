@@ -1801,16 +1801,17 @@ def workflow_effective_status(name: str, latest: dict, now: datetime, repository
                 or job.get("status") != "completed" or type(job_id) is not int or job_id <= 0):
             return "UNKNOWN", {}
         steps = job.get("steps", [])
+        numbers = [item.get("number") for item in steps]
+        if any(type(number) is not int or number <= 0 for number in numbers) or len(set(numbers)) != len(numbers):
+            return "UNKNOWN", {}
         step, = (s for s in steps if s.get("name") == step_name)
         start, end = parse_dt(step.get("started_at")), parse_dt(step.get("completed_at"))
-        number = step.get("number")
-        if (step.get("conclusion") != "success" or type(number) is not int or number <= 0
-                or start is None or end is None or not start <= end <= now):
+        if step.get("conclusion") != "success" or start is None or end is None or not start <= end <= now:
             return "UNKNOWN", {}
-        next_start = min((clock for item in steps if item.get("number", 0) > number
-                          and item.get("conclusion") != "skipped" and (clock := parse_dt(item.get("started_at"))) is not None),
-                         default=None)
-        if next_start is not None and next_start < end:
+        following = min((item for item in steps if item["number"] > step["number"] and item.get("conclusion") != "skipped"),
+                        key=lambda item: item["number"], default=None)
+        next_start = parse_dt(following.get("started_at")) if following is not None else None
+        if following is not None and (next_start is None or next_start < end):
             return "UNKNOWN", {}
         raw = github_workflow_bytes(repository, f"actions/jobs/{job_id}/logs", limit=8_000_000)
         matches = list(workflow_outcomes(scope, workflow_step_messages(raw, start, end, next_start, command)))

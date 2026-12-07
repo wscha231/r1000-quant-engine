@@ -10,7 +10,8 @@
   refusal fields inside the pinned step and publish only allowlisted metadata.
 - Step metadata has whole-second clocks. Use the producing command's runner
   group and the next group's fractional boundary to distinguish adjacent output.
-  Conflicting N-PORT denominator lines leave the effective outcome unknown.
+  An executed following step with no start clock, or conflicting N-PORT
+  denominator lines, leaves the effective outcome unknown.
 - A local smoke run on Windows can fail byte-for-byte CSV assertions because
   text subprocess output normalizes CRLF. Verify the same assertion against
   the unchanged base before diagnosing a board regression and check hosted CI.
