@@ -7,6 +7,7 @@ import json
 import sys
 import tempfile
 from pathlib import Path
+from unittest.mock import patch
 
 
 REPO = Path(__file__).resolve().parent.parent
@@ -549,6 +550,82 @@ def board_items(board: dict) -> dict:
     return {row["item"]: row for row in board["items"]}
 
 
+def test_board_distinguishes_run_conclusion_from_workflow_evidence(tmp: Path) -> None:
+    workflow_dir = tmp / "workflows"
+    workflow_dir.mkdir()
+    inputs = {
+        "daily_operating_selection_refresh.yml": (
+            "refresh", "Check latest NYSE close", "SKIPPED_STALE",
+            {"schema_version": "daily-market-session-gate-v1", "ready": False,
+             "status": "SKIP_STALE_SESSION", "session_date": "2026-11-30"}),
+        "run287_daily_research_monitor.yml": (
+            "monitor", "Collect read-only daily research evidence", "ATTENTION",
+            {"status": "ATTENTION_REQUIRED", "expected_us_session": "2026-12-04", "alerts": ["test_alert"]}),
+        "etf_holdings_monthly_refresh.yml": (
+            "etf_holdings_monthly", "Build ETF N-PORT historical PIT series", "HOLLOW_SUCCESS",
+            "[nport] universe etfs=16  offline=False\n[nport] history rows=0  etfs=0"),
+        "free_data_daily_update.yml": (
+            "daily_update", "Run free data daily validation", "BLOCKED",
+            '***\n  "status": "blocked",\n  "reason": "target_fill_coverage_incomplete",\n  "metric_mode": "DO_NOT_USE",'),
+        "layer4_monthly_swap.yml": (
+            "layer4_swap", "Record disabled Layer 4 status", "DISABLED",
+            {"status": "DISABLED", "reason": "RS_ONLY_SWAP_DISABLED", "execution_completed": False}),
+        "unsupported.yml": (None, None, "UNKNOWN", None),
+        "recent_failure.yml": (None, None, "FAILED", None),
+    }
+    head = "1" * 40
+    api = {}
+    records = []
+    now = dfc.parse_dt("2026-12-07T00:00:00Z")
+    for run_id, (name, (job, step, _, output)) in enumerate(inputs.items(), 1):
+        (workflow_dir / name).write_text("on:\n  schedule:\n    - cron: '30 0 * * 2-6'\n", encoding="utf-8")
+        records.append({"workflow": name, "last_success": {"id": run_id, "created_at": "2026-12-06T01:00:00Z"},
+                        "latest": {"id": run_id, "run_attempt": 1, "head_sha": head, "status": "completed",
+                                   "conclusion": "failure" if name == "recent_failure.yml" else "success"}})
+        if job is None:
+            continue
+        job_id = run_id + 10
+        api[f"actions/runs/{run_id}/attempts/1/jobs?per_page=100"] = json.dumps({"total_count": 1, "jobs": [{
+            "id": job_id, "name": job, "run_id": run_id, "run_attempt": 1, "head_sha": head,
+            "status": "completed", "steps": [{"name": step, "number": 2, "conclusion": "success",
+                                               "started_at": "2026-12-06T01:10:00Z",
+                                               "completed_at": "2026-12-06T01:12:00Z"}],
+        }]}).encode()
+        body = output if isinstance(output, str) else json.dumps(output, indent=2)
+        api[f"actions/jobs/{job_id}/logs"] = ("\n".join(
+            f"2026-12-06T01:11:00.1234567Z {line}" for line in body.splitlines()) + "\n").encode()
+
+    path = tmp / "runs.json"
+    write_json(path, records)
+
+    def fetch(repository, endpoint, *, limit):
+        assert repository == "wscha231/r1000-quant-engine"
+        return api[endpoint]
+
+    with patch.object(dfc, "github_workflow_bytes", side_effect=fetch):
+        rows = dfc.workflow_rows(workflow_dir, path, now, repository="wscha231/r1000-quant-engine")
+        by_name = {row["owner_workflow"]: row for row in rows}
+        assert {name: row["effective_status"] for name, row in by_name.items()} == {
+            name: status for name, (_, _, status, _) in inputs.items()}
+        assert by_name["recent_failure.yml"]["status"] == "OK", "legacy schedule classification is still reported"
+        etf = by_name["etf_holdings_monthly_refresh.yml"]["detail"]["execution_evidence"]
+        assert etf["row_count"] == etf["etf_count"] == 0
+        assert etf["expected_etf_count"] == 16
+        assert etf["run_id"] == 3 and etf["job_id"] == 13 and len(etf["log_sha256"]) == 64
+        report = dfc.render_board_markdown({"items": rows})
+        assert "effective status" in report and "HOLLOW_SUCCESS" in report
+
+        # A different attempt or evidence outside the selected step can't be reused.
+        api["actions/jobs/13/logs"] = b"2026-12-06T01:13:00.0000000Z [nport] history rows=0  etfs=0\n"
+        api["actions/runs/2/attempts/1/jobs?per_page=100"] = api[
+            "actions/runs/2/attempts/1/jobs?per_page=100"].replace(b'"run_attempt": 1', b'"run_attempt": 2')
+        rows = dfc.workflow_rows(workflow_dir, path, now, repository="wscha231/r1000-quant-engine")
+        by_name = {row["owner_workflow"]: row for row in rows}
+        for name in ("etf_holdings_monthly_refresh.yml", "run287_daily_research_monitor.yml"):
+            assert by_name[name]["effective_status"] == "UNKNOWN"
+    print("PASS test_board_distinguishes_run_conclusion_from_workflow_evidence")
+
+
 def test_board_marks_stale_fixture_feeds(tmp: Path) -> None:
     board = dfc.build_freshness_board(**board_fixture(tmp))
     items = board_items(board)
@@ -844,6 +921,7 @@ def main() -> int:
         test_strict_main_returns_nonzero_for_blocked_selection,
         test_mutation_snapshot_stream_hashes_files_above_diagnostic_limit,
         test_main_writes_contract_files,
+        test_board_distinguishes_run_conclusion_from_workflow_evidence,
         test_board_marks_stale_fixture_feeds,
         test_board_fresh_prices_are_ok,
         test_board_manifest_without_common_end_fails_closed,

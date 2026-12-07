@@ -326,7 +326,7 @@
         "tools/macro_research_checkpoint.py": "f7d91f1529ac5052bc4b2011a45121b1deb210b75dc3967e765c175bc71a0175",
         "tools/macro_research_cycle.py": "fd15dd05f9c5a8690371a839adf924572825e1af5ecd12455765aaf4cdcfc2b2",
         "tools/macro_technical_study.py": "3be72cfe62c39c9e4fe6508548f17ef8a6884d600094121bed8311c2e516a18c",
-        "tools/run_data_freshness_contract.py": "1bb2c9e66b37cbc04f23bde26f38480b4e6c1f9f5fb6e93d6d13e35420179334"
+        "tools/run_data_freshness_contract.py": "e02202674a83115b11030272e1533a47647c3082b61afa37e575748fa6d2d8a9"
       }
     },
     {
@@ -1118,7 +1118,7 @@
         "tools/long_history_lake.py": "9499e54b779c651ab956be97f9d87e5f090adc65c58639bd7775c235e02f8148",
         "tools/macro_history_sources.py": "14e5588e9945bd537583a807abddcc10c99ac6ccf347d190d5202b02257bec18",
         "tools/macro_research_checkpoint.py": "f7d91f1529ac5052bc4b2011a45121b1deb210b75dc3967e765c175bc71a0175",
-        "tools/run_data_freshness_contract.py": "1bb2c9e66b37cbc04f23bde26f38480b4e6c1f9f5fb6e93d6d13e35420179334"
+        "tools/run_data_freshness_contract.py": "e02202674a83115b11030272e1533a47647c3082b61afa37e575748fa6d2d8a9"
       }
     },
     {

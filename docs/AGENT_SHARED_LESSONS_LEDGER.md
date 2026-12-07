@@ -1,5 +1,17 @@
 # Agent Shared Lessons Ledger
 
+### 2026-12-07 — Check processed work separately from workflow success
+
+- A scheduled success can carry a stale-session skip, an empty N-PORT build,
+  an attention report, a disabled policy, or a refused replay. Inspect the exact
+  run attempt and producing step. Keep the evidence scope, counts, and source
+  hash with the board result. Unavailable or conflicting evidence stays UNKNOWN.
+  GitHub masking can replace JSON delimiters. Match the replay's complete
+  refusal fields inside the pinned step and publish only allowlisted metadata.
+- A local smoke run on Windows can fail byte-for-byte CSV assertions because
+  text subprocess output normalizes CRLF. Verify the same assertion against
+  the unchanged base before diagnosing a board regression and check hosted CI.
+
 ### 2026-12-06 — Keep unavailable exchange calendars unknown in diagnostics
 
 - A weekday fallback treated the NYSE holiday July 3 as a completed session
