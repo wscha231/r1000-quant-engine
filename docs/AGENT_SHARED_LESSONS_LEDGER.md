@@ -31,6 +31,32 @@
 - A monthly snapshot workflow dispatched mid-month also adds a snapshot, which
   shortens the window of the next change signal.
 
+### 2026-12-06 — Use the canonical master base for financial preparation review
+
+- A stacked PR checkout lacked a master ref. The unchanged training-release
+  verifier correctly refused an empty Git identity before its missing-release
+  test could run. Reproduce that checkout limitation and review against the
+  actual master base; never substitute a feature branch for master authority.
+- Keep the bulk retry dependency explicit in the PR diff. Retargeting the
+  review does not approve the feature, issue a training release or weaken CI.
+
+### 2026-12-06 — Prepare SEC financial caches with an explicit consumer binding
+
+- The standard companyfacts archive location is absent from the engine's
+  default bulk-store candidates. Validate the actual ZIP and requested CIKs,
+  then record an explicit bulk-path proposal and exercise the existing reader.
+  A different stale fallback store is not evidence that the new archive works.
+- Do not infer collection time from mtime or a new validation time. A matching
+  source receipt supplies the collection clock; missing provenance remains
+  DUE_UNVERIFIED. Weekly due calculation keeps the seven-day boundary.
+- Run existing downloaders only inside an isolated preparation generation.
+  Validate CRC, schemas, immutable source bytes and readback before publishing
+  the directory. Old operating caches and legacy direct download paths stay
+  untouched; preparation does not activate the protected daily workflow.
+- FSDS archive quarters describe submission dates, not fiscal period ends.
+  Preserve the original accepted timestamp precision and naive SEC semantics;
+  do not claim UTC, first earnings-announcement time or historical PIT approval.
+
 ### 2026-12-06 — Preserve the original small-download error through cleanup
 
 - Record the temporary download byte count before deleting an invalid file.
@@ -12791,3 +12817,11 @@ price grid and cannot establish future suspensions.
   provider returns a shorter history. Reuse the request record only with its
   bound cache digest across book, broad and subsequent overlap runs. Exact-day
   preparation refreshes existing files by overlap and checks the actual close.
+
+## 2026-12-07 — Refuse malformed submitted SEC receipts before preparation
+
+- An explicitly supplied receipt containing JSON null bypassed validation as
+  an omitted receipt. Require a JSON object before staging companyfacts or
+  FSDS. Omitted receipts remain eligible for the existing unverified freshness
+  state. Readback must inventory the receipt when the manifest records an
+  external receipt or a download performed by the preparation.
