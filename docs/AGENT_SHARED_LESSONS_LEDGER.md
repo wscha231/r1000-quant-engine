@@ -30,6 +30,48 @@
   UNKNOWN price freshness. The diagnostic CLI still writes its board and
   exits normally without creating a selection-ready marker. Test the actual
   calendar failure through that CLI and retain the default selection gates.
+### 2026-12-06 — Resolve one daily session and bind both price passes
+
+- Make daily refresh explicit. Resolve the existing NYSE gate once without
+  force, pass the same exact session to book and universe collection, and use
+  exact-close evidence instead of calendar-age skips for that daily request.
+- Bind latest targets, actual account positions and pending orders with their
+  input bytes. Missing or corrupt state cannot stand for an empty account.
+  A same-ticker quantity change still invalidates the planned input snapshot.
+- Recheck book cache bytes after broad collection. Do not re-download already
+  exact-session book data solely because a weekend increased calendar age.
+  Daily price readiness is distinct from historical replay and does not grant
+  state/target approval or activate a Source-pinned workflow.
+
+### 2026-12-06 — Keep adjusted history coherent without losing execution observations
+
+- Matching raw closes do not prove comparable adjusted history. A changed or
+  incomplete declared price basis requires a full-history response, including
+  a missing adjusted value outside the overlap. Preserve the basis requested
+  by the first response; reject an incomplete replacement instead of filling
+  adjusted prices from raw closes and manufacturing a return discontinuity.
+  Count all dated rows, including a row where both closes are missing, so an
+  empty final price bar cannot advance the advertised coverage date.
+- A replacement must preserve every existing valid OHLCV observation, including
+  zero volume. Changed values on the new adjustment scale are valid; missing
+  Open, High, Low or Volume is a loss of execution or liquidity evidence.
+  Refuse that response and keep the original bytes rather than mixing old
+  execution prices into the newly adjusted series. Historical Close-only
+  input remains supported; this check does not certify opening execution.
+
+### 2026-12-06 — Count bound book prices before expanding a shared cache
+
+- A cache directory containing only unrelated Parquet files satisfied the
+  old book-count readiness check, even when its manifest recorded a blocked
+  collection. Derive the denominator from the actual book bytes and replay
+  the producer's manifest/file integrity checks at the consuming bootstrap.
+- A zero subprocess exit can coexist with failed downloads. Verify the book
+  manifest before starting broad collection and again after it; preserve
+  failed-attempt evidence and refuse a shared-file hash changed by stage two.
+  Keep an optional broad failure separate from verified book availability;
+  reject numeric row indexes and temporal/boolean values as price evidence.
+  Historical proxy availability remains separate from an exact current close,
+  authenticated lifecycle/source admission and a completed daily operation.
 
 ### 2026-12-05 — Test the complete reviewed Source-to-A4 price path
 
@@ -12666,3 +12708,29 @@ price grid and cannot establish future suspensions.
   available dispatch button still does not establish a fresh market window.
   The December 6 weekend check remained stale under the existing 18-hour gate;
   preserve it and distinguish an older recovered session from current A4 ACK.
+
+## 2026-12-07 — Require an observed raw close before daily price certification
+
+- A6 reproduced daily certification with a missing raw close or a boolean
+  adjusted close at #867 head `0bac5512`. Apply the same exact-session check
+  to the provider frame, retained cache and manifest verification. Re-fetch
+  a retained session when its raw close is missing.
+- Validate market value types before coercion. Preserve an adjusted-only bar
+  in its adjusted field, and keep the existing raw-to-adjusted fallback for
+  a provider that supplies raw closes alone. The daily regression cases cover
+  refusal of missing and boolean closes, and retained-cache repair in both modes.
+
+## 2026-12-07 — Preserve the requested prefix during incremental price refreshes
+
+- At #867 head `426da4f1`, an overlap-only refresh left older provider bars
+  outside the cache and reported a completed download. When the earliest cached
+  bar follows the requested start, fetch from the requested start. The
+  regression verifies the provider request and the resulting coverage window.
+- The independent check at `a843debf` showed that freshness alone can exclude
+  a file whose earliest bar follows the requested start. Select it for explicit
+  historical windows when the provider has yet to receive that request.
+- At `94d8cd2c`, a holiday or a later listing made full downloads recur. Record
+  the earliest successful request and keep actual coverage dates, even when the
+  provider returns a shorter history. Reuse the request record only with its
+  bound cache digest across book, broad and subsequent overlap runs. Exact-day
+  preparation refreshes existing files by overlap and checks the actual close.
