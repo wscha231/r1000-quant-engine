@@ -21,6 +21,16 @@
   Source owner pins remain unchanged. Removing defaults does not revoke old
   credentials: the owner still rotates them and updates the injected secrets.
 
+### 2026-12-06 — Keep unavailable exchange calendars unknown in diagnostics
+
+- A weekday fallback treated the NYSE holiday July 3 as a completed session
+  after the calendar loader failed, allowing a fabricated holiday price to
+  appear current. An empty-session unit test did not exercise that fallback.
+- Return unavailable sessions at the real calendar boundary and preserve
+  UNKNOWN price freshness. The diagnostic CLI still writes its board and
+  exits normally without creating a selection-ready marker. Test the actual
+  calendar failure through that CLI and retain the default selection gates.
+
 ### 2026-12-05 — Test the complete reviewed Source-to-A4 price path
 
 - Account for the complete 608-member roster as 606 observed members and two
