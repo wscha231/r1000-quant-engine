@@ -3061,8 +3061,9 @@ def test_weekly_publication_uses_verified_artifact_without_git_writes():
     checks.assertEqual(package["if"], "always()")
     checks.assertIn("tools/package_weekly_refresh.py", package["run"])
     checks.assertIn('--started-at "${WEEKLY_STARTED_AT:-missing}"', package["run"])
+    checks.assertIn('--github-output "$GITHUB_OUTPUT"', package["run"])
     upload = next(s for s in job["steps"] if s.get("name") == "Upload weekly artifacts")
-    checks.assertEqual(upload["if"], "always()")
+    checks.assertEqual(upload["if"], f"always() && steps.{package['id']}.outputs.artifact_verified == 'true'")
     checks.assertEqual(upload["with"]["if-no-files-found"], "error")
     checks.assertEqual(upload["with"]["path"], "outputs/weekly_data_refresh/")
 

@@ -2,16 +2,20 @@
 """Weekly publication regressions with real Parquet and the existing verifier."""
 from __future__ import annotations
 
+import contextlib
+import io
 import json
 import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 import pandas as pd
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
+from tools import package_weekly_refresh as weekly_tool
 from tools.package_weekly_refresh import package_weekly_refresh
 from tools.verify_run287_artifact_manifest import verify_manifest
 
@@ -50,6 +54,7 @@ class WeeklyPublicationTests(unittest.TestCase):
         result = self.package()
         self.assertEqual(result["exit_code"], 0)
         self.assertTrue(result["verification"]["trusted"])
+        self.assertEqual(result["verification"]["root"], str(self.kwargs["output"].resolve()))
         summary = result["summary"]
         self.assertEqual(summary["theme"]["n_proposals"], 0)
         self.assertIsNone(summary["theme"]["price_observation_end"])
@@ -112,6 +117,55 @@ class WeeklyPublicationTests(unittest.TestCase):
         self.assertIn("SHA256_MISMATCH", {x["code"] for x in verification["errors"]})
         (artifact / "unexpected.json").write_text("{}")
         self.assertIn("UNDECLARED_FILE", {x["code"] for x in verify_manifest(artifact)["errors"]})
+
+    def test_failed_stage_manifest_does_not_publish_an_artifact(self):
+        original_theme = self.theme.read_bytes()
+
+        def verify_with_modified_theme(stage):
+            copy = stage / "theme_discovery/latest.json"
+            copy.write_bytes(copy.read_bytes().replace(b'"n_proposals": 0', b'"n_proposals": 1'))
+            return verify_manifest(stage)
+
+        with patch.object(weekly_tool, "verify_manifest", side_effect=verify_with_modified_theme):
+            result = self.package()
+        self.assertEqual(result["exit_code"], 2)
+        self.assertEqual(result["summary"]["status"], "BLOCKED")
+        self.assertIn("MANIFEST_VERIFICATION_FAILED", result["summary"]["blockers"])
+        self.assertIn("SHA256_MISMATCH", {row["code"] for row in result["verification"]["errors"]})
+        self.assertFalse(self.kwargs["output"].exists())
+        self.assertEqual(self.theme.read_bytes(), original_theme)
+
+    def test_upload_signal_requires_verification_even_for_blocked_diagnostics(self):
+        for trusted in (True, False):
+            with self.subTest(trusted=trusted):
+                output = self.root / f"artifact-{trusted}"
+                step_output = self.root / f"step-output-{trusted}"
+                argv = ["package_weekly_refresh.py", "--features", str(self.features), "--theme", str(self.theme),
+                        "--output", str(output), "--started-at", self.kwargs["started_at"], "--source-timezone", "UTC",
+                        "--source-commit", self.kwargs["source_commit"], "--source-run-id", "123",
+                        "--repository", "example/research", "--finnhub-status", "1", "--theme-status", "0",
+                        "--github-output", str(step_output)]
+
+                def verify(stage):
+                    if not trusted:
+                        (stage / "summary.md").unlink()
+                    return verify_manifest(stage)
+
+                with patch.object(sys, "argv", argv), patch.object(weekly_tool, "verify_manifest", side_effect=verify), \
+                     contextlib.redirect_stdout(io.StringIO()):
+                    self.assertEqual(weekly_tool.main(), 2)
+                if trusted:
+                    self.assertEqual(step_output.read_text(), "artifact_verified=true\n")
+                    self.assertEqual(json.loads((output / "summary.json").read_bytes())["status"], "BLOCKED")
+                    self.assertTrue(verify_manifest(output)["trusted"])
+                    next_step_output = self.root / "next-attempt-output"
+                    with patch.object(sys, "argv", [*argv[:-1], str(next_step_output)]), \
+                         self.assertRaisesRegex(ValueError, "must be empty"):
+                        weekly_tool.main()
+                    self.assertFalse(next_step_output.exists())
+                else:
+                    self.assertFalse(step_output.exists())
+                    self.assertFalse(output.exists())
 
     def test_missing_start_cannot_be_treated_as_current(self):
         self.assertBlocked(self.package(started_at="missing"), "INVALID_COLLECTION_START")

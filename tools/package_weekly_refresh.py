@@ -11,6 +11,7 @@ import hashlib
 import json
 import shutil
 import sys
+import tempfile
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -57,11 +58,32 @@ def package_weekly_refresh(*, features: Path, theme: Path, output: Path,
                            repository: str, run_attempt: str = "1",
                            finnhub_status: str = "missing", theme_status: str = "missing",
                            source_timezone: str = "unknown", generated_at=None) -> dict:
-    # A fresh staging root prevents a previous successful package from silently
-    # masking a failed current attempt. Payloads retain their existing ZIP paths.
-    output.mkdir(parents=True, exist_ok=True)
-    if any(output.iterdir()):
+    if output.exists() and (not output.is_dir() or any(output.iterdir())):
         raise ValueError("weekly staging directory must be empty")
+    output.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix=".weekly-refresh-", dir=output.parent) as temporary:
+        stage = Path(temporary) / "bundle"
+        stage.mkdir()
+        result = _stage_weekly_refresh(
+            features=features, theme=theme, output=stage, started_at=started_at,
+            source_commit=source_commit, source_run_id=source_run_id, repository=repository,
+            run_attempt=run_attempt, finnhub_status=finnhub_status, theme_status=theme_status,
+            source_timezone=source_timezone, generated_at=generated_at,
+        )
+        verification = result["verification"]
+        if verification["trusted"]:
+            if output.exists():
+                output.rmdir()
+            stage.rename(output)
+            verification["root"] = str(output.resolve())
+            verification["manifest"] = str((output / "manifest.json").resolve())
+        return result
+
+
+def _stage_weekly_refresh(*, features: Path, theme: Path, output: Path,
+                          started_at: str, source_commit: str, source_run_id: str,
+                          repository: str, run_attempt: str, finnhub_status: str,
+                          theme_status: str, source_timezone: str, generated_at) -> dict:
     generated = _utc(generated_at or datetime.now(timezone.utc), "UTC")
     blockers = []
     try:
@@ -175,6 +197,9 @@ def package_weekly_refresh(*, features: Path, theme: Path, output: Path,
                           for p in sorted(output.rglob("*")) if p.is_file()]}
     (output / "manifest.json").write_text(json.dumps(manifest, indent=2, sort_keys=True) + "\n")
     verification = verify_manifest(output)
+    if not verification["trusted"]:
+        summary["status"] = "BLOCKED"
+        summary["blockers"] = sorted({*summary["blockers"], "MANIFEST_VERIFICATION_FAILED"})
     # File integrity can pass for a deliberately BLOCKED diagnostic artifact.
     return {"summary": summary, "verification": verification,
             "exit_code": 0 if not blockers and verification["trusted"] else 2}
@@ -193,8 +218,14 @@ def main() -> int:
     parser.add_argument("--finnhub-status", default="missing")
     parser.add_argument("--theme-status", default="missing")
     parser.add_argument("--source-timezone", choices=("unknown", "UTC"), default="unknown")
+    parser.add_argument("--github-output", type=Path)
     args = parser.parse_args()
-    result = package_weekly_refresh(**vars(args))
+    options = vars(args).copy()
+    github_output = options.pop("github_output")
+    result = package_weekly_refresh(**options)
+    if github_output is not None and result["verification"]["trusted"]:
+        with github_output.open("a", encoding="utf-8") as stream:
+            stream.write("artifact_verified=true\n")
     print(json.dumps({"status": result["summary"]["status"], "blockers": result["summary"]["blockers"],
                       "verification": result["verification"]}, indent=2))
     return result["exit_code"]

@@ -12835,3 +12835,7 @@ price grid and cannot establish future suspensions.
   The prospective integration base reproduced the same failure. The weekly
   publisher and the separate freshness restore check passed locally; the full
   workflow smoke still needs its hosted Linux validation.
+- A packaging exit code could leave unverified files in an unconditional upload
+  directory. Verify in a sibling staging directory and move only a trusted
+  bundle into the artifact path. Emit the current step's upload signal after
+  publication, including trusted BLOCKED diagnostics with a nonzero exit.
