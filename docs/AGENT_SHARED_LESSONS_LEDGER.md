@@ -31,6 +31,20 @@
 - A monthly snapshot workflow dispatched mid-month also adds a snapshot, which
   shortens the window of the next change signal.
 
+### 2026-12-06 — Keep current macro preparation separate from historical authority
+
+- Materialize the six non-scoped current series through the existing pinned
+  local Lake reader and verified execution receipt. Preserve a PARTIAL source
+  status and original retained SP500 clocks; reject observations later than
+  their original collection date or clocks that relabel retained data.
+- Publish one isolated, read-back-verified cache bundle atomically. It is not
+  an active engine cache, historical PIT input, cash-carry history, Native A4
+  input or target approval. Observation freshness remains unverified even
+  when the source-check clock is recent.
+- Test the actual engine cache reader and assert zero HTTP calls explicitly:
+  an exception-raising HTTP stub alone is insufficient when a consumer catches
+  provider failures and falls back to an existing file.
+
 ### 2026-12-06 — Isolate reviewed fixture epochs and check credential entrypoints
 
 - A historical group_577 positive replaces the shared config in its temporary root. A current group_556 positive must select its own already hash-pinned config and restore the historical bytes afterwards; never repin production or waive the hash guard to fix this fixture collision.
