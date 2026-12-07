@@ -1809,8 +1809,8 @@ def _coerce_env_value(current, raw: str):
 class EngineConfig:
     base_dir: str = "/content/drive/MyDrive/r1000_top30_institutional"
     sec_user_agent: str = "R1000InstitutionalBot (contact: andrewcha231@gmail.com)"
-    alpha_vantage_api_key: str = "JOUOW3UV8ZV23AOZ"
-    fred_api_key: str = "dac25101c8dc447c12fa29c8bff99ba3"   # user key 2026-04-24
+    alpha_vantage_api_key: str = field(default_factory=lambda: os.getenv("ALPHAVANTAGE_API_KEY", "") or os.getenv("ALPHA_VANTAGE_API_KEY", ""), repr=False)
+    fred_api_key: str = field(default_factory=lambda: os.getenv("FRED_API_KEY", ""), repr=False)   # user key 2026-04-24
     alpha_vantage_free_tier_mode: bool = True
     alpha_vantage_free_refresh_tickers: int = 8
     alpha_vantage_free_statement_repair_tickers: int = 6
