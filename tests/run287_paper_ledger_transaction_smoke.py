@@ -42,6 +42,7 @@ from tools.prepare_run287_legacy_paper_migration import (  # noqa: E402
     prepare_migration,
 )
 from tools.run_weekly_evaluation import px_cache_name  # noqa: E402
+from tools.run287_paper_splits import AS_TRADED_CLOSE_BASIS  # noqa: E402
 
 
 def write_prices(cache: Path, ticker: str, dates: list[str], closes: list[float]) -> None:
@@ -1851,6 +1852,104 @@ def test_verified_matching_immutable_head_recovers_after_cache_loss() -> None:
         assert continuity["continuity_status"] == "SAME_SNAPSHOT"
 
 
+def test_chronological_stock_split_replays_without_synthetic_trades() -> None:
+    dates = ["2026-07-27", "2026-07-28", "2026-07-29", "2026-07-30"]
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        paper = root / "paper"
+        main_account = paper / "main/account_state_latest.json"
+        prepare(root, dates)
+        run(ledger_args(root, dates[0], suppress_new_orders=True))
+
+        def capture(date: str, close: float, ratios: dict | None) -> SimpleNamespace:
+            write_prices(root / "prices", "AAA", [date], [close])
+            write_prices(root / "prices", "BBB", [date], [100.0])
+            args = replay_ledger_args(root, date)
+            path = Path(args.price_evidence_manifest)
+            manifest = json.loads(path.read_text(encoding="utf-8"))
+            manifest["source_layout"] = "MULTI_SESSION_READ_ONLY_CAPTURE"
+            if ratios is not None:
+                manifest["paper_share_basis"] = {
+                    "close_basis": AS_TRADED_CLOSE_BASIS, "effective_ratios": ratios
+                }
+            path.write_text(json.dumps(manifest), encoding="utf-8")
+            return args
+
+        before = directory_hashes(paper)
+        try:
+            run(capture(dates[1], 12.5, None))
+        except PaperLedgerIntegrityError as exc:
+            assert "requires as-traded share basis" in str(exc)
+        else:
+            raise AssertionError("unbound multi-session capture advanced Paper")
+        assert directory_hashes(paper) == before
+
+        run(capture(dates[1], 100.0, {}))
+        before_split = json.loads(main_account.read_text(encoding="utf-8"))
+        assert before_split["equity_usd"] == 2000.0
+        assert before_split["positions"][0]["shares"] == 10
+        pre_split_head = root / "pre-split-head"
+        shutil.copytree(paper, pre_split_head)
+
+        before = directory_hashes(paper)
+        try:
+            run(capture(dates[2], 400.0, {"AAA": 0.25}))
+        except PaperLedgerIntegrityError as exc:
+            assert "fractional-share settlement" in str(exc)
+        else:
+            raise AssertionError("unsettled fractional position advanced Paper")
+        assert directory_hashes(paper) == before
+
+        args = capture(dates[2], 12.5, {"AAA": 8})
+        summary = run(args)
+        assert summary["portfolios"]["main"]["fill_count"] == 0
+        account = json.loads(main_account.read_text(encoding="utf-8"))
+        position = account["positions"][0]
+        assert position["shares"] == 80 and position["cost_basis"] == 12.5
+        assert account["equity_usd"] == 2000.0 and account["cash_usd"] == 1000.0
+        verify_integrity_manifest(paper, require=True)
+        require_state_descends_from(paper, pre_split_head)
+
+        accepted = directory_hashes(paper)
+        run(args)
+        assert directory_hashes(paper) == accepted
+
+        run(capture(dates[3], 13.0, {}))
+        account = json.loads(main_account.read_text(encoding="utf-8"))
+        assert account["positions"][0]["shares"] == 80
+        assert account["equity_usd"] == 2040.0
+
+
+def test_stock_split_rescales_a_previously_accepted_pending_order() -> None:
+    dates = ["2026-07-27", "2026-07-28", "2026-07-29"]
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        prepare(root, dates)
+        run(ledger_args(root, dates[0]))
+        write_target(root / "targets/main.csv", "main", "AAA", dates[1], stock_weight=0.30)
+        run(ledger_args(root, dates[1]))
+        pending = pd.read_csv(root / "paper/main/pending_orders.csv")
+        assert len(pending) == 1 and pending.iloc[0]["side"] == "SELL"
+        requested = int(pending.iloc[0]["quantity"])
+        write_prices(root / "prices", "AAA", [dates[2]], [101.0 / 8])
+        args = replay_ledger_args(root, dates[2])
+        path = Path(args.price_evidence_manifest)
+        manifest = json.loads(path.read_text(encoding="utf-8"))
+        manifest["source_layout"] = "MULTI_SESSION_READ_ONLY_CAPTURE"
+        manifest["paper_share_basis"] = {
+            "close_basis": AS_TRADED_CLOSE_BASIS, "effective_ratios": {"AAA": 8}
+        }
+        path.write_text(json.dumps(manifest), encoding="utf-8")
+
+        run(args)
+        fills = pd.read_csv(root / "paper/main/fills.csv")
+        assert len(fills) == 1 and fills.iloc[0]["client_order_id"] == pending.iloc[0]["client_order_id"]
+        assert fills.iloc[0]["requested_quantity"] == requested * 8
+        assert fills.iloc[0]["quantity"] == requested * 8
+        assert fills.iloc[0]["shares_after"] == 80 - requested * 8
+        verify_integrity_manifest(root / "paper", require=True)
+
+
 def test_replay_price_evidence_revalidates_parquet_and_is_transactional() -> None:
     session_date = "2026-04-08"
     with tempfile.TemporaryDirectory() as tmp:
@@ -2779,6 +2878,8 @@ def main() -> int:
     test_legacy_prior_session_snapshot_is_semantically_attested_by_forward_replay()
     test_legacy_migration_blocks_orders_partial_state_and_unsafe_metadata()
     test_verified_matching_immutable_head_recovers_after_cache_loss()
+    test_chronological_stock_split_replays_without_synthetic_trades()
+    test_stock_split_rescales_a_previously_accepted_pending_order()
     test_replay_price_evidence_revalidates_parquet_and_is_transactional()
     test_workflow_separates_failed_evidence_from_accepted_paper_state()
     test_workflow_legacy_drive_migration_is_one_time_and_quarantined()

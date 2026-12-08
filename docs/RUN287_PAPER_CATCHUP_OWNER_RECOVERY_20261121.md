@@ -10,6 +10,23 @@
 - Old candidate capture workflow run `36989287810` completed success on 2026-10-02, historically referencing artifact `11219955566` and digest `sha256:ded0c699a9b7001044f4e3b7ad35d888849b7bc6218623b2dc22f1cc3a348df0`. **Live GET for the workflow's artifact listing on 2026-11-21 returned `total_count=0`.** Therefore this old run/digest pair cannot currently be admitted as a present artifact. Do not reuse a recorded digest when the matching original is absent.
 - The existing owner-context metadata preflight previously returned GitHub HTTP 403 for repository/environment secret *names*; no secret values were accessed. A GitHub App missing that metadata permission cannot substitute for the owner `gh` session, and neither an existing user approval nor an old attestation is a credential.
 
+## Stock splits in chronological recovery
+
+The capture job records closing prices in the share units used on each trading
+date. Its isolated download retains stock split ratios and removes the effect
+of later splits from the OHLC used for replay. The workflow binds the day’s price
+and any effective split ratio to the price evidence for that session.
+
+On the effective NYSE session the ledger adjusts held and pending share
+quantities and per-share basis before processing the close. The archived split
+evidence also participates in state verification after restoration. A split
+leaves cash, total cost basis and trade count unchanged. A split that requires
+fractional-share settlement blocks until settlement data is available.
+
+Older accepted snapshots remain readable on their original evidence. A new
+session requires a fresh multi-session capture with the as-traded share basis
+when using that capture path.
+
 ## Recovery order — repeat only after each exact readback
 
 1. **Read-only identity and accepted-state check:** On the owner machine, inspect clean current `master`, `git status/diff`, `AGENTS.md`, active Main/Source/transactional writer, current Drive immutable terminal, and current NYSE calendar. Never force this document's old master SHA or old terminal hash if a newer accepted head exists.

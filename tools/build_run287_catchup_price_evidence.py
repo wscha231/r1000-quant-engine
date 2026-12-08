@@ -35,6 +35,7 @@ if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
 from tools.run_weekly_evaluation import px_cache_name  # noqa: E402
+from tools.run287_paper_splits import AS_TRADED_CLOSE_BASIS, split_ratio  # noqa: E402
 from tools.build_run287_catchup_price_capture import (  # noqa: E402
     CAPTURE_ARTIFACT_ROOT_MARKER,
     CAPTURE_MANIFEST_KEYS,
@@ -220,7 +221,7 @@ def resolve_capture_source_files(
     artifact_identity: dict[str, Any],
     captured_at: pd.Timestamp,
     ingested_at: pd.Timestamp,
-) -> tuple[dict[str, Path], list[tuple[Path, str, str]], str]:
+) -> tuple[dict[str, Path], list[tuple[Path, str, str]], str, bool]:
     capture_relative = CAPTURE_ROOT_RELATIVE / "manifest.json"
     capture_path = artifact_regular_file(
         artifact_root,
@@ -425,6 +426,9 @@ def resolve_capture_source_files(
     source_price_manifest = read_json_object(
         source_price_manifest_path, "capture_source_price_manifest"
     )
+    paper_close_basis = source_price_manifest.get("paper_close_basis")
+    if "paper_close_basis" in source_price_manifest and paper_close_basis != AS_TRADED_CLOSE_BASIS:
+        fail("capture_paper_share_basis_invalid")
     source_price_files = capture.get("source_price_cache_files")
     if (
         source_price_manifest.get("schema_version") != PRICE_MANIFEST_SCHEMA
@@ -585,9 +589,18 @@ def resolve_capture_source_files(
                 "catchup_price_capture_manifest",
                 capture_relative.as_posix(),
             ),
+            *(
+                [(
+                    source_price_manifest_path,
+                    "catchup_source_price_cache_manifest",
+                    (CAPTURE_ROOT_RELATIVE / "source_price_cache_manifest.json").as_posix(),
+                )]
+                if paper_close_basis else []
+            ),
             *selected_specs,
         ],
         "MULTI_SESSION_READ_ONLY_CAPTURE",
+        paper_close_basis == AS_TRADED_CLOSE_BASIS,
     )
 
 
@@ -598,7 +611,7 @@ def resolve_source_files(
     artifact_identity: dict[str, Any],
     captured_at: pd.Timestamp,
     ingested_at: pd.Timestamp,
-) -> tuple[dict[str, Path], list[tuple[Path, str, str]], str]:
+) -> tuple[dict[str, Path], list[tuple[Path, str, str]], str, bool]:
     capture_manifest = artifact_root / CAPTURE_ROOT_RELATIVE / "manifest.json"
     flat_paths = {
         label: artifact_root / relative for label, relative in SOURCE_FILES.items()
@@ -634,6 +647,7 @@ def resolve_source_files(
             for label in sorted(flat_paths)
         ],
         "LEGACY_SINGLE_SESSION_DAILY_ARTIFACT",
+        False,
     )
 
 
@@ -980,11 +994,13 @@ def validate_snapshot(
     summary: dict[str, Any],
     selected_date: pd.Timestamp,
     requested: list[str],
+    paper_share_basis: bool = False,
 ) -> tuple[
     dict[str, pd.DataFrame],
     dict[str, int],
     list[str],
     list[dict[str, Any]],
+    dict[str, Any],
 ]:
     try:
         snapshot = pd.read_csv(path, dtype={"ticker": "string"})
@@ -995,6 +1011,8 @@ def validate_snapshot(
     missing_columns = sorted(SNAPSHOT_COLUMNS - set(snapshot.columns))
     if missing_columns:
         fail("market_snapshot_columns_missing:" + ",".join(missing_columns))
+    if paper_share_basis and not {"paper_close_basis", "stock_split_ratio"}.issubset(snapshot):
+        fail("market_snapshot_share_basis_missing")
 
     raw_tickers = snapshot["ticker"].fillna("").astype(str)
     normalized = raw_tickers.map(clean_ticker)
@@ -1048,6 +1066,7 @@ def validate_snapshot(
 
     frames: dict[str, pd.DataFrame] = {}
     reference_ohlc_anomalies: list[dict[str, Any]] = []
+    effective_splits = {}
     for ticker in required:
         row = indexed.loc[ticker]
         if not isinstance(row, pd.Series):
@@ -1071,6 +1090,15 @@ def validate_snapshot(
         close_value = numeric_value(row, "previous_close", positive=True)
         adjusted_value = numeric_value(row, "adjusted_close", positive=True)
         volume_value = numeric_value(row, "volume", positive=False)
+        if paper_share_basis:
+            if row["paper_close_basis"] != AS_TRADED_CLOSE_BASIS or close_value != adjusted_value:
+                fail(f"market_snapshot_share_basis_mismatch:{ticker}")
+            try:
+                ratio = split_ratio(row["stock_split_ratio"])
+            except (TypeError, ValueError):
+                fail(f"market_snapshot_split_ratio_invalid:{ticker}")
+            if ratio:
+                effective_splits[ticker] = ratio
         tolerance = max(abs(high_value), abs(low_value), 1.0) * 1e-10
         if high_value + tolerance < low_value:
             fail(f"required_ticker_high_below_low:{ticker}")
@@ -1113,7 +1141,11 @@ def validate_snapshot(
         "future_source_row_count": int(
             (normalized_dates > selected_date).fillna(False).sum()
         ),
-    }, required, reference_ohlc_anomalies
+    }, required, reference_ohlc_anomalies, (
+        {"close_basis": AS_TRADED_CLOSE_BASIS, "effective_ratios": effective_splits}
+        if paper_share_basis
+        else {}
+    )
 
 
 def base_evidence(
@@ -1186,7 +1218,7 @@ def build(args: argparse.Namespace) -> dict[str, Any]:
         run_id = str(artifact_identity["run_id"])
         artifact_name = str(artifact_identity["artifact_name"])
 
-        source_paths, resolved_source_specs, source_layout = resolve_source_files(
+        source_paths, resolved_source_specs, source_layout, paper_share_basis = resolve_source_files(
             artifact_root=artifact_root,
             selected_date=selected_date,
             artifact_identity=artifact_identity,
@@ -1225,11 +1257,13 @@ def build(args: argparse.Namespace) -> dict[str, Any]:
             counts,
             required,
             reference_ohlc_anomalies,
+            share_basis,
         ) = validate_snapshot(
             source_paths["market_snapshot_csv"],
             summary=summary,
             selected_date=selected_date,
             requested=requested,
+            paper_share_basis=paper_share_basis,
         )
         sources = [
             fingerprint(path, label=label, relative_path=relative)
@@ -1291,6 +1325,7 @@ def build(args: argparse.Namespace) -> dict[str, Any]:
                 "ingested_at_utc": ingested_at.isoformat(),
                 "artifact": artifact_identity,
                 "source_layout": source_layout,
+                **({"paper_share_basis": share_basis} if share_basis else {}),
                 "source_files": sources,
                 "required_tickers": required,
                 "ticker_selection_mode": (
@@ -1340,6 +1375,7 @@ def build(args: argparse.Namespace) -> dict[str, Any]:
                 ),
                 "artifact": artifact_identity,
                 "source_layout": source_layout,
+                **({"paper_share_basis": share_basis} if share_basis else {}),
                 "required_tickers": required,
                 "ticker_selection_mode": (
                     "EXPLICIT_USED_TICKERS"

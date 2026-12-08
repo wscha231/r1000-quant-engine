@@ -45,6 +45,7 @@ if str(REPO_ROOT) not in sys.path:
 from tools.run_account_order_preview import normalize_target, run as run_order_preview  # noqa: E402
 from tools.run_broker_ledger_replay import LedgerState, account_equity, execute_order, safe_float  # noqa: E402
 from tools.run287_hold_exit_policy import SELL_TAXONOMY  # noqa: E402
+from tools.run287_paper_splits import verified_share_splits  # noqa: E402
 from tools.run287_paper_ledger_integrity import (  # noqa: E402
     INTEGRITY_FILE,
     REPLAY_TARGET_SOURCE_PREFIX,
@@ -561,6 +562,14 @@ def validate_replay_price_evidence(
             "BLOCKED_PRICE_EVIDENCE",
             "replay price evidence manifest is missing or unsafe",
         )
+    has_share_basis = "paper_share_basis" in manifest
+    if has_share_basis:
+        try:
+            if manifest.get("source_layout") != "MULTI_SESSION_READ_ONLY_CAPTURE":
+                raise ValueError("unexpected paper share basis source layout")
+            verified_share_splits(manifest["paper_share_basis"], set(required_tickers))
+        except (TypeError, ValueError) as exc:
+            raise PaperLedgerIntegrityError("BLOCKED_PRICE_EVIDENCE", str(exc)) from exc
     artifact_run_id = str(artifact.get("run_id") or "")
     artifact_id = str(artifact.get("artifact_id") or "")
     workflow_id = str(artifact.get("workflow_id") or "")
@@ -806,6 +815,7 @@ def validate_replay_price_evidence(
             }
             if (
                 any(values[column] <= 0 for column in expected_columns[:-1])
+                or (has_share_basis and values["Close"] != values["Adj Close"])
                 or values["Volume"] < 0
                 or values["High"] < values["Low"]
                 or not (
@@ -965,6 +975,46 @@ def freeze_replay_price_evidence(
         "durable_snapshot_path": relative.as_posix(),
         "durable_price_cache_tree_sha256": source_tree_sha256,
     }
+
+
+def archived_share_splits(
+    state_root: Path, *, after: pd.Timestamp, through: pd.Timestamp
+) -> list[tuple[pd.Timestamp, dict[str, float]]]:
+    """Read effective actions from hash-bound replay caches within the account lifetime."""
+    history = []
+    for path in sorted((state_root / "replay_price_evidence").glob("*/manifest.json")):
+        session = _strict_date(path.parent.name, "replay split session")
+        if not after < session <= through:
+            continue
+        manifest = read_json(path)
+        if "paper_share_basis" not in manifest:
+            continue
+        ratios = verified_share_splits(
+            manifest["paper_share_basis"], set(manifest.get("required_tickers") or ())
+        )
+        if ratios:
+            validate_replay_price_evidence(
+                price_cache=path.parent, manifest_path=path, as_of_date=session,
+            )
+            history.append((session, ratios))
+    return history
+
+
+def split_integer_quantity(quantity: float, ratio: float, ticker: str) -> int:
+    adjusted = quantity * ratio
+    if math.isfinite(adjusted):
+        whole = round(adjusted)
+        if whole > 0 and math.isclose(adjusted, whole, rel_tol=0.0, abs_tol=1e-8):
+            return whole
+    raise ValueError(f"stock split requires fractional-share settlement:{ticker}")
+
+
+def apply_share_splits(state: LedgerState, ratios: dict[str, float]) -> None:
+    """Change share count and per-share basis while preserving the total cost."""
+    for ticker, ratio in ratios.items():
+        if ticker in state.shares:
+            state.shares[ticker] = split_integer_quantity(state.shares[ticker], ratio, ticker)
+            state.cost_basis[ticker] /= ratio
 
 
 def freeze_replay_target_sources(
@@ -2126,6 +2176,7 @@ def _validate_and_replay_events(
     account_date: pd.Timestamp,
     cost_bps: float,
     max_fill_lag_days: int,
+    share_splits: list[tuple[pd.Timestamp, dict[str, float]]],
 ) -> tuple[LedgerState, float]:
     _require_frame_schema(
         fills,
@@ -2153,6 +2204,9 @@ def _validate_and_replay_events(
         raise ValueError("rejections:event_type_invalid")
     total_fees = 0.0
     referenced_price_sources: set[str] = set()
+    split_history = iter(share_splits)
+    next_split = next(split_history, None)
+    applied_split_date = None
     for row in combined_events(fills, rejections):
         sequence = _strict_integer(row.get("event_sequence"), "event.sequence")
         label = f"event[{sequence}]"
@@ -2162,6 +2216,12 @@ def _validate_and_replay_events(
             portfolio=portfolio,
             account_date=account_date,
         )
+        if applied_split_date is not None and event_date < applied_split_date:
+            raise ValueError(f"{label}:event_before_applied_stock_split")
+        while next_split is not None and next_split[0] <= event_date:
+            applied_split_date, ratios = next_split
+            apply_share_splits(replay_state, ratios)
+            next_split = next(split_history, None)
         event_type = str(row.get("event_type") or "")
         ticker = clean_ticker(row.get("ticker"))
         side = str(row.get("side") or "").strip().upper()
@@ -2332,6 +2392,9 @@ def _validate_and_replay_events(
             if not _close_enough(actual_value, expected_value):
                 raise ValueError(f"{label}:{field}_mismatch")
         total_fees += observed["fee_usd"]
+    while next_split is not None:
+        apply_share_splits(replay_state, next_split[1])
+        next_split = next(split_history, None)
     source_root = portfolio_dir / "execution_price_sources"
     actual_price_sources: set[str] = set()
     if source_root.exists():
@@ -2764,6 +2827,11 @@ def validate_restored_snapshot(
             account_date=restored_date,
             cost_bps=restored_cost_bps,
             max_fill_lag_days=restored_max_fill_lag_days,
+            share_splits=archived_share_splits(
+                portfolio_dir.parent,
+                after=_strict_date(read_json(seed_path).get("as_of_date"), "bootstrap.as_of_date"),
+                through=restored_date,
+            ),
         )
         _validate_final_state_parity(
             replay_state=replay_state,
@@ -5777,6 +5845,7 @@ def run_portfolio(
     reserve_policy: ReserveAssetPolicy,
     reserve_mode_explicit: bool,
     replay_session_dates: set[str],
+    session_share_splits: dict[str, float] | None = None,
     legacy_schema_profile: str = "",
 ) -> dict[str, Any]:
     portfolio_dir = state_root / portfolio
@@ -5918,6 +5987,28 @@ def run_portfolio(
     fills = read_csv(portfolio_dir / "fills.csv")
     rejections = read_csv(portfolio_dir / "rejections.csv")
     meta = read_json(portfolio_dir / "state_meta.json")
+    if (
+        session_share_splits
+        and _strict_date(account["as_of_date"], "paper account date") < as_of_date
+    ):
+        try:
+            apply_share_splits(state, session_share_splits)
+            affected_orders = pending
+            if not pending.empty:
+                affected_orders = pending.loc[
+                    pending["ticker"].map(clean_ticker).isin(session_share_splits)
+                ]
+            if not affected_orders.empty:
+                pending["reference_price"] = pending["reference_price"].astype(float)
+            for index, order in affected_orders.iterrows():
+                ticker = clean_ticker(order["ticker"])
+                ratio = session_share_splits[ticker]
+                pending.at[index, "quantity"] = split_integer_quantity(
+                    float(order["quantity"]), ratio, ticker
+                )
+                pending.at[index, "reference_price"] = float(order["reference_price"]) / ratio
+        except ValueError as exc:
+            raise PaperLedgerIntegrityError("BLOCKED_SPLIT_SETTLEMENT", str(exc)) from exc
     terminal_fill_cutoffs = {
         alias: pd.Timestamp(event["last_trading_date"]).normalize()
         for alias, event in verified_settlement_by_ticker(lifecycle).items()
@@ -6381,6 +6472,7 @@ def run(args: argparse.Namespace) -> dict[str, Any]:
             "BLOCKED_INTEGRITY",
             "legacy migration tree pin supplied without a complete legacy ledger",
         )
+    prior_date = None
     if legacy_state_present:
         prior_summary = read_json(state_root / "summary.json")
         prior_date = _strict_date(
@@ -6430,6 +6522,7 @@ def run(args: argparse.Namespace) -> dict[str, Any]:
     staged_publication_files: list[Path] = []
     failpoint = str(getattr(args, "transaction_failpoint", "") or "")
     replay_target_source_evidence: dict[str, Any] = {}
+    session_share_splits: dict[str, float] = {}
     try:
         if legacy_schema_profile == LEGACY_SCHEMA_PROFILE_V1_ZERO_EVENT:
             _validate_legacy_v1_zero_event_snapshot(
@@ -6443,6 +6536,21 @@ def run(args: argparse.Namespace) -> dict[str, Any]:
                 as_of_date=as_of_date,
                 validated_evidence=replay_price_evidence,
             )
+            captured_prices = read_json(
+                stage_state / replay_price_evidence["durable_snapshot_path"] / "manifest.json"
+            )
+            if "paper_share_basis" in captured_prices:
+                session_share_splits = verified_share_splits(
+                    captured_prices["paper_share_basis"], set(captured_prices["required_tickers"])
+                )
+            elif (
+                captured_prices.get("source_layout") == "MULTI_SESSION_READ_ONLY_CAPTURE"
+                and (prior_date is None or prior_date < as_of_date)
+            ):
+                raise PaperLedgerIntegrityError(
+                    "BLOCKED_PRICE_EVIDENCE",
+                    "advancing Paper with a multi-session capture requires as-traded share basis",
+                )
             replay_target_source_evidence = freeze_replay_target_sources(
                 state_root=stage_state,
                 target_paths=target_paths,
@@ -6512,6 +6620,7 @@ def run(args: argparse.Namespace) -> dict[str, Any]:
                 reserve_policy=reserve_policy,
                 reserve_mode_explicit=reserve_mode_explicit,
                 replay_session_dates=replay_session_dates,
+                session_share_splits=session_share_splits,
                 legacy_schema_profile=legacy_schema_profile,
             )
         same_session_count = sum(
