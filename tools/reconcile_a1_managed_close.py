@@ -27,6 +27,9 @@ TAG = "A1_MANAGED_CLOSE_RECONCILIATION_V1 "
 ID = re.compile(r"[A-Za-z0-9_-]{10,100}")
 SHA256 = re.compile(r"[0-9a-f]{64}")
 GIT_SHA = re.compile(r"[0-9a-f]{40}")
+# This historical producer has a schedule-only refusal before credentials and RuntimeMeter.
+SCHEDULE_REFUSAL_HEAD = "31bd5caf38f78ac2421f89e39ebcb3b8e26acc7b"
+RUN_ACCOUNTING_FIELDS = ("id", "run_attempt", "head_sha", "status", "conclusion", "created_at", "updated_at")
 REQUEST_FIELDS = {
     "schema", "original_control", "original_owner_comment", "original_artifact_id",
     "original_artifact_sha256", "reservation", "terminal", "lifecycle_audit",
@@ -81,7 +84,7 @@ def original_meter(gh, run, request, read_artifact):
     return meter
 
 
-def managed_run_artifact(gh, run, artifact_id, artifact_sha, read_artifact, *, meter_sha256=None):
+def managed_run_archive(gh, run, artifact_id, artifact_sha, read_artifact):
     manifest = gh(f"{REPO}/actions/runs/{run['id']}/artifacts?per_page=100")
     artifacts = manifest["artifacts"]
     matches = [item for item in artifacts if item.get("name") == f"a1-managed-ohlcv-{run['id']}"]
@@ -92,6 +95,11 @@ def managed_run_artifact(gh, run, artifact_id, artifact_sha, read_artifact, *, m
             and item.get("digest") == "sha256:" + artifact_sha, "A1_CLOSE_ORIGINAL_ARTIFACT")
     raw = read_artifact(item["id"])
     require(len(raw) == item["size_in_bytes"] and digest(raw) == artifact_sha, "A1_CLOSE_METER_HASH")
+    return item, raw
+
+
+def managed_run_artifact(gh, run, artifact_id, artifact_sha, read_artifact, *, meter_sha256=None):
+    _, raw = managed_run_archive(gh, run, artifact_id, artifact_sha, read_artifact)
     try:
         with zipfile.ZipFile(io.BytesIO(raw)) as archive:
             entries = archive.infolist()
@@ -333,12 +341,68 @@ def hosted_completion(gh, spec, evidence, read_artifact):
     return utc(run["updated_at"])
 
 
-def continuation_accounting(control, original, gh, parent_run_id, *, now=None):
+def verify_scheduled_refusal(gh, run, proof, read_artifact):
+    reason = "MANAGED_BUDGET_RENEWAL_REFUSAL"
+    hosted = gh(f"{REPO}/actions/runs/{run['id']}")
+    require(all(hosted.get(key) == run.get(key) for key in RUN_ACCOUNTING_FIELDS)
+            and hosted.get("event") == run.get("event") == "schedule"
+            and hosted.get("head_branch") == "master"
+            and hosted.get("path") == f".github/workflows/{managed.WORKFLOW}"
+            and hosted.get("repository", {}).get("full_name") == managed.REPO
+            and hosted.get("head_repository", {}).get("full_name") == managed.REPO, reason)
+    jobs = gh(f"{REPO}/actions/runs/{run['id']}/jobs?per_page=100")
+    matches = [job for job in jobs["jobs"] if job.get("name") == managed.JOB]
+    require(jobs["total_count"] == len(jobs["jobs"]) <= 100 and len(matches) == 1, reason)
+    job = matches[0]
+    require(job.get("id") == proof["job_id"] and job.get("run_id") == run["id"]
+            and job.get("run_attempt") == 1 and job.get("head_sha") == run["head_sha"]
+            and job.get("status") == "completed" and job.get("conclusion") == "failure"
+            and all(isinstance(job.get(key), str) for key in ("started_at", "completed_at")), reason)
+    started, finished = utc(job["started_at"]), utc(job["completed_at"])
+    require(utc(run["created_at"]) <= started <= finished <= utc(run["updated_at"]), reason)
+    previous = 0
+    for name, conclusion in (
+        ("Run actions/checkout@v4", "success"),
+        ("Verify standing rights, cumulative reservation and missing intervals", "failure"),
+        ("Publish safe maintenance result and final meter", "success"),
+    ):
+        steps = [step for step in job.get("steps", []) if step.get("name") == name]
+        require(len(steps) == 1 and steps[0].get("status") == "completed"
+                and steps[0].get("conclusion") == conclusion, reason)
+        previous = managed.integer(steps[0].get("number"), previous + 1, 100, reason)
+
+    item, raw = managed_run_archive(gh, run, proof["artifact_id"], proof["artifact_sha256"], read_artifact)
+    origin = item.get("workflow_run", {})
+    require(origin.get("id") == run["id"] and origin.get("head_sha") == run["head_sha"]
+            and origin.get("head_branch") == "master"
+            and type(origin.get("repository_id")) is int and origin["repository_id"] > 0
+            and origin["repository_id"] == hosted["repository"].get("id") == origin.get("head_repository_id")
+            and origin["repository_id"] == hosted["head_repository"].get("id")
+            and isinstance(item.get("created_at"), str) and started <= utc(item["created_at"]) <= finished, reason)
+    try:
+        with zipfile.ZipFile(io.BytesIO(raw)) as archive:
+            entries = archive.infolist()
+            require(len(entries) == 1 and entries[0].filename == "managed_result.json"
+                    and 0 < entries[0].file_size <= 1024, reason)
+            result = decode(archive.read(entries[0]))
+    except (zipfile.BadZipFile, RuntimeError, NotImplementedError):
+        raise Refused(reason) from None
+    denied = ("collection_enabled", "source_admission", "pit_verified", "economic_authority")
+    require(isinstance(result, dict) and set(result) == {"status", "reason", *denied}
+            and result["status"] == "BLOCKED" and result["reason"] == "MANAGED_SAME_SESSION_NEW_SLOT"
+            and all(result[key] is False for key in denied), reason)
+
+
+def continuation_accounting(control, original, gh, parent_run_id, *, now=None, read_artifact=None):
     allowance = original["per_run_allowance"]
     reserve = dict(allowance, active_seconds=managed.JOB_RESERVATION_SECONDS, dispatches=1)
     query = urlencode(dict(created=">=" + original["not_before"], per_page=100))
     history = gh(f"{REPO}/actions/workflows/{managed.WORKFLOW}/runs?{query}")
     runs = history["workflow_runs"]
+    renewal = managed.budget_renewal(control)
+    refusal = renewal.get("post_parent_refusal") if renewal is not None else None
+    if refusal is not None:
+        require(all(isinstance(run.get("created_at"), str) for run in runs), "MANAGED_REVIEWED_CLOSE_ACCOUNTING")
     prior = [run for run in runs if utc(run["created_at"]) < utc(control["not_before"])]
     require(history["total_count"] == len(runs) <= 100
             and len({run["id"] for run in runs}) == len(runs)
@@ -346,7 +410,6 @@ def continuation_accounting(control, original, gh, parent_run_id, *, now=None):
             and all(run["status"] == "completed" and run["run_attempt"] == 1
                     and run["head_branch"] == "master" and run["event"] in {"schedule", "workflow_dispatch"}
                     for run in prior), "MANAGED_REVIEWED_CLOSE_ACCOUNTING")
-    renewal = managed.budget_renewal(control)
     if renewal is None:
         require(all(control["opening_usage"][key] >= original["opening_usage"][key] + len(prior) * reserve[key]
                     and control["cumulative_ceiling"][key] <= original["cumulative_ceiling"][key]
@@ -356,13 +419,29 @@ def continuation_accounting(control, original, gh, parent_run_id, *, now=None):
         return
     # An exhausted parent cannot donate a slot. A distinct immutable OWNER
     # grant must name this exact one-slot increase and every carried reservation.
-    fields = ("id", "run_attempt", "head_sha", "status", "conclusion", "created_at", "updated_at")
-    proof = [{key: run.get(key) for key in fields} for run in sorted(prior, key=lambda run: run["id"])]
-    carried = {key: original["opening_usage"][key] + len(prior) * reserve[key]
+    chronological = sorted(prior, key=lambda run: (run["created_at"], run["id"]))
+    reserved_count = len(prior)
+    if refusal is None:
+        require(chronological[-1]["id"] == parent_run_id, "MANAGED_BUDGET_RENEWAL_ACCOUNTING")
+    else:
+        require(read_artifact is not None and original["max_runs"] == 1 and "same_session_recovery" in original
+                and len(chronological) == 2, "MANAGED_BUDGET_RENEWAL_ACCOUNTING")
+        parent, refused = chronological
+        require(parent["id"] == parent_run_id and parent["event"] == "workflow_dispatch"
+                and parent["conclusion"] == "success" and refused["id"] == refusal["run_id"]
+                and refused["event"] == "schedule" and refused["conclusion"] == "failure"
+                and parent["head_sha"] == refused["head_sha"] == SCHEDULE_REFUSAL_HEAD
+                and all(isinstance(run.get(key), str) for run in chronological
+                        for key in ("created_at", "updated_at"))
+                and utc(original["not_before"]) <= utc(parent["created_at"]) <= utc(parent["updated_at"])
+                <= utc(refused["created_at"]) <= utc(refused["updated_at"]) < utc(original["expires_at"]),
+                "MANAGED_BUDGET_RENEWAL_ACCOUNTING")
+        reserved_count = 1
+    proof = [{key: run.get(key) for key in RUN_ACCOUNTING_FIELDS} for run in sorted(prior, key=lambda run: run["id"])]
+    carried = {key: original["opening_usage"][key] + reserved_count * reserve[key]
                for key in managed.TOTAL_KEYS}
     parent_sha = managed.sha({key: value for key, value in original.items() if key != "approval_reference"})
-    require(now is not None and len(prior) == original["max_runs"]
-            and max(prior, key=lambda run: (run["created_at"], run["id"]))["id"] == parent_run_id
+    require(now is not None and reserved_count == original["max_runs"]
             and renewal["parent_control_sha256"] == parent_sha
             and renewal["parent_reservations_sha256"] == managed.sha(proof)
             and carried == original["cumulative_ceiling"] == control["opening_usage"]
@@ -373,6 +452,8 @@ def continuation_accounting(control, original, gh, parent_run_id, *, now=None):
             "MANAGED_BUDGET_RENEWAL_ACCOUNTING")
     managed.owner_grant(control, managed.sha({key: value for key, value in control.items()
                                             if key != "approval_reference"}), gh, now)
+    if refusal is not None:
+        verify_scheduled_refusal(gh, refused, refusal, read_artifact)
 
 
 def complete_parent_groups(terminal, observed):
@@ -470,7 +551,13 @@ def reviewed_complete_continuation(drive, gh, control, bootstrap, session, clock
     require(day < session and managed.expected_sessions(day, end) == {day, session}, "MANAGED_REVIEWED_CLOSE_SESSION")
     parent_reader = {"drive": drive} if "same_session_recovery" in original else {}
     groups, absent, available = complete_parent(gh, original, reserve, terminal, spec, read_artifact, **parent_reader)
-    continuation_accounting(control, original, gh, terminal["run_id"], now=clock())
+    accounting_reader = None
+    if "post_parent_refusal" in (managed.budget_renewal(control) or {}):
+        require(dict(managed.journal_rows(drive, original)) == {
+            spec["parent_reservation"]["sha256"]: reserve, spec["parent_checkpoint"]["sha256"]: terminal,
+        }, "MANAGED_BUDGET_RENEWAL_REFUSAL_JOURNAL")
+        accounting_reader = read_artifact
+    continuation_accounting(control, original, gh, terminal["run_id"], now=clock(), read_artifact=accounting_reader)
     require(bootstrap["groups"] == groups, "MANAGED_REVIEWED_CLOSE_BOOTSTRAP")
     # Same suspended securities can continue only with a separate official witness for each date.
     # A changed partition needs its own admission path.
