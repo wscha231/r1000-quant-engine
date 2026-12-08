@@ -1,5 +1,16 @@
 # Agent Shared Lessons Ledger
 
+### 2026-12-06 — Separate weekly artifact publication from data freshness
+
+- Reproduce ignored-path publication failures with real Git; a permissive Git
+  stub cannot prove that a generated file can be added or pushed.
+- Retain weekly payloads through the existing Actions artifact and manifest
+  verifier. Keep collection time, observed periods and future expected events
+  separate; zero theme proposals can be a valid result.
+- A collector can fall back to CSV while a restored old parquet survives.
+  Require current-attempt collection clocks and preserve BLOCKED diagnostics.
+  Byte integrity alone does not prove provider freshness or consumer ACK.
+
 ### 2026-12-06 — Preserve SEC event metadata without inventing exact knowledge
 
 - A date-only or timezone-free SEC acceptance value previously became an
@@ -12816,3 +12827,15 @@ price grid and cannot establish future suspensions.
   values for the same CIK and accession. Compare every selected-source entry
   that shares a candidate accession, then deduplicate and publish the eligible
   forms. Unrelated accessions stay outside the event inventory.
+
+## 2026-12-07 — Verify weekly artifact publication with the hosted workflow checks
+
+- The Windows workflow smoke stopped at the existing operating capture check:
+  Bash reported a forward slash where the assertion expected a backslash.
+  The prospective integration base reproduced the same failure. The weekly
+  publisher and the separate freshness restore check passed locally; the full
+  workflow smoke still needs its hosted Linux validation.
+- A packaging exit code could leave unverified files in an unconditional upload
+  directory. Verify in a sibling staging directory and move only a trusted
+  bundle into the artifact path. Emit the current step's upload signal after
+  publication, including trusted BLOCKED diagnostics with a nonzero exit.
