@@ -397,14 +397,14 @@ class ManagedCloseTests(unittest.TestCase):
         with self.assertRaisesRegex(close.Refused, "^MANAGED_REVIEWED_CLOSE_EXPIRY$"):
             f.verify()
 
-    def renewal_fixture(self):
+    def renewal_fixture(self, *, rights_ref=None):
         runtime = close.managed
         original = dict(self.control, schema=runtime.SCHEMA, repository=runtime.REPO,
             task_key="R1000-FIXTURE-OLD-MANAGED-GRANT", policy_sha256="f" * 64,
             private_root_folder_id="private-fixture-root", private_data_folder_id="private-fixture-data",
             evidence_folder_id="private-fixture-evidence", journal_folder_id="private-fixture-old-journal",
-            owner_sha256="1" * 64, credential_binding="2" * 64, source_history_sha256="3" * 64,
-            rights_ref=ref(981, b"rights"), private_noncommercial=True,
+            owner_sha256=close.digest(b"fixture-owner"), credential_binding="2" * 64, source_history_sha256="3" * 64,
+            rights_ref=rights_ref or ref(981, b"rights"), private_noncommercial=True,
             supplier_rights_verified=True, source_admission=False, max_active_seconds_per_run=300,
             opening_usage=dict.fromkeys(runtime.TOTAL_KEYS, 10),
             approval_reference=runtime.managed.A0 + "#issuecomment-19")
@@ -455,9 +455,9 @@ class ManagedCloseTests(unittest.TestCase):
             validate=lambda: runtime.validate_control(child, INVENTORY, "f" * 64, now),
             account=lambda: close.continuation_accounting(child, original, objects.__getitem__, 900, now=now))
 
-    def renewal_complete_fixture(self, completed_session=DAY, target_session="2026-12-03"):
+    def renewal_complete_fixture(self, completed_session=DAY, target_session="2026-12-03", *, rights_ref=None):
         """Real parent/meter/grant/lifecycle verifiers; only transport is in memory."""
-        f = self.renewal_fixture()
+        f = self.renewal_fixture(rights_ref=rights_ref)
         runtime, original, child = close.managed, f.original, f.child
         parents, checked = {}, []
 
@@ -740,7 +740,14 @@ class ManagedCloseTests(unittest.TestCase):
         runtime = close.managed
         self.control["per_run_allowance"]["provider_gets"] = 1000
         baseline_session, session = "2026-12-03", "2026-12-04"
-        f = self.renewal_complete_fixture(baseline_session, session)
+        document = {"fixture": "rights and opening review"}
+        document_ref = ref(980, close.encoded(document))
+        rights = dict(schema="a1-reviewed-account-rights-v1", credential_binding="2" * 64, provider="alpaca",
+                      purpose="PRIVATE_NONCOMMERCIAL_RESEARCH", historical_sip_allowed=True,
+                      private_retention_allowed=True, source_documents=[document_ref])
+        f = self.renewal_complete_fixture(baseline_session, session, rights_ref=ref(981, close.encoded(rights)))
+        f.put(980, document)
+        f.put(981, rights)
         failed = f.child
         day = failed["reviewed_close_continuation"]["target_session"]
         failed.update(not_before="2026-12-05T00:00:00Z", expires_at="2026-12-05T12:00:00Z")
@@ -827,6 +834,7 @@ class ManagedCloseTests(unittest.TestCase):
         def grant(control, comment_id, created):
             record = dict(f.record, control_sha256=runtime.sha({k: v for k, v in control.items()
                 if k != "approval_reference"}), expires_at=control["expires_at"],
+                opening_evidence_sha256=control["opening_evidence_sha256"],
                 budget_renewal_sha256=runtime.sha(control["budget_renewal"]))
             if "same_session_recovery" in control:
                 record["same_session_recovery_sha256"] = runtime.sha(control["same_session_recovery"])
@@ -876,6 +884,13 @@ class ManagedCloseTests(unittest.TestCase):
             carried_opening_usage=deepcopy(child["opening_usage"]))
         child["cumulative_ceiling"] = {k: v + child["budget_renewal"]["additional_allowance"][k]
                                        for k, v in child["opening_usage"].items()}
+        child["opening_evidence_ref"] = f.put(1020, dict(schema="a1-managed-opening-accounting-v1",
+            original_campaigns_unchanged=True, unresolved_costs_reserved=True, source_documents=[document_ref],
+            **{key: child[key] for key in ("opening_usage", "credential_binding", "source_history_sha256")}))
+        child["opening_evidence_sha256"] = child["opening_evidence_ref"]["sha256"]
+        f.bootstrap.update(schema="a1-managed-reuse-bootstrap-v1",
+                           **{key: child[key] for key in ("opening_usage", "opening_evidence_sha256", "inventory_sha256")})
+        child["bootstrap_ref"] = f.put(1021, f.bootstrap)
         f.child_sha = grant(child, 21, "2026-12-05T07:01:00Z")
         current_run = dict(blocked_run, id=902, conclusion=None, status="in_progress", head_sha="c" * 40,
                            created_at="2026-12-05T07:59:00Z", updated_at=now)
@@ -903,6 +918,9 @@ class ManagedCloseTests(unittest.TestCase):
                 if folder in (child["journal_folder_id"], failed["journal_folder_id"]) and folder in query]))
 
         f.drive.check = check
+        f.drive.owner = "fixture-owner"
+        for key in ("evidence_folder_id", "private_data_folder_id"):
+            f.proof_folders[child[key]] = f.drive.root_id
         f.drive.get = lambda path, _: archive_metadata[path.split("/")[-1]]
         f.drive.request = list_journal
         f.gh = f.objects.__getitem__
@@ -1018,8 +1036,7 @@ class ManagedCloseTests(unittest.TestCase):
             return close.reviewed_continuation(f.drive, f.gh, child, next_bootstrap, next_day,
                 lambda: close.utc("2026-12-08T01:00:00Z"), f.archives.__getitem__)
 
-        with (patch.object(runtime, "expected_sessions", cache(runtime.expected_sessions)),
-              patch.object(runtime, "rights_and_bootstrap", return_value=f.bootstrap)):
+        with patch.object(runtime, "expected_sessions", cache(runtime.expected_sessions)):
             self.assertEqual(verify_parent()["baseline_session"], "2026-12-04")
             self.assertEqual(verify_parent()["target_session"], next_day)
             raw_id = f.terminal["receipts"][0]["objects"][0]["file_id"]
@@ -1032,6 +1049,88 @@ class ManagedCloseTests(unittest.TestCase):
             f.grant(child, 22, "2026-12-08T00:01:00Z")
             with self.assertRaisesRegex(close.Refused, "MANAGED_REVIEWED_CLOSE_MEMBER"):
                 verify_parent()
+
+    def test_real_a4_consumer_reads_source_recovery_and_rejects_mutated_archive(self):
+        from tools import a4_a1_price_monitor as prices
+
+        runtime = close.managed
+        f = self.same_session_fixture()
+        self.execute_recovery_fixture(f)
+        cutoff = close.utc("2026-12-05T08:30:00Z")
+        published = []
+        analysis_folder = "private-fixture-a4-analysis"
+        f.proof_folders[analysis_folder] = f.drive.root_id
+        source = f.current_run
+        source["repository"]["id"] = source["head_repository"]["id"] = 333
+        head = "d" * 40
+        f.objects[f"{close.REPO}/branches/master"] = dict(protected=True, commit=dict(sha=head))
+        f.objects[f"{close.REPO}/actions/runs/903"] = dict(source, id=903, head_sha=head, status="in_progress",
+            path=".github/workflows/daily_crisis_monitor.yml", created_at="2026-12-05T08:25:00Z")
+        jobs = f.objects[f"{close.REPO}/actions/runs/902/jobs?per_page=100"]["jobs"]
+        f.objects[f"{close.REPO}/actions/runs/902/attempts/1/jobs?per_page=100"] = dict(
+            total_count=len(jobs), jobs=[dict(job, run_id=902, run_attempt=1, head_sha=source["head_sha"]) for job in jobs])
+        checkpoint_sha = f.result["checkpoint_sha256"]
+        checkpoint_id = next(fid for fid, parent in f.proof_folders.items() if parent == f.child["journal_folder_id"]
+                             and close.digest(self.files[fid]) == checkpoint_sha)
+        checkpoint_ref = dict(file_id=checkpoint_id, bytes=len(self.files[checkpoint_id]), sha256=checkpoint_sha)
+        meter = dict(self.meter, status="COMPLETE", run_id=902, source_sha=source["head_sha"],
+                     managed_control_sha256=f.child_sha, managed_checkpoint_sha256=checkpoint_sha)
+        result = dict(f.result, source_admission=False, pit_verified=False, economic_authority=False)
+        f.artifact(902, 922, meter, result)
+        metadata = f.objects[f"{close.REPO}/actions/runs/902/artifacts?per_page=100"]["artifacts"][0]
+        metadata.update(created_at=source["updated_at"], workflow_run=dict(id=902, head_sha=source["head_sha"],
+            head_branch="master", repository_id=333, head_repository_id=333))
+
+        def archive(artifact_id, path, cap):
+            raw = f.archives[artifact_id]
+            self.assertLessEqual(len(raw), cap)
+            path.write_bytes(raw)
+            return "sha256:" + close.digest(raw)
+
+        client = SimpleNamespace(json=lambda path: f.gh(close.REPO + path), archive=archive)
+        dates = prices.mcal.get_calendar("NYSE").schedule(start_date="2025-10-01", end_date=f.day).tail(prices.HISTORY)
+        sessions = list(dates.index.strftime("%Y-%m-%d"))
+        projection = {}
+        for index, name in enumerate(self.scope):
+            last_close, last_volume = (2, 20) if name in self.covered else (None, None)
+            history = [1 + 2 * (index % 2) + offset / 1000 for offset in range(prices.HISTORY - 1)]
+            projection[name] = dict(close=history + [last_close], raw_close=history + [last_close],
+                                    volume=[1000] * (prices.HISTORY - 1) + [last_volume])
+        bundle = dict(schema=prices.PRICE_BUNDLE, price_basis=prices.BASIS, sessions=sessions, prices=projection,
+                      a1_run_id=902, a1_checkpoint_sha256=checkpoint_sha, readback_sha256=checkpoint_sha)
+        control = dict(schema=prices.CURRENT_CONTROL, purpose="PRIVATE_RESEARCH_ONLY", source_run_id=902,
+                       source_session=f.day, source_head_sha=source["head_sha"], checkpoint=checkpoint_ref,
+                       created_at="2026-12-05T08:15:00Z", expires_at="2026-12-05T09:00:00Z",
+                       source_control=f.put(1022, f.child, analysis_folder),
+                       bundle=f.put(1023, bundle, analysis_folder))
+        pinned = f.put(1024, control, analysis_folder)
+        inputs = dict(a1_price_control_file_id=pinned["file_id"], a1_price_control_sha256=pinned["sha256"],
+                      expected_price_head=head)
+        scope = dict(root_folder=f.drive.root_id, analysis_folder=analysis_folder, owner_sha256=f.child["owner_sha256"])
+
+        def persist(drive, folder, raw, suffix):
+            self.assertIs(drive, f.drive)
+            self.assertEqual((folder, suffix), (analysis_folder, ".json"))
+            published.append(close.digest(raw))
+            return f.put(1025, close.decode(raw), folder)
+
+        def consume():
+            return prices.consume_current(f.drive, scope, inputs, client, cutoff=cutoff, run_id="903",
+                                          attempt="1", code_sha=head, clock=lambda: cutoff)
+
+        with (patch.object(runtime, "expected_sessions", cache(runtime.expected_sessions)),
+              patch.object(prices.capture, "persist_object", persist)):
+            receipt = consume()
+            self.assertEqual(receipt["status"], "PRIVATE_REPORT_READBACK_VERIFIED")
+            self.assertEqual(receipt["source_same_session_recovery_sha256"], runtime.sha(f.terminal["same_session_recovery"]))
+            self.assertEqual(receipt["benchmark"]["common_session"], f.day)
+            self.assertFalse(receipt["native_risk_admitted"])
+            self.assertEqual(published, [receipt["report_sha256"]])
+            raw_id = f.terminal["receipts"][0]["objects"][0]["file_id"]
+            self.files[raw_id] = b"tampered after Source COMPLETE"
+            with self.assertRaisesRegex(close.Refused, "MANAGED_OBJECT_HASH"):
+                consume()
+            self.assertEqual(len(published), 1)
 
     def test_same_session_refuses_missing_duplicate_tampered_originals_and_reservation_refund(self):
         for case, reason in (("missing", "MANAGED_SAME_SESSION_MANIFEST"),
