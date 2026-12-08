@@ -12870,3 +12870,16 @@ price grid and cannot establish future suspensions.
   directory. Verify in a sibling staging directory and move only a trusted
   bundle into the artifact path. Emit the current step's upload signal after
   publication, including trusted BLOCKED diagnostics with a nonzero exit.
+
+## 2026-12-08 — Recheck partial Source archives before resuming a close
+
+- Run 47997963594/1 stopped at a Drive create HTTP 500. The terminal journal
+  held no prices, while 131 verified original groups already covered 524 names.
+  Replay and bind the verified groups before the next collection, and reserve
+  the failed allowance in full. The failed final meter has an explicit null
+  `checkpoint_sha256`; verify the new COMPLETE through the successful managed
+  meter's `managed_checkpoint_sha256` and private readback.
+- Preserve the original asset observation clocks and Drive raw archive time
+  when the failed terminal lacks exact collection intervals. Recheck the mixed
+  receipt against both producers before using it as a subsequent session's
+  parent. Validate that session's own official nontrading evidence.

@@ -333,6 +333,15 @@ specification, its pinned parent artifact alone can use the 150,000-byte
 managed archive limit. The reader checks its artifact ID and digest, and
 the Source helper still validates its metadata and individual members.
 
+For a Source control with `same_session_recovery`, the completed workflow
+result must carry the same recovery binding as the pinned COMPLETE checkpoint.
+The Source recovery verifier replays each origin under its own run and clocks.
+The A4 reader then checks the union against the bundle and records the binding
+digest in the report and public receipt. Before publication it rechecks the
+recovery evidence under the existing current-session and expiry checks.
+An archived evaluation retains its actual replay cutoff and can report a
+delayed common benchmark session without issuing a current consumer ACK.
+
 Keep the morning price follow-up separate from the prior evening's crisis
 diagnosis. For the December 3 NYSE session the Native cutoff was 22:00 UTC.
 The price reader first considered that session settled at 22:30 UTC, when
