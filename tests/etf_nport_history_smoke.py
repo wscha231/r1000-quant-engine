@@ -481,8 +481,57 @@ def test_unreadable_existing_file_is_never_overwritten() -> None:
     print("PASS test_unreadable_existing_file_is_never_overwritten")
 
 
+def test_blank_series_copy_proves_no_series() -> None:
+    # A6 round 2 (#670 issuecomment-7505382204): <seriesId/> in headerData beside
+    # S000004347 in genInfo was read as a match and replaced the earlier rows.
+    filled = _nport_doc("S000004347", [("TSLA", "9.0")])
+    blank_header = filled.replace(
+        "<formData>",
+        "<headerData><filerInfo><seriesClassInfo><seriesId/></seriesClassInfo></filerInfo></headerData><formData>",
+        1)
+    assert benh.nport_series_id(blank_header) == ""
+    assert benh.filing_matches_series(blank_header, "S000004347") is False
+    outcome, rows, key = benh.classify_nport_filing(
+        blank_header, spec={"etf_ticker": "ARKK"}, series_id="S000004347",
+        accepted_ts="2026-09-29T16:30:44-04:00", max_holdings=25)
+    assert (outcome, key) == ("series_mismatch", None) and rows.empty, (outcome, key)
+    assert benh.filing_matches_series(filled, "S000004347") is True
+    print("PASS test_blank_series_copy_proves_no_series")
+
+
+def test_replacing_every_existing_row_keeps_extra_columns() -> None:
+    # A6 round 2: when the re-read filing's rows were all the existing rows, the
+    # merge raised KeyError ['coverage_kind'] instead of finishing.
+    if not _has_parquet():
+        print("SKIP test_replacing_every_existing_row_keeps_extra_columns (no parquet engine; covered in CI)")
+        return
+    tmp = Path(tempfile.mkdtemp())
+    existing_path = tmp / "etf_holdings.parquet"
+    t1 = "2026-09-29T20:30:44Z"
+    pd.DataFrame([{"etf_ticker": "ARKK", "etf_label": "x", "theme": "t", "holding_ticker": "ROKU",
+                   "holding_name": "n", "holding_weight": 0.04, "source": "sec_nport",
+                   "as_of_date": "2026-07-31", "available_from": t1, "coverage_kind": "TOP_ONLY"}]
+                 ).to_parquet(existing_path, index=False)
+    history = pd.DataFrame([{"etf_ticker": "ARKK", "etf_label": "x", "theme": "t", "holding_ticker": "TSLA",
+                             "holding_name": "n", "holding_weight": 0.09, "source": "sec_nport",
+                             "as_of_date": "2026-07-31", "available_from": "2026-09-29T16:30:44-04:00"}]
+                           )[benh.OUTPUT_COLUMNS]
+    merged = benh.merge_with_existing(history, existing_path, replace_filings={("ARKK", t1)})
+    assert list(merged.columns) == benh.OUTPUT_COLUMNS + ["coverage_kind"], merged.columns.tolist()
+    assert list(merged.holding_ticker) == ["TSLA"], merged.to_dict("records")
+    assert pd.isna(merged["coverage_kind"].iloc[0])
+    # An existing file with the extra column but no rows merges the same way.
+    pd.DataFrame(columns=benh.OUTPUT_COLUMNS + ["coverage_kind"]).to_parquet(existing_path, index=False)
+    empty_base = benh.merge_with_existing(history, existing_path)
+    assert list(empty_base.columns) == benh.OUTPUT_COLUMNS + ["coverage_kind"], empty_base.columns.tolist()
+    assert len(empty_base) == 1
+    print("PASS test_replacing_every_existing_row_keeps_extra_columns")
+
+
 def main() -> int:
     tests = [test_parse_pit_and_schema, test_parse_empty_and_malformed, test_merge_pit_dedup,
+             test_blank_series_copy_proves_no_series,
+             test_replacing_every_existing_row_keeps_extra_columns,
              test_only_series_verified_filings_issue_replace_keys,
              test_unverified_response_keeps_earlier_filing_rows,
              test_unreadable_existing_file_is_never_overwritten,

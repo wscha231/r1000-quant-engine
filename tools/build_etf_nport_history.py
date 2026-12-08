@@ -237,7 +237,9 @@ def nport_series_id(xml_text: str) -> str:
 
     The id appears in headerData/seriesClassInfo as well as in genInfo. A
     document whose seriesId elements disagree names no single series, so it
-    returns '' and can never be attributed to an ETF.
+    returns '' and can never be attributed to an ETF. An empty copy counts as
+    disagreement: a blank <seriesId/> beside a filled one does not prove the
+    series.
     """
     if not xml_text or not xml_text.strip():
         return ""
@@ -246,8 +248,7 @@ def nport_series_id(xml_text: str) -> str:
     except (ET.ParseError, ValueError):
         return ""
     ids = {_text(el).upper() for el in root.iter() if _strip_ns(el.tag) == "seriesId"}
-    ids.discard("")
-    return next(iter(ids)) if len(ids) == 1 else ""
+    return next(iter(ids)) if len(ids) == 1 and "" not in ids else ""
 
 
 def filing_matches_series(xml_text: str, expected_series_id: str) -> bool:
@@ -581,6 +582,11 @@ def merge_with_existing(
     for col in OUTPUT_COLUMNS:
         if col not in combined.columns:
             combined[col] = "" if col not in {"holding_weight"} else 0.0
+    # Every existing row may have been replaced: the existing file's extra
+    # columns (coverage_kind, ...) then stay in the schema with empty values.
+    for col in columns:
+        if col not in combined.columns:
+            combined[col] = pd.NA
     combined["available_from"] = combined["available_from"].map(normalize_available_from_value)
     combined = combined.drop_duplicates(["etf_ticker", "holding_ticker", "available_from"], keep="last")
     return combined[columns].reset_index(drop=True)
