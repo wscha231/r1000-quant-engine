@@ -1,4 +1,5 @@
 """Verify coverage, lifecycle and original-run invariants without external calls."""
+from collections import Counter
 from copy import deepcopy
 from datetime import date, datetime, timedelta, timezone
 from functools import cache, partial
@@ -736,7 +737,7 @@ class ManagedCloseTests(unittest.TestCase):
         with self.assertRaisesRegex(close.Refused, "^MANAGED_BUDGET_RENEWAL_SCOPE$"):
             close.managed.budget_renewal(f.child)
 
-    def same_session_fixture(self):
+    def same_session_fixture(self, *, duplicate_asset_id=False):
         runtime = close.managed
         self.control["per_run_allowance"]["provider_gets"] = 1000
         baseline_session, session = "2026-12-03", "2026-12-04"
@@ -756,6 +757,8 @@ class ManagedCloseTests(unittest.TestCase):
         before_failure = "2026-12-05T02:10:00Z"
         blocked_at = "2026-12-05T02:40:00Z"
         asset_ids = {ticker: f"12345678-abcd-4321-1234-{index:012}" for index, ticker in enumerate(self.covered)}
+        if duplicate_asset_id:
+            asset_ids[self.covered[1]] = asset_ids[self.covered[0]]
         archive_metadata = {}
         f.requests = []
 
@@ -992,9 +995,9 @@ class ManagedCloseTests(unittest.TestCase):
                 close.verify_same_session_recovery_receipt(f.drive, f.gh, f.child, f.bootstrap, terminal,
                                                            f.archives.__getitem__)
 
-    def dec07_continuation_fixture(self):
+    def dec07_continuation_fixture(self, *, duplicate_asset_id=False):
         runtime = close.managed
-        f = self.same_session_fixture()
+        f = self.same_session_fixture(duplicate_asset_id=duplicate_asset_id)
         self.execute_recovery_fixture(f)
         prior, next_day = f.child, "2026-12-07"
         refs = {close.digest(self.files[fid]): dict(file_id=fid, sha256=close.digest(self.files[fid]),
@@ -1032,11 +1035,11 @@ class ManagedCloseTests(unittest.TestCase):
             dict(provider="alpaca_sip", symbols=group["capture_membership_hint"]["symbols"], receipt=group["objects"][-1])
             for group in f.terminal["receipts"]]}
 
-        def verify_parent():
+        def verify_parent(*, verified_baseline=None):
             return close.reviewed_continuation(f.drive, f.gh, child, next_bootstrap, next_day,
-                lambda: close.utc("2026-12-08T01:00:00Z"), f.archives.__getitem__)
+                lambda: close.utc("2026-12-08T01:00:00Z"), f.archives.__getitem__, verified_baseline=verified_baseline)
 
-        f.next_control, f.verify_parent = child, verify_parent
+        f.next_control, f.next_bootstrap, f.verify_parent = child, next_bootstrap, verify_parent
         f.next_history = f.objects[f"{close.REPO}/actions/workflows/{runtime.WORKFLOW}/runs?{query}"]
         return f
 
@@ -1050,13 +1053,126 @@ class ManagedCloseTests(unittest.TestCase):
             raw_id = f.terminal["receipts"][0]["objects"][0]["file_id"]
             retained = self.files[raw_id]
             self.files[raw_id] = b"changed after completion"
+            baseline = {}
             with self.assertRaisesRegex(close.Refused, "MANAGED_OBJECT_HASH"):
-                f.verify_parent()
+                f.verify_parent(verified_baseline=baseline)
+            self.assertEqual(baseline, {})
             self.files[raw_id] = retained
+            with patch.dict(f.next_bootstrap, groups=[]):
+                with self.assertRaisesRegex(close.Refused, "^MANAGED_REVIEWED_CLOSE_BOOTSTRAP$"):
+                    f.verify_parent(verified_baseline=baseline)
+            self.assertEqual(baseline, {})
             child["reviewed_close_continuation"]["target_lifecycle"] = prior["reviewed_close_continuation"]["target_lifecycle"]
             f.grant(child, 22, "2026-12-08T00:01:00Z")
             with self.assertRaisesRegex(close.Refused, "MANAGED_REVIEWED_CLOSE_MEMBER"):
-                f.verify_parent()
+                f.verify_parent(verified_baseline=baseline)
+            self.assertEqual(baseline, {})
+
+    def test_dec07_collection_reads_each_verified_parent_object_once_and_rechecks_fresh_prices(self):
+        self.check_dec07_collection()
+
+    def test_dec07_collection_reuses_parent_after_accounting_for_the_scheduled_refusal(self):
+        self.check_dec07_collection(with_refusal=True)
+
+    def check_dec07_collection(self, *, with_refusal=False):
+        runtime = close.managed
+        f = self.dec07_continuation_fixture()
+        child, day = f.next_control, "2026-12-07"
+        if with_refusal:
+            self.add_scheduled_refusal(f)
+            history = sorted(f.next_history["workflow_runs"], key=lambda run: run["id"])
+            child["budget_renewal"]["parent_reservations_sha256"] = runtime.sha([
+                {key: run[key] for key in close.RUN_ACCOUNTING_FIELDS} for run in history])
+            f.grant(child, 22, "2026-12-08T00:01:00Z")
+        now = close.utc("2026-12-08T01:00:00Z")
+        context = dict(run_id=906, head="d" * 40, event="workflow_dispatch")
+        gate = dict(ready=True, session_date=day, checked_at_utc=now.isoformat())
+        parent_ids = {ref["file_id"] for group in f.terminal["receipts"] for ref in group["objects"]}
+        reads, checks, checked_symbols = Counter(), Counter(), []
+        current_requests = []
+        old_read, old_check = f.drive.read, f.drive.check
+
+        def read(fid, *length):
+            reads[fid] += 1
+            return old_read(fid, *length)
+
+        def check(fid, parent=None, folder=True):
+            checks[fid] += 1
+            return old_check(fid, parent, folder=folder)
+
+        def precheck(names, *_):
+            checked_symbols.extend(names)
+            return f.asset_evidence(names, now.isoformat())
+
+        def provider(url, **unused):
+            query = parse_qs(urlsplit(url).query)
+            names = query["symbols"][0].split(",")
+            exclusive_end = (date.fromisoformat(query["end"][0][:10]) + timedelta(days=1)).isoformat()
+            self.assertEqual(runtime.expected_sessions(query["start"][0][:10], exclusive_end), {day})
+            current_requests.append((query["adjustment"][0], names))
+            return close.encoded(dict(bars={name: [dict(t=day + "T00:00:00Z", o=1, h=2, l=1, c=2, v=20)]
+                                           for name in names}, next_page_token=None))
+
+        f.drive.read, f.drive.check = read, check
+        journals = runtime.journal_rows
+        meter = SimpleNamespace(perform=provider, used={}, identity={}, save=lambda: None)
+        keys = {key: value for key, value in child.items() if key != "approval_reference"}
+        with (patch.object(close, "SCHEDULE_REFUSAL_HEAD", f.current_run["head_sha"]),
+              patch.object(runtime, "expected_sessions", cache(runtime.expected_sessions)),
+              patch.object(runtime, "capture_market_gate", return_value=gate),
+              patch.object(runtime, "provider_endpoint_gate", return_value=gate),
+              patch.object(runtime, "journal_rows", side_effect=lambda drive, control:
+                           [] if control is child else journals(drive, control)),
+              patch.object(runtime.capture, "persist_object", f.persist),
+              patch.object(runtime.capture, "precheck_assets", side_effect=precheck),
+              patch.object(runtime.capture, "request_pages", partial(runtime.capture.request_pages, pause=lambda _: None)),
+              patch.object(close, "reviewed_continuation", wraps=partial(close.reviewed_continuation,
+                           read_artifact=f.archives.__getitem__)),
+              patch.dict(runtime.os.environ, {"GITHUB_SHA": context["head"]})):
+            result = runtime.execute(child, runtime.sha(keys), dict(active_tickers=self.scope, watch_tickers=[]),
+                f.next_bootstrap, [{"id": context["run_id"]}], f.drive, meter, context, "fixture-key", "fixture-secret",
+                clock=lambda: now, market_preflight=gate, gh=f.gh)
+        self.assertEqual(len(parent_ids), 456)
+        self.assertTrue(all(reads[fid] == checks[fid] == 1 for fid in parent_ids))
+        self.assertEqual(sorted(checked_symbols), self.covered)
+        self.assertEqual(len(current_requests), 304)
+        for basis in ("raw", "split"):
+            self.assertEqual(sorted(name for actual, names in current_requests if actual == basis for name in names),
+                             self.covered)
+        completed = [close.decode(self.files[fid]) for fid, folder in f.proof_folders.items()
+                     if folder == child["journal_folder_id"] and close.digest(self.files[fid]) == result["checkpoint_sha256"]]
+        self.assertEqual(len(completed), 1)
+        new_ids = {ref["file_id"] for group in completed[0]["receipts"] for ref in group["objects"]}
+        self.assertEqual(len(new_ids), 456)
+        self.assertFalse(parent_ids & new_ids)
+        self.assertTrue(all(reads[fid] == checks[fid] == 1 for fid in new_ids))
+        self.assertEqual(meter.identity["managed_checkpoint_sha256"], result["checkpoint_sha256"])
+        self.assertEqual(result["rows"], 1212)
+
+        ticker = "SPY"
+        current = f.asset_evidence([ticker], now.isoformat())[0]
+        asset = close.decode(current["response_utf8"].encode())
+        verified_id = asset["id"]
+        asset["id"] = "87654321-abcd-4321-1234-000000000000"
+        raw = close.encoded(asset)
+        current.update(response_utf8=raw.decode(), sha256=close.digest(raw))
+        with patch.object(runtime.capture, "precheck_assets", return_value=[current]) as precheck_asset:
+            updates, held, reused, receipts, rows = runtime.collect_groups(
+                f.drive, meter, child, {"groups": []}, {ticker}, {}, {}, day, "fixture-key", "fixture-secret",
+                clock=lambda: now, verified_baseline=({ticker: "2026-12-04"}, {ticker: verified_id}))
+        precheck_asset.assert_called_once()
+        self.assertEqual(held, {ticker: "PROVIDER_SECURITY_ID_CHANGED"})
+        self.assertEqual((updates, reused, receipts, rows), ({}, [], [], 0))
+        self.assertEqual(len(current_requests), 304)
+
+    def test_dec07_duplicate_parent_asset_id_cannot_supply_the_capture_baseline(self):
+        runtime = close.managed
+        with patch.object(runtime, "expected_sessions", cache(runtime.expected_sessions)):
+            f = self.dec07_continuation_fixture(duplicate_asset_id=True)
+            baseline = {}
+            with self.assertRaisesRegex(close.Refused, "^MANAGED_COMPLETE_PARENT_ASSET_ID$"):
+                f.verify_parent(verified_baseline=baseline)
+            self.assertEqual(baseline, {})
 
     def add_scheduled_refusal(self, f):
         runtime = close.managed

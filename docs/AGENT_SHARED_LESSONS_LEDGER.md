@@ -12860,3 +12860,11 @@ price grid and cannot establish future suspensions.
   hosted job and artifact, and the unchanged private journal before binding
   that refusal. Preserve both runs in the history and the successful slot's
   full reservation. A generic BLOCKED result alone leaves accounting unresolved.
+
+### 2026-12-08 — Count repeated private archive reads in Source preflight
+
+- A managed continuation replayed 152 parent groups and then tried to read
+  the same 456 objects while bootstrapping. The repeat costs 912 Drive requests.
+  Bind the coverage and distinct provider IDs from the verified replay in the
+  same execution. Verify the bootstrap and lifecycle before using the result,
+  and preserve current-session asset checks, writes and readback.
