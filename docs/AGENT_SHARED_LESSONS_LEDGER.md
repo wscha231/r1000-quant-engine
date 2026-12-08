@@ -12852,3 +12852,10 @@ price grid and cannot establish future suspensions.
   when the failed terminal lacks exact collection intervals. Recheck the mixed
   receipt against both producers before using it as a subsequent session's
   parent. Validate that session's own official nontrading evidence.
+
+## 2026-12-08 — Preserve the next NYSE close across exchange holidays
+
+- A weekday offset treated January 1 as a fill date and dropped the preceding
+  month-end decision from a valid evaluation window. Resolve the next session
+  through the NYSE calendar and require that calendar for the bridge. Exercise
+  both the helper and the strict preflight across the year boundary.

@@ -10048,10 +10048,14 @@ def choose_catboost_task_type() -> str:
 
 
 def _estimated_next_close_fill_date(rebalance_date: Any) -> pd.Timestamp | None:
+    """Resolve the next scheduled NYSE close date for a rebalance."""
     decision_date = pd.to_datetime(rebalance_date, errors="coerce")
-    if pd.isna(decision_date):
+    if pd.isna(decision_date) or mcal is None:
         return None
-    return (pd.Timestamp(decision_date).normalize() + pd.tseries.offsets.BDay(1)).normalize()
+    decision = pd.Timestamp(decision_date)
+    next_day = decision.normalize() + pd.DateOffset(days=1)
+    fill_date = next_nyse_trading_day_on_or_after(next_day)
+    return fill_date.tz_localize(decision.tz) if fill_date is not None else None
 
 
 def monthly_test_dates(df: pd.DataFrame, evaluation_start_date: Any = None) -> list[pd.Timestamp]:

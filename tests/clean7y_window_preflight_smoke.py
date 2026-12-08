@@ -5,6 +5,7 @@ import json
 import subprocess
 import sys
 from pathlib import Path
+from unittest.mock import patch
 
 import pandas as pd
 
@@ -13,6 +14,7 @@ sys.path.insert(0, str(REPO))
 
 from r1000_config import EngineConfig  # noqa: E402
 from r1000_pipeline import (  # noqa: E402
+    _estimated_next_close_fill_date,
     annotate_effective_portfolio_candidate_gate,
     apply_latest_ranking_eligibility,
     attach_decision_time_provenance,
@@ -62,6 +64,13 @@ def write_manifest(root: Path, start: str = "2019-05-09") -> None:
 
 
 def main() -> int:
+    assert _estimated_next_close_fill_date("2023-12-29") == pd.Timestamp("2024-01-02")
+    assert _estimated_next_close_fill_date(pd.Timestamp("2025-12-31", tz="UTC")) == (
+        pd.Timestamp("2026-01-02", tz="UTC")
+    )
+    with patch("r1000_pipeline.mcal", None):
+        assert _estimated_next_close_fill_date("2023-12-29") is None
+
     effective_override = annotate_effective_portfolio_candidate_gate(
         pd.DataFrame(
             [{
@@ -290,6 +299,28 @@ def main() -> int:
     assert status["target_book_scope"] == "operating"
     assert status["mode"] == "post_book"
     assert status["post_book_validation_required"] is False
+
+    holiday_out = base / "holiday_bridge"
+    subprocess.run(
+        [
+            sys.executable,
+            str(REPO / "tools" / "run_clean7y_window_preflight.py"),
+            "--evaluation-start-date", "2024-01-02",
+            "--expected-first-decision", "2023-12-29",
+            "--end-date", "2024-02-29",
+            "--must-be-before", "2024-01-31",
+            "--min-calendar-trading-days", "1",
+            "--latest-run", str(latest),
+            "--output-dir", str(holiday_out),
+            "--source-only",
+            "--strict",
+        ],
+        cwd=REPO,
+        check=True,
+    )
+    holiday_status = json.loads((holiday_out / "status.json").read_text(encoding="utf-8"))
+    assert holiday_status["monthly_test_dates_first"] == "2023-12-29"
+    assert holiday_status["expected_first_decision_next_close_fill"] == "2024-01-02"
 
     # Official AlphaOps books are produced by the later sidecar. Their absence
     # must not fail the pre-sidecar operating-book gate, while the explicit
