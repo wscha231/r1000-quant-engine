@@ -745,3 +745,53 @@ the older daily job; it cannot open the private managed job's stale market
 window. A weekend preparation is therefore not evidence that collection can
 run immediately. A later eligible run may recover the explicitly bound older
 adjacent session, while A4's current expected session remains a separate check.
+
+### Recover the 82 missing prices from the 12/04 interrupted publication
+
+Use the existing manual `managed_refresh=true` route and a fresh single-slot
+control. The 608-member profile must retain the same approved account, rights,
+scope, and exact adjacent 12/03 COMPLETE. The 12/04 witness must cover the
+entire new control window and verify official AES and TECH nontrading for that
+session. The existing deployment, market-clock, and provider-delay checks apply.
+
+The optional `same_session_recovery` object uses
+`a1-managed-same-session-recovery-v1`. Bind `failed_control`,
+`failed_reservation`, `failed_checkpoint`, and `retained_manifest` as owner-only
+references with byte lengths and SHA-256 digests. Bind `failed_artifact_id`,
+`failed_artifact_sha256`, and the exact member-byte `failed_meter_sha256`.
+The retained manifest uses `a1-managed-same-session-retained-groups-v1` with
+`run_id`, `session`, and `groups`. In original symbol order it contains 131
+triples of RAW ZIP, normalized gzip, and capture receipt references. Each
+original must replay to both bases for its four named securities, with stable
+asset IDs matching the accepted baseline.
+
+In this mode the renewal's parent is the failed control. Use its BLOCKED
+checkpoint digest for `budget_renewal.parent_checkpoint_sha256` and carry the
+full failed reservation on top of the earlier opening usage. Read and validate
+the failure's actual meter independently. The failed meter has an explicit
+`checkpoint_sha256` of JSON null. The new successful run's final meter uses
+`managed_checkpoint_sha256` for its verified COMPLETE. The new immutable
+OWNER grant binds the exact control, `budget_renewal_sha256`, and
+`same_session_recovery_sha256`. Each digest is for the corresponding canonical
+JSON object. The existing allowance covers one manual attempt in a fresh journal.
+
+The collector receives only the 82 missing symbols. The private COMPLETE
+contains 606 prices, 1,212 paired RAW/SPLIT rows, SPY and QQQ for the common
+session, and two official nontrading dispositions. Its `reused` list contains
+the 524 replayed symbols. The first 131 entries in `receipts` preserve the
+failed producer's original references, asset precheck times, and Drive
+`raw_archived_by_utc` upper bound. Their exact collection start and finish
+fields are null. The remaining receipts preserve the new producer's actual
+collection intervals. The `same_session_recovery` result binds both producer
+SHAs and run, attempt, and job identifiers, plus the failed reservation,
+checkpoint, artifact and meter digests.
+
+Consumers verify the owner-only COMPLETE bytes and the new run's final meter,
+then call `verify_same_session_recovery_receipt(drive, gh, control, bootstrap,
+terminal, read_artifact=...)` in `tools.reconcile_a1_managed_close` with the
+verified control and bootstrap. It checks the succeeded job and independently
+replays both partitions and the lifecycle chain. The next managed session uses
+this same verifier before accepting the mixed COMPLETE as its parent and
+requires its own target-date witness and accounting approval. Source evidence
+remains private and research-only. A4 applies its own admission, point-in-time
+and purpose-specific rights checks.
