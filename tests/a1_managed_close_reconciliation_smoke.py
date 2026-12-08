@@ -992,7 +992,7 @@ class ManagedCloseTests(unittest.TestCase):
                 close.verify_same_session_recovery_receipt(f.drive, f.gh, f.child, f.bootstrap, terminal,
                                                            f.archives.__getitem__)
 
-    def test_dec07_parent_requires_mixed_dec04_replay_and_its_own_lifecycle(self):
+    def dec07_continuation_fixture(self):
         runtime = close.managed
         f = self.same_session_fixture()
         self.execute_recovery_fixture(f)
@@ -1036,19 +1036,146 @@ class ManagedCloseTests(unittest.TestCase):
             return close.reviewed_continuation(f.drive, f.gh, child, next_bootstrap, next_day,
                 lambda: close.utc("2026-12-08T01:00:00Z"), f.archives.__getitem__)
 
+        f.next_control, f.verify_parent = child, verify_parent
+        f.next_history = f.objects[f"{close.REPO}/actions/workflows/{runtime.WORKFLOW}/runs?{query}"]
+        return f
+
+    def test_dec07_parent_requires_mixed_dec04_replay_and_its_own_lifecycle(self):
+        runtime = close.managed
+        f = self.dec07_continuation_fixture()
+        prior, child = f.child, f.next_control
         with patch.object(runtime, "expected_sessions", cache(runtime.expected_sessions)):
-            self.assertEqual(verify_parent()["baseline_session"], "2026-12-04")
-            self.assertEqual(verify_parent()["target_session"], next_day)
+            self.assertEqual(f.verify_parent()["baseline_session"], "2026-12-04")
+            self.assertEqual(f.verify_parent()["target_session"], "2026-12-07")
             raw_id = f.terminal["receipts"][0]["objects"][0]["file_id"]
             retained = self.files[raw_id]
             self.files[raw_id] = b"changed after completion"
             with self.assertRaisesRegex(close.Refused, "MANAGED_OBJECT_HASH"):
-                verify_parent()
+                f.verify_parent()
             self.files[raw_id] = retained
             child["reviewed_close_continuation"]["target_lifecycle"] = prior["reviewed_close_continuation"]["target_lifecycle"]
             f.grant(child, 22, "2026-12-08T00:01:00Z")
             with self.assertRaisesRegex(close.Refused, "MANAGED_REVIEWED_CLOSE_MEMBER"):
-                verify_parent()
+                f.verify_parent()
+
+    def add_scheduled_refusal(self, f):
+        runtime = close.managed
+        failed = dict(f.current_run, id=903, event="schedule", conclusion="failure",
+            created_at="2026-12-05T09:00:00Z", updated_at="2026-12-05T09:03:00Z",
+            repository=dict(full_name=runtime.REPO, id=1), head_repository=dict(full_name=runtime.REPO, id=1))
+        f.next_history.update(total_count=2, workflow_runs=[failed, f.current_run])
+        job = dict(id=904, name=runtime.JOB, run_id=failed["id"], run_attempt=1, head_sha=failed["head_sha"],
+            status="completed", conclusion="failure", started_at=failed["created_at"],
+            completed_at="2026-12-05T09:02:00Z", steps=[
+                dict(number=i, name=name, status="completed", conclusion=conclusion)
+                for i, name, conclusion in (
+                    (2, "Run actions/checkout@v4", "success"),
+                    (5, "Verify standing rights, cumulative reservation and missing intervals", "failure"),
+                    (6, "Publish safe maintenance result and final meter", "success"))])
+        f.objects[f"{close.REPO}/actions/runs/903"] = failed
+        f.objects[f"{close.REPO}/actions/runs/903/jobs?per_page=100"] = dict(total_count=1, jobs=[job])
+        item = dict(id=923, name="a1-managed-ohlcv-903", expired=False, created_at="2026-12-05T09:01:00Z",
+            workflow_run=dict(id=903, head_sha=failed["head_sha"], head_branch="master",
+                              repository_id=1, head_repository_id=1))
+        f.objects[f"{close.REPO}/actions/runs/903/artifacts?per_page=100"] = dict(total_count=1, artifacts=[item])
+        value = f.next_control["budget_renewal"]
+        value["post_parent_refusal"] = dict(run_id=903, job_id=904, artifact_id=923)
+        result = dict(status="BLOCKED", reason="MANAGED_SAME_SESSION_NEW_SLOT", collection_enabled=False,
+                      source_admission=False, pit_verified=False, economic_authority=False)
+
+        def bind_artifact(*, add_meter=False):
+            with io.BytesIO() as stream:
+                with zipfile.ZipFile(stream, "w", zipfile.ZIP_DEFLATED) as zipped:
+                    zipped.writestr("managed_result.json", close.encoded(result))
+                    if add_meter:
+                        zipped.writestr("managed_meter.json", close.encoded(self.meter))
+                raw = stream.getvalue()
+            f.archives[923] = raw
+            sha = close.digest(raw)
+            item.update(size_in_bytes=len(raw), digest="sha256:" + sha)
+            value["post_parent_refusal"]["artifact_sha256"] = sha
+
+        f.rebind_refusal = bind_artifact
+        f.refusal_run, f.refusal_job, f.refusal_item, f.refusal_result = failed, job, item, result
+        bind_artifact()
+
+    def test_scheduled_refusal_retains_both_runs_and_the_full_parent_reservation(self):
+        runtime = close.managed
+        with patch.object(runtime, "expected_sessions", cache(runtime.expected_sessions)):
+            f = self.dec07_continuation_fixture()
+            self.add_scheduled_refusal(f)
+            child = f.next_control
+            value = child["budget_renewal"]
+
+            def grant():
+                f.grant(child, 22, "2026-12-08T00:01:00Z")
+
+            def bind_history():
+                value["parent_reservations_sha256"] = runtime.sha([
+                    {key: run.get(key) for key in close.RUN_ACCOUNTING_FIELDS}
+                    for run in sorted(f.next_history["workflow_runs"], key=lambda run: run["id"])])
+
+            with patch.object(close, "SCHEDULE_REFUSAL_HEAD", f.current_run["head_sha"]):
+                grant()
+                with self.assertRaisesRegex(close.Refused, "^MANAGED_BUDGET_RENEWAL_ACCOUNTING$"):
+                    f.verify_parent()  # Hash covers only the success; the registered failure is missing.
+                bind_history()
+                grant()
+                accepted = f.verify_parent()
+                self.assertEqual((accepted["baseline_session"], accepted["target_session"]),
+                                 ("2026-12-04", "2026-12-07"))
+                self.assertEqual(child["opening_usage"], f.child["cumulative_ceiling"])
+                self.assertEqual(child["cumulative_ceiling"], {
+                    key: child["opening_usage"][key] + value["additional_allowance"][key]
+                    for key in runtime.TOTAL_KEYS})
+
+                for change, subject, field, substitute, refusal in (
+                    ("active", f.refusal_run, "status", "in_progress", "MANAGED_REVIEWED_CLOSE_ACCOUNTING"),
+                    ("rerun", f.refusal_run, "run_attempt", 2, "MANAGED_REVIEWED_CLOSE_ACCOUNTING"),
+                    ("incomplete", f.next_history, "total_count", 3, "MANAGED_REVIEWED_CLOSE_ACCOUNTING"),
+                    ("unclassified clock", f.refusal_run, "created_at", None, "MANAGED_REVIEWED_CLOSE_ACCOUNTING"),
+                    ("interleaved", f.refusal_run, "created_at", "2026-12-05T07:59:30Z",
+                     "MANAGED_BUDGET_RENEWAL_ACCOUNTING"),
+                    ("late", f.refusal_run, "updated_at", f.child["expires_at"],
+                     "MANAGED_BUDGET_RENEWAL_ACCOUNTING"),
+                    ("other producer", f.refusal_run, "head_sha", "d" * 40, "MANAGED_BUDGET_RENEWAL_ACCOUNTING"),
+                    ("wrong job", f.refusal_job, "id", 905, "MANAGED_BUDGET_RENEWAL_REFUSAL"),
+                    ("missing steps", f.refusal_job, "steps", [], "MANAGED_BUDGET_RENEWAL_REFUSAL"),
+                    ("artifact missing", f.refusal_item, "expired", True, "A1_CLOSE_ORIGINAL_ARTIFACT"),
+                    ("artifact altered", f.archives, 923, b"other bytes", "A1_CLOSE_METER_HASH"),
+                    ("other artifact producer", f.refusal_item["workflow_run"], "id", 908,
+                     "MANAGED_BUDGET_RENEWAL_REFUSAL"),
+                ):
+                    with self.subTest(change=change), patch.dict(subject, {field: substitute}):
+                        bind_history()
+                        grant()
+                        with self.assertRaisesRegex(close.Refused, f"^{refusal}$"):
+                            f.verify_parent()
+
+                for change, refusal in (
+                    ("generic_failure", "MANAGED_BUDGET_RENEWAL_REFUSAL"),
+                    ("unexpected_meter", "MANAGED_BUDGET_RENEWAL_REFUSAL"),
+                    ("missing_proof", "MANAGED_BUDGET_RENEWAL_ACCOUNTING"),
+                    ("wrong_grant", "MANAGED_OWNER_SCOPE"),
+                    ("new_reservation", "MANAGED_JOURNAL_PAGE"),
+                ):
+                    with self.subTest(change=change), patch.dict(value):
+                        if change == "generic_failure":
+                            with patch.dict(f.refusal_result, reason="HTTP_ERROR"):
+                                f.rebind_refusal()
+                        else:
+                            f.rebind_refusal(add_meter=change == "unexpected_meter")
+                        bind_history()
+                        grant()
+                        if change == "missing_proof":
+                            value.pop("post_parent_refusal")
+                            grant()
+                        elif change == "wrong_grant":
+                            value["post_parent_refusal"] = dict(value["post_parent_refusal"], artifact_id=924)
+                        elif change == "new_reservation":
+                            f.put(1050, dict(f.terminal, run_id=903, state="RESERVED"), f.child["journal_folder_id"])
+                        with self.assertRaisesRegex(close.Refused, f"^{refusal}$"):
+                            f.verify_parent()
 
     def test_real_a4_consumer_reads_source_recovery_and_rejects_mutated_archive(self):
         from tools import a4_a1_price_monitor as prices
