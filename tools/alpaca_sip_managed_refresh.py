@@ -1099,6 +1099,7 @@ def execute(control, control_sha, policy, bootstrap, history, drive, meter, cont
             require(previous["session"] < target, "MANAGED_RETAINED_QQQ_SESSION_REPLAY")
     reviewed_close = None
     recovery = None
+    parent_baseline = {}
     collectible = tracked
     if "same_session_recovery" in control:
         from tools.reconcile_a1_managed_close import (
@@ -1115,7 +1116,7 @@ def execute(control, control_sha, policy, bootstrap, history, drive, meter, cont
     elif "reviewed_close_continuation" in control:
         from tools.reconcile_a1_managed_close import reviewed_continuation
         reviewed_close = reviewed_continuation(
-            drive, gh, control, bootstrap, market_preflight["session_date"], clock)
+            drive, gh, control, bootstrap, market_preflight["session_date"], clock, verified_baseline=parent_baseline)
         collectible = tracked - reviewed_close["nontrading"].keys()
     slot = len(history)
     base = dict(schema="a1-managed-run-checkpoint-v1", control_sha256=control_sha,
@@ -1156,6 +1157,8 @@ def execute(control, control_sha, policy, bootstrap, history, drive, meter, cont
         scheduling = managed.tier_schedule(roster, tracked, gate["session_date"]) if roster is not None else None
         if recovery is not None:
             identity_kwargs["verified_baseline"] = recovery["baseline"]
+        elif parent_baseline:
+            identity_kwargs["verified_baseline"] = (parent_baseline["coverage"], parent_baseline["identities"])
         if scheduling is None:
             values = collect_groups(drive, meter, control, bootstrap, collectible, coverage, old_held,
                                     gate["session_date"], key, secret, clock, **identity_kwargs)

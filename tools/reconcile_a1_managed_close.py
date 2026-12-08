@@ -478,7 +478,7 @@ def complete_parent_groups(terminal, observed):
     return groups
 
 
-def complete_parent(gh, original, reservation, terminal, spec, read_artifact, *, drive=None):
+def complete_parent(gh, original, reservation, terminal, spec, read_artifact, *, drive=None, verified_baseline=None):
     run_id = managed.integer(terminal.get("run_id"), 1, 2**53 - 1, "MANAGED_COMPLETE_PARENT_RUN")
     run = gh(f"{REPO}/actions/runs/{run_id}")
     require(run.get("id") == run_id and run.get("status") == "completed" and run.get("conclusion") == "success"
@@ -517,7 +517,8 @@ def complete_parent(gh, original, reservation, terminal, spec, read_artifact, *,
         require(drive is not None and result.get("same_session_recovery") == terminal.get("same_session_recovery"),
                 "MANAGED_COMPLETE_PARENT_COVERAGE")
         bootstrap = managed.rights_and_bootstrap(original, drive)
-        verify_same_session_recovery_receipt(drive, gh, original, bootstrap, terminal, read_artifact)
+        verify_same_session_recovery_receipt(drive, gh, original, bootstrap, terminal, read_artifact,
+                                             verified_baseline=verified_baseline)
     require(len(scope) == 608 and {"SPY", "QQQ"} <= observed <= scope and len(absent) in (0, 2)
             and terminal["coverage_updates"] == dict.fromkeys(observed, terminal["session"])
             and not terminal["held"] and (recovery is not None or not terminal["reused"])
@@ -530,7 +531,8 @@ def complete_parent(gh, original, reservation, terminal, spec, read_artifact, *,
     return complete_parent_groups(terminal, observed), absent, finished
 
 
-def reviewed_complete_continuation(drive, gh, control, bootstrap, session, clock, read_artifact):
+def reviewed_complete_continuation(drive, gh, control, bootstrap, session, clock, read_artifact, *,
+                                   verified_baseline=None):
     spec = control["reviewed_close_continuation"]
     folder = control["evidence_folder_id"]
     original = decode(managed.private_bytes(drive, folder, spec["parent_control"], 65_536))
@@ -549,7 +551,8 @@ def reviewed_complete_continuation(drive, gh, control, bootstrap, session, clock
     day = terminal["session"]
     end = (date.fromisoformat(session) + timedelta(days=1)).isoformat()
     require(day < session and managed.expected_sessions(day, end) == {day, session}, "MANAGED_REVIEWED_CLOSE_SESSION")
-    parent_reader = {"drive": drive} if "same_session_recovery" in original else {}
+    parent_baseline = {} if verified_baseline is not None else None
+    parent_reader = {"drive": drive, "verified_baseline": parent_baseline} if "same_session_recovery" in original else {}
     groups, absent, available = complete_parent(gh, original, reserve, terminal, spec, read_artifact, **parent_reader)
     accounting_reader = None
     if "post_parent_refusal" in (managed.budget_renewal(control) or {}):
@@ -576,7 +579,10 @@ def reviewed_complete_continuation(drive, gh, control, bootstrap, session, clock
                 < utc(original["expires_at"]) <= utc(earlier_witness["expires_at"]),
             "MANAGED_COMPLETE_PARENT_NONTRADING")
     verify_suspension_evidence(prior, day)
-    return complete_target_lifecycle(drive, control, day, session, prior, available, clock)
+    result = complete_target_lifecycle(drive, control, day, session, prior, available, clock)
+    if verified_baseline is not None and parent_baseline:
+        verified_baseline.update(parent_baseline)
+    return result
 
 
 def complete_target_lifecycle(drive, control, day, session, prior, available, clock):
@@ -818,7 +824,8 @@ def finish_same_session_recovery(drive, control, terminal, recovery):
                     coverage_updates=dict.fromkeys(recovery["retained_names"] + sorted(recovery["missing"]), day))
 
 
-def verify_same_session_recovery_receipt(drive, gh, control, bootstrap, terminal, read_artifact=fetch_artifact):
+def verify_same_session_recovery_receipt(drive, gh, control, bootstrap, terminal, read_artifact=fetch_artifact, *,
+                                         verified_baseline=None):
     """Read-only A4 replay after finished-run, checkpoint readback and final-meter binding."""
     day, observed = terminal["session"], utc(terminal["completed_at"])
     require(terminal["state"] == "COMPLETE" and terminal.get("reason") is None
@@ -839,15 +846,24 @@ def verify_same_session_recovery_receipt(drive, gh, control, bootstrap, terminal
             and terminal["coverage_updates"] == dict.fromkeys(recovery["retained_names"] + sorted(recovery["missing"]), day),
             "MANAGED_SAME_SESSION_RECEIPT")
     verify_fresh_recovery_groups(drive, control, terminal, recovery, terminal["receipts"][len(retained):])
+    if verified_baseline is not None:
+        coverage, identities = terminal["coverage_updates"], recovery["baseline"][1]
+        # The mixed-close replay matched every archived asset ID to this identity set.
+        require(coverage.keys() == identities.keys()
+                and len({identity.lower() for identity in identities.values()}) == len(coverage),
+                "MANAGED_COMPLETE_PARENT_ASSET_ID")
+        verified_baseline.update(coverage=dict(coverage), identities=dict(identities))
     return recovery["binding"]
 
 
-def reviewed_continuation(drive, gh, control, bootstrap, session, clock, read_artifact=fetch_artifact):
+def reviewed_continuation(drive, gh, control, bootstrap, session, clock, read_artifact=fetch_artifact, *,
+                          verified_baseline=None):
     """Rebind a published close and a separately approved next-session suspension witness."""
     spec = control["reviewed_close_continuation"]
     require(continuation_spec(spec) == session, "MANAGED_REVIEWED_CLOSE_SESSION")
     if "parent_control" in spec:
-        return reviewed_complete_continuation(drive, gh, control, bootstrap, session, clock, read_artifact)
+        return reviewed_complete_continuation(drive, gh, control, bootstrap, session, clock, read_artifact,
+                                              verified_baseline=verified_baseline)
     folder = control["evidence_folder_id"]
     evidence, request, target = [
         decode(managed.private_bytes(drive, folder, spec[key], 65_536))

@@ -707,6 +707,12 @@ blocks. Validate a separate official witness for the next date. The A4 proof
 keeps its existing fields. In this branch `completion_sha256` is the hash of
 the accepted prior COMPLETE checkpoint.
 
+For a mixed same-session parent, the collector can use the closing-session
+coverage and provider IDs from the parent replay in the same execution. This
+requires an exact match with the child's bootstrap groups, distinct IDs and a
+valid target lifecycle. Current-session asset checks, price capture, storage
+readback and the final meter follow the existing collection path.
+
 ### Explicit one-slot budget renewal after an exhausted COMPLETE
 
 This is a new OWNER decision for one adjacent session, not a refund or an
