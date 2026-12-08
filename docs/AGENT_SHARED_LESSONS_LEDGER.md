@@ -1,5 +1,12 @@
 # Agent Shared Lessons Ledger
 
+### 2026-12-08 — Keep synthetic RTDSM workbook hashes independent of ZIP clocks
+
+- PR validation reached the source membership refusal before the expected
+  edited-vintage refusal when identical XML was zipped across a two-second
+  boundary. Explicit ZIP entry metadata keeps the fixture's original hash
+  stable. Reproduce with two fixed clocks and retain the raw-byte hash check.
+
 ### 2026-12-06 — Separate weekly artifact publication from data freshness
 
 - Reproduce ignored-path publication failures with real Git; a permissive Git

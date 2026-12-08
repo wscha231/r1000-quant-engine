@@ -53,11 +53,19 @@ def workbook(alias='PCPI',labels=('PCPI18M1','PCPI18M2'),*,values=None,formula=F
     files.update(extra or {})
     out=io.BytesIO()
     with zipfile.ZipFile(out,'w',compression=zipfile.ZIP_DEFLATED) as z:
-        for name,raw in files.items():z.writestr(name,raw)
+        for name, raw in files.items():
+            z.writestr(zipfile.ZipInfo(name), raw, compress_type=zipfile.ZIP_DEFLATED)
     return out.getvalue()
 
 
 class RtdsmTests(unittest.TestCase):
+    def test_synthetic_workbook_hash_is_independent_of_zip_clock(self):
+        with patch.object(zipfile.time, 'time', return_value=1700000000):
+            original = digest(workbook())
+        with patch.object(zipfile.time, 'time', return_value=1700000004):
+            replay = digest(workbook())
+        self.assertEqual(original, replay)
+
     def test_g45_dated_macro_preflight_replays_completed_closes_and_keeps_missing(self):
         pins = {str(i) * 64: (feed, alias) for i, (feed, (alias, *_)) in enumerate(v.FEEDS.items(), 1)}
         batches = [
