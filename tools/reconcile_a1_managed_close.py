@@ -81,7 +81,7 @@ def original_meter(gh, run, request, read_artifact):
     return meter
 
 
-def managed_run_artifact(gh, run, artifact_id, artifact_sha, read_artifact):
+def managed_run_artifact(gh, run, artifact_id, artifact_sha, read_artifact, *, meter_sha256=None):
     manifest = gh(f"{REPO}/actions/runs/{run['id']}/artifacts?per_page=100")
     artifacts = manifest["artifacts"]
     matches = [item for item in artifacts if item.get("name") == f"a1-managed-ohlcv-{run['id']}"]
@@ -97,7 +97,9 @@ def managed_run_artifact(gh, run, artifact_id, artifact_sha, read_artifact):
             entries = archive.infolist()
             require(len(entries) == 2 and {x.filename for x in entries} == {"managed_meter.json", "managed_result.json"}
                     and all(0 < x.file_size < 65_536 for x in entries), "A1_CLOSE_METER_ARCHIVE")
-            return decode(archive.read("managed_result.json")), decode(archive.read("managed_meter.json"))
+            meter = archive.read("managed_meter.json")
+            require(meter_sha256 is None or digest(meter) == meter_sha256, "A1_CLOSE_METER_HASH")
+            return decode(archive.read("managed_result.json")), decode(meter)
     except zipfile.BadZipFile:
         raise Refused("A1_CLOSE_METER_ARCHIVE") from None
 
@@ -172,6 +174,27 @@ def verify_suspension_evidence(names, session):
                 "A1_CLOSE_SUSPENSION_EVIDENCE")
 
 
+def verify_close_group(refs, read, control, source_sha, session, end, allowed_starts):
+    raw, normalized, receipt_raw = [read(ref) for ref in refs]
+    receipt = decode(receipt_raw)
+    names = set(receipt["symbols"])
+    require(names and receipt["raw_object"] == refs[0] and receipt["normalized_object"] == refs[1]
+            and receipt["source_sha"] == source_sha and receipt["seed_sha256"] == control["inventory_sha256"]
+            and receipt["start"] in allowed_starts and receipt["end"] == end
+            and not receipt["no_bars"] and names == set(receipt["collected"]), "A1_CLOSE_GROUP_SCOPE")
+    verify_archived_group(raw, normalized, receipt)
+    # The archive verifier proved each normalized row against the original response.
+    with gzip.GzipFile(fileobj=io.BytesIO(normalized)) as stream:
+        body = stream.read(2_000_001)
+    require(len(body) <= 2_000_000, "A1_CLOSE_NORMALIZED_SIZE")
+    records = [decode(line) for line in body.splitlines()]
+    require(len(records) == len(names) * 2
+            and {(row["ticker"], row["date"], row["adjustment"]) for row in records}
+            == {(ticker, session, basis) for ticker in names for basis in ("raw", "split")},
+            "A1_CLOSE_PRICE_GRID")
+    return receipt
+
+
 def replay_groups(terminal, control, read, *, baseline_session=None):
     groups = terminal["receipts"]
     require(1 <= len(groups) <= 608, "A1_CLOSE_GROUP_COUNT")
@@ -191,26 +214,11 @@ def replay_groups(terminal, control, read, *, baseline_session=None):
         require(len(refs) == 3, "A1_CLOSE_GROUP_REFS")
         bytes_read += sum(managed.reference(ref, 2_000_000)["bytes"] for ref in refs)
         require(bytes_read <= 32_000_000, "A1_CLOSE_ARCHIVE_BUDGET")
-        raw, normalized, receipt_raw = [read(ref) for ref in refs]
-        receipt = decode(receipt_raw)
+        receipt = verify_close_group(refs, read, control, terminal["source_sha"], session, end, allowed_starts)
         names = set(receipt["symbols"])
-        require(names and not (seen & names) and names <= set(terminal["coverage_updates"])
-                and receipt["raw_object"] == refs[0] and receipt["normalized_object"] == refs[1]
-                and receipt["source_sha"] == terminal["source_sha"] and receipt["seed_sha256"] == control["inventory_sha256"]
-                and receipt["start"] in allowed_starts and receipt["end"] == end and not receipt["no_bars"]
-                and names == set(receipt["collected"]), "A1_CLOSE_GROUP_SCOPE")
-        verify_archived_group(raw, normalized, receipt)
-        # The existing archive verifier proves each normalized row against the original response.
-        with gzip.GzipFile(fileobj=io.BytesIO(normalized)) as stream:
-            body = stream.read(2_000_001)
-        require(len(body) <= 2_000_000, "A1_CLOSE_NORMALIZED_SIZE")
-        records = [decode(line) for line in body.splitlines()]
-        require(len(records) == len(names) * 2
-                and {(row["ticker"], row["date"], row["adjustment"]) for row in records}
-                == {(ticker, session, basis) for ticker in names for basis in ("raw", "split")},
-                "A1_CLOSE_PRICE_GRID")
+        require(not (seen & names) and names <= set(terminal["coverage_updates"]), "A1_CLOSE_GROUP_SCOPE")
         seen.update(names)
-        rows += len(records)
+        rows += len(names) * 2
     require(seen == set(terminal["coverage_updates"]) and rows == terminal["rows"], "A1_CLOSE_PRICE_COVERAGE")
     return rows
 
@@ -271,6 +279,26 @@ def continuation_spec(spec):
         for key in legacy_refs:
             managed.reference(spec[key], 65_536)
     return target
+
+
+def same_session_spec(control):
+    if "same_session_recovery" not in control:
+        return None
+    spec = control["same_session_recovery"]
+    refs = {"failed_control", "failed_reservation", "failed_checkpoint", "retained_manifest"}
+    hashes = {"failed_artifact_sha256", "failed_meter_sha256"}
+    require(isinstance(spec, dict) and set(spec) == {"schema", "failed_artifact_id", *refs, *hashes}
+            and spec["schema"] == "a1-managed-same-session-recovery-v1"
+            and "budget_renewal" in control, "MANAGED_SAME_SESSION_SCOPE")
+    continuation = control.get("reviewed_close_continuation")
+    continuation_spec(continuation)
+    require("parent_control" in continuation, "MANAGED_SAME_SESSION_SCOPE")
+    for key in refs:
+        managed.reference(spec[key], managed.MAX_STATE if key == "retained_manifest" else 65_536)
+    for key in hashes:
+        require(isinstance(spec[key], str) and SHA256.fullmatch(spec[key]), "MANAGED_SAME_SESSION_SCOPE")
+    managed.integer(spec["failed_artifact_id"], 1, 2**53 - 1, "MANAGED_SAME_SESSION_SCOPE")
+    return spec
 
 
 def hosted_completion(gh, spec, evidence, read_artifact):
@@ -369,7 +397,7 @@ def complete_parent_groups(terminal, observed):
     return groups
 
 
-def complete_parent(gh, original, reservation, terminal, spec, read_artifact):
+def complete_parent(gh, original, reservation, terminal, spec, read_artifact, *, drive=None):
     run_id = managed.integer(terminal.get("run_id"), 1, 2**53 - 1, "MANAGED_COMPLETE_PARENT_RUN")
     run = gh(f"{REPO}/actions/runs/{run_id}")
     require(run.get("id") == run_id and run.get("status") == "completed" and run.get("conclusion") == "success"
@@ -403,9 +431,16 @@ def complete_parent(gh, original, reservation, terminal, spec, read_artifact):
     absent = scope - observed
     count = len(observed)
     coverage = result.get("session_coverage", {})
+    recovery = same_session_spec(original)
+    if recovery is not None:
+        require(drive is not None and result.get("same_session_recovery") == terminal.get("same_session_recovery"),
+                "MANAGED_COMPLETE_PARENT_COVERAGE")
+        bootstrap = managed.rights_and_bootstrap(original, drive)
+        verify_same_session_recovery_receipt(drive, gh, original, bootstrap, terminal, read_artifact)
     require(len(scope) == 608 and {"SPY", "QQQ"} <= observed <= scope and len(absent) in (0, 2)
             and terminal["coverage_updates"] == dict.fromkeys(observed, terminal["session"])
-            and not terminal["held"] and not terminal["reused"] and terminal["rows"] == 2 * count
+            and not terminal["held"] and (recovery is not None or not terminal["reused"])
+            and terminal["rows"] == 2 * count
             and result.get("status") == "REFRESH_CHECKPOINT_VERIFIED" and result.get("session") == terminal["session"]
             and result.get("checkpoint_sha256") == checkpoint and result.get("rows") == terminal["rows"]
             and all(coverage.get(k) == v for k, v in (("execution_scoped", 608), ("current", count),
@@ -433,7 +468,8 @@ def reviewed_complete_continuation(drive, gh, control, bootstrap, session, clock
     day = terminal["session"]
     end = (date.fromisoformat(session) + timedelta(days=1)).isoformat()
     require(day < session and managed.expected_sessions(day, end) == {day, session}, "MANAGED_REVIEWED_CLOSE_SESSION")
-    groups, absent, available = complete_parent(gh, original, reserve, terminal, spec, read_artifact)
+    parent_reader = {"drive": drive} if "same_session_recovery" in original else {}
+    groups, absent, available = complete_parent(gh, original, reserve, terminal, spec, read_artifact, **parent_reader)
     continuation_accounting(control, original, gh, terminal["run_id"], now=clock())
     require(bootstrap["groups"] == groups, "MANAGED_REVIEWED_CLOSE_BOOTSTRAP")
     # Same suspended securities can continue only with a separate official witness for each date.
@@ -453,15 +489,21 @@ def reviewed_complete_continuation(drive, gh, control, bootstrap, session, clock
                 < utc(original["expires_at"]) <= utc(earlier_witness["expires_at"]),
             "MANAGED_COMPLETE_PARENT_NONTRADING")
     verify_suspension_evidence(prior, day)
+    return complete_target_lifecycle(drive, control, day, session, prior, available, clock)
+
+
+def complete_target_lifecycle(drive, control, day, session, prior, available, clock):
+    spec = control["reviewed_close_continuation"]
+    folder = control["evidence_folder_id"]
     target = decode(managed.private_bytes(drive, folder, spec["target_lifecycle"], 65_536))
     names = target.get("lifecycle", {})
     require(target.get("schema") == "a1-managed-close-continuation-lifecycle-v1"
-            and target.get("session") == session and isinstance(names, dict) and set(names) == absent,
+            and target.get("session") == session and isinstance(names, dict) and set(names) == set(prior),
             "MANAGED_REVIEWED_CLOSE_MEMBER")
     verify_suspension_evidence(names, session)
     require(all(names[ticker]["issuer_cik"] == prior[ticker]["issuer_cik"]
                 and names[ticker].get("venue") in {"NYSE", "Nasdaq"}
-                and names[ticker]["venue"] == prior[ticker].get("venue") for ticker in absent),
+                and names[ticker]["venue"] == prior[ticker].get("venue") for ticker in prior),
             "MANAGED_REVIEWED_CLOSE_MEMBER")
     expiry = utc(target["expires_at"])
     require(available <= utc(control["not_before"])
@@ -470,6 +512,247 @@ def reviewed_complete_continuation(drive, gh, control, bootstrap, session, clock
     return dict(baseline_session=day, target_session=session, completion_sha256=spec["parent_checkpoint"]["sha256"],
                 target_lifecycle_sha256=spec["target_lifecycle"]["sha256"], expires_at=expiry.isoformat(),
                 nontrading=names)
+
+
+def managed_recovery_run(gh, run_id, source_sha, outcome):
+    run = gh(f"{REPO}/actions/runs/{run_id}")
+    status = "in_progress" if outcome == "in_progress" else "completed"
+    conclusion = None if status == "in_progress" else outcome
+    require(run.get("id") == run_id and run.get("status") == status
+            and run.get("conclusion") == conclusion and run.get("run_attempt") == 1
+            and run.get("event") == "workflow_dispatch"
+            and run.get("head_branch") == "master" and run.get("path") == ".github/workflows/free_data_daily_update.yml"
+            and run.get("head_sha") == source_sha and GIT_SHA.fullmatch(source_sha)
+            and run["repository"]["full_name"] == run["head_repository"]["full_name"] == managed.REPO,
+            "MANAGED_SAME_SESSION_RUN")
+    jobs = gh(f"{REPO}/actions/runs/{run_id}/jobs?per_page=100")
+    matches = [job for job in jobs["jobs"] if job.get("name") == managed.JOB]
+    legacy = [job for job in jobs["jobs"] if job.get("name") == "daily_update"]
+    require(jobs["total_count"] == len(jobs["jobs"]) <= 100 and len(matches) == len(legacy) == 1
+            and matches[0].get("status") == status and matches[0].get("conclusion") == conclusion
+            and legacy[0].get("conclusion") == "skipped", "MANAGED_SAME_SESSION_JOB")
+    job = matches[0]
+    require(utc(run["created_at"]) <= utc(job["started_at"]), "MANAGED_SAME_SESSION_CLOCK")
+    if status == "completed":
+        require(utc(job["started_at"]) <= utc(job["completed_at"]) <= utc(run["updated_at"]),
+                "MANAGED_SAME_SESSION_CLOCK")
+    return run, dict(run_id=run_id, run_attempt=1, source_sha=source_sha,
+                     job_id=managed.integer(job.get("id"), 1, 2**53 - 1, "MANAGED_SAME_SESSION_JOB"),
+                     run_created_at=run["created_at"], job_started_at=job["started_at"])
+
+
+def verify_failed_recovery_origin(drive, gh, control, spec, failed, read_artifact):
+    journal = failed["journal_folder_id"]
+    drive.check(journal, drive.root_id)
+    reserve = decode(managed.private_bytes(drive, journal, spec["failed_reservation"], 65_536))
+    terminal = decode(managed.private_bytes(drive, journal, spec["failed_checkpoint"], 65_536))
+    require(dict(managed.journal_rows(drive, failed)) == {
+        spec["failed_reservation"]["sha256"]: reserve, spec["failed_checkpoint"]["sha256"]: terminal,
+    }, "MANAGED_SAME_SESSION_FAILED_JOURNAL")
+    run_id = managed.integer(terminal.get("run_id"), 1, 2**53 - 1, "MANAGED_SAME_SESSION_RUN")
+    run, origin = managed_recovery_run(gh, run_id, terminal["source_sha"], "failure")
+    result, meter = managed_run_artifact(gh, run, spec["failed_artifact_id"],
+                                         spec["failed_artifact_sha256"], read_artifact,
+                                         meter_sha256=spec["failed_meter_sha256"])
+    require(result.get("status") == "BLOCKED" and result.get("reason") == "HTTP_ERROR"
+            and result.get("collection_enabled") is False, "MANAGED_SAME_SESSION_FAILED_RESULT")
+    control_sha = managed.sha({key: value for key, value in failed.items() if key != "approval_reference"})
+    identity = dict(run_id=run_id, source_sha=origin["source_sha"], control_sha256=control_sha,
+                    schema="a1-managed-run-checkpoint-v1", slot=1)
+    require(all(all(record.get(k) == v for k, v in identity.items()) for record in (reserve, terminal))
+            and reserve["state"] == "RESERVED" and reserve["parent_sha256"] is None
+            and reserve["reserved_allowance"] == failed["per_run_allowance"]
+            and terminal["state"] == "BLOCKED" and terminal["reason"] == "MANAGED_INTERRUPTED"
+            and terminal["parent_sha256"] == spec["failed_reservation"]["sha256"]
+            and terminal.get("session") is None and terminal["receipts"] == []
+            and terminal["coverage_updates"] == terminal["held"] == {}, "MANAGED_SAME_SESSION_FAILED_JOURNAL")
+    started = utc(meter["managed_worker_started_at"])
+    finished = utc(terminal["completed_at"])
+    require(utc(failed["not_before"]) <= utc(origin["run_created_at"]) <= utc(origin["job_started_at"])
+            <= started <= utc(reserve["created_at"]) <= finished < utc(meter["managed_worker_deadline"])
+            <= utc(failed["expires_at"]) and finished <= utc(run["updated_at"]) <= utc(control["not_before"]),
+            "MANAGED_SAME_SESSION_CLOCK")
+    failure = meter.get("last_transport_failure", {})
+    require(meter.get("schema") == "a1-sip-campaign-meter-v1" and meter.get("status") == "BLOCKED"
+            and meter.get("reason") == "MANAGED_RUN_BLOCKED" and meter.get("finalized") is True
+            and meter.get("run_attempt") == 1 and meter.get("run_id") == run_id
+            and meter.get("source_sha") == origin["source_sha"] and meter.get("managed_control_sha256") == control_sha
+            and "checkpoint_sha256" in meter and meter["checkpoint_sha256"] is None
+            and "managed_checkpoint_sha256" not in meter and meter.get("transfer_definition") == METRIC
+            and meter.get("allowance") == failed["per_run_allowance"] and set(meter["usage"]) == set(managed.KEYS)
+            and all(meter.get(flag) is False for flag in ("source_admission", "pit_verified", "economic_authority"))
+            and all(failure.get(k) == v for k, v in dict(http_status=500, method="POST",
+                                                        phase="HEADER_OPEN", request_category="DRIVE_CREATE").items())
+            and meter["usage"]["provider_gets"] == 792, "MANAGED_SAME_SESSION_FAILED_METER")
+    for key in managed.KEYS:
+        managed.integer(meter["usage"][key], 0, meter["allowance"][key], "MANAGED_SAME_SESSION_FAILED_METER")
+    managed.owner_grant(failed, control_sha, gh, started)
+    origin.update(control_sha256=control_sha, worker_started_at=meter["managed_worker_started_at"],
+                  blocked_at=terminal["completed_at"], run_updated_at=run["updated_at"],
+                  reservation_sha256=spec["failed_reservation"]["sha256"],
+                  checkpoint_sha256=spec["failed_checkpoint"]["sha256"],
+                  artifact_sha256=spec["failed_artifact_sha256"], meter_sha256=spec["failed_meter_sha256"])
+    return origin, terminal
+
+
+def replay_recovery_group(drive, control, refs, origin, reviewed_close, identities, seen_objects):
+    require(isinstance(refs, list) and len(refs) == 3, "MANAGED_SAME_SESSION_GROUP_REFS")
+    for ref in refs:
+        file_id = managed.reference(ref, 65_536)["file_id"]
+        require(file_id not in seen_objects, "MANAGED_SAME_SESSION_DUPLICATE_OBJECT")
+        seen_objects.add(file_id)
+    folder = control["private_data_folder_id"]
+    session = reviewed_close["target_session"]
+    start = (date.fromisoformat(reviewed_close["baseline_session"]) + timedelta(days=1)).isoformat()
+    end = (date.fromisoformat(session) + timedelta(days=1)).isoformat()
+    receipt = verify_close_group(refs, lambda ref: managed.private_bytes(drive, folder, ref, 65_536),
+                                 control, origin["source_sha"], session, end, {start})
+    require(receipt.get("cohort_scope") == dict(task_key=control["task_key"], namespace="managed-refresh-v1",
+                                               input_sha256=control["inventory_sha256"])
+            and receipt.get("pages") == 2, "MANAGED_SAME_SESSION_CAPTURE")
+    evidence = receipt["asset_precheck"]
+    require(all(managed.capture.asset_record(item["response_utf8"].encode(), item["symbol"])["id"]
+                == identities.get(item["symbol"]) for item in evidence), "MANAGED_SAME_SESSION_ASSET_ID")
+    clocks = sorted(utc(item["collected_at_utc"]) for item in evidence)
+    hint = dict(schema="a1-managed-capture-membership-hint-v1", capture_receipt_sha256=refs[-1]["sha256"],
+                **{key: receipt[key] for key in ("symbols", "start", "end", "collected", "no_bars")})
+    return hint, clocks
+
+
+def retained_same_session_groups(drive, control, failed, spec, origin, reviewed_close, names, identities):
+    manifest = decode(managed.private_bytes(drive, control["evidence_folder_id"],
+                                            spec["retained_manifest"], managed.MAX_STATE))
+    require(set(manifest) == {"schema", "run_id", "session", "groups"}
+            and manifest["schema"] == "a1-managed-same-session-retained-groups-v1"
+            and manifest["session"] == reviewed_close["target_session"] and manifest["run_id"] == origin["run_id"]
+            and isinstance(manifest["groups"], list) and len(manifest["groups"]) == 131,
+            "MANAGED_SAME_SESSION_MANIFEST")
+    retained = names[:524]
+    groups, seen = [], set()
+    for offset, refs in enumerate(manifest["groups"]):
+        hint, clocks = replay_recovery_group(drive, failed, refs, origin, reviewed_close, identities, seen)
+        begin = offset * managed.capture.GROUP_SIZE
+        require(hint["symbols"] == retained[begin:begin + managed.capture.GROUP_SIZE],
+                "MANAGED_SAME_SESSION_RETAINED_GRID")
+        raw = refs[0]
+        info = drive.get("files/" + raw["file_id"], {"fields": "id,name,size,parents,createdTime"})
+        require(info.get("id") == raw["file_id"] and info.get("name") == raw["sha256"] + ".zip"
+                and info.get("parents") == [control["private_data_folder_id"]]
+                and info.get("size") == str(raw["bytes"]), "MANAGED_SAME_SESSION_ARCHIVE_METADATA")
+        archived_by = utc(info.get("createdTime"))
+        require(utc(origin["worker_started_at"]) <= clocks[0] <= clocks[-1] <= archived_by
+                <= utc(origin["blocked_at"]), "MANAGED_SAME_SESSION_ARCHIVE_CLOCK")
+        groups.append(dict(objects=refs, capture_membership_hint=hint, public_available_at=None,
+                           collection_started_at=None, collection_finished_at=None,
+                           asset_precheck_first_started_at_utc=clocks[0].isoformat(),
+                           asset_precheck_last_started_at_utc=clocks[-1].isoformat(),
+                           raw_archived_by_utc=archived_by.isoformat(),
+                           historical_identity_verified=False, corporate_action_chain_verified=False,
+                           source_admission=False, pit_verified=False))
+    return groups, seen
+
+
+def prepare_same_session_recovery(drive, gh, control, bootstrap, session, clock, read_artifact=fetch_artifact):
+    spec = same_session_spec(control)
+    continuation = control["reviewed_close_continuation"]
+    require(continuation["target_session"] == session, "MANAGED_REVIEWED_CLOSE_SESSION")
+    folder = control["evidence_folder_id"]
+    failed = decode(managed.private_bytes(drive, folder, spec["failed_control"], 65_536))
+    earlier = failed.get("reviewed_close_continuation", {})
+    scope = managed.execution_scope(control)
+    require(failed.get("schema") == managed.SCHEMA and failed.get("repository") == managed.REPO
+            and failed.get("max_runs") == 1 and "same_session_recovery" not in failed
+            and managed.budget_renewal(failed) is not None
+            and {k: v for k, v in earlier.items() if k != "target_lifecycle"}
+                == {k: v for k, v in continuation.items() if k != "target_lifecycle"}
+            and scope == managed.execution_scope(failed)
+            and control["journal_folder_id"] != failed["journal_folder_id"]
+            and all(control[key] == failed[key] for key in (
+                "credential_binding", "owner_sha256", "private_root_folder_id", "private_data_folder_id",
+                "evidence_folder_id", "inventory_sha256", "rights_ref", "private_noncommercial",
+                "supplier_rights_verified", "source_admission")), "MANAGED_SAME_SESSION_SCOPE")
+    origin, blocked = verify_failed_recovery_origin(drive, gh, control, spec, failed, read_artifact)
+    worker_start = utc(origin["worker_started_at"])
+    # Re-evaluate the failed control against the historical opening and witness.
+    # Current consent and expiry are checked independently below.
+    failed_close = reviewed_complete_continuation(drive, gh, failed, bootstrap, session,
+                                                   lambda: worker_start, read_artifact)
+    require(blocked.get("reviewed_close_continuation") == failed_close
+            and set(failed_close["nontrading"]) == {"AES", "TECH"}, "MANAGED_SAME_SESSION_FAILED_SCOPE")
+    continuation_accounting(control, failed, gh, origin["run_id"], now=clock())
+    reviewed_close = complete_target_lifecycle(drive, control, failed_close["baseline_session"], session,
+                                               failed_close["nontrading"], utc(origin["run_updated_at"]), clock)
+    priced = sorted(scope - reviewed_close["nontrading"].keys())
+    require(len(scope) == 608 and len(priced) == 606 and {"SPY", "QQQ"} <= set(priced[:524]),
+            "MANAGED_SAME_SESSION_ROSTER")
+    identities = {}
+    baseline = managed.bootstrap_coverage(drive, control, bootstrap, set(priced), asset_identities=identities)
+    require(baseline == dict.fromkeys(priced, reviewed_close["baseline_session"])
+            and set(identities) == set(priced), "MANAGED_SAME_SESSION_BASELINE")
+    retained, objects = retained_same_session_groups(drive, control, failed, spec, origin,
+                                                      reviewed_close, priced, identities)
+    binding = dict(schema=spec["schema"], specification_sha256=managed.sha(spec),
+                   retained_manifest_sha256=spec["retained_manifest"]["sha256"], failed_run=origin,
+                   official_nontrading=2, retained_prices=524, fresh_prices=82, price_rows=1212,
+                   retained_groups=len(retained), benchmark_session=session)
+    return dict(binding=binding, reviewed_close=reviewed_close, retained=retained, retained_names=priced[:524],
+                missing=set(priced[524:]), baseline=(baseline, identities), seen_objects=objects)
+
+
+def verify_fresh_recovery_groups(drive, control, terminal, recovery, groups):
+    origin = recovery["binding"]["recovery_run"]
+    require(terminal["run_id"] == origin["run_id"] and terminal["source_sha"] == origin["source_sha"]
+            and isinstance(groups, list) and len(groups) == 21, "MANAGED_SAME_SESSION_FRESH_SCOPE")
+    seen_objects, seen = set(recovery["seen_objects"]), set()
+    for group in groups:
+        hint, clocks = replay_recovery_group(drive, control, group["objects"], origin,
+                                             recovery["reviewed_close"], recovery["baseline"][1], seen_objects)
+        names = set(hint["symbols"])
+        require(not (seen & names) and names <= recovery["missing"]
+                and group["capture_membership_hint"] == hint and group["public_available_at"] is None
+                and all(group.get(key) is False for key in ("historical_identity_verified",
+                        "corporate_action_chain_verified", "source_admission", "pit_verified")),
+                "MANAGED_SAME_SESSION_FRESH_SCOPE")
+        require(utc(origin["job_started_at"]) <= clocks[0] <= clocks[-1]
+                <= utc(group["collection_started_at"]) <= utc(group["collection_finished_at"])
+                <= utc(terminal["completed_at"]), "MANAGED_SAME_SESSION_FRESH_CLOCK")
+        seen.update(names)
+    require(seen == recovery["missing"], "MANAGED_SAME_SESSION_FRESH_SCOPE")
+
+
+def finish_same_session_recovery(drive, control, terminal, recovery):
+    day = recovery["reviewed_close"]["target_session"]
+    require(terminal["session"] == day and terminal["coverage_updates"] == dict.fromkeys(recovery["missing"], day)
+            and terminal["rows"] == 164 and not terminal["held"] and not terminal["reused"]
+            and utc(terminal["completed_at"]) < utc(control["expires_at"]), "MANAGED_SAME_SESSION_FRESH_SCOPE")
+    verify_fresh_recovery_groups(drive, control, terminal, recovery, terminal["receipts"])
+    terminal.update(same_session_recovery=recovery["binding"], reused=recovery["retained_names"], rows=1212,
+                    receipts=recovery["retained"] + terminal["receipts"],
+                    coverage_updates=dict.fromkeys(recovery["retained_names"] + sorted(recovery["missing"]), day))
+
+
+def verify_same_session_recovery_receipt(drive, gh, control, bootstrap, terminal, read_artifact=fetch_artifact):
+    """Read-only A4 replay after finished-run, checkpoint readback and final-meter binding."""
+    day, observed = terminal["session"], utc(terminal["completed_at"])
+    require(terminal["state"] == "COMPLETE" and terminal.get("reason") is None
+            and terminal["slot"] == 1 and terminal["control_sha256"] == managed.sha(
+                {key: value for key, value in control.items() if key != "approval_reference"}),
+            "MANAGED_SAME_SESSION_RECEIPT")
+    run_id = managed.integer(terminal.get("run_id"), 1, 2**53 - 1, "MANAGED_SAME_SESSION_RUN")
+    run, origin = managed_recovery_run(gh, run_id, terminal["source_sha"], "success")
+    require(utc(control["not_before"]) <= utc(run["created_at"]) <= observed <= utc(run["updated_at"]),
+            "MANAGED_SAME_SESSION_CLOCK")
+    recovery = prepare_same_session_recovery(drive, gh, control, bootstrap, day, lambda: observed, read_artifact)
+    recovery["binding"]["recovery_run"] = origin
+    retained = recovery["retained"]
+    require(terminal.get("same_session_recovery") == recovery["binding"]
+            and terminal.get("reviewed_close_continuation") == recovery["reviewed_close"]
+            and terminal["receipts"][:len(retained)] == retained and terminal["reused"] == recovery["retained_names"]
+            and not terminal["held"] and terminal["rows"] == 1212
+            and terminal["coverage_updates"] == dict.fromkeys(recovery["retained_names"] + sorted(recovery["missing"]), day),
+            "MANAGED_SAME_SESSION_RECEIPT")
+    verify_fresh_recovery_groups(drive, control, terminal, recovery, terminal["receipts"][len(retained):])
+    return recovery["binding"]
 
 
 def reviewed_continuation(drive, gh, control, bootstrap, session, clock, read_artifact=fetch_artifact):
