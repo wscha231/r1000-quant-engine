@@ -707,6 +707,12 @@ blocks. Validate a separate official witness for the next date. The A4 proof
 keeps its existing fields. In this branch `completion_sha256` is the hash of
 the accepted prior COMPLETE checkpoint.
 
+For a mixed same-session parent, the collector can use the closing-session
+coverage and provider IDs from the parent replay in the same execution. This
+requires an exact match with the child's bootstrap groups, distinct IDs and a
+valid target lifecycle. Current-session asset checks, price capture, storage
+readback and the final meter follow the existing collection path.
+
 ### Explicit one-slot budget renewal after an exhausted COMPLETE
 
 This is a new OWNER decision for one adjacent session, not a refund or an
@@ -725,19 +731,35 @@ The object's exact fields are:
 | `schema` | `a1-managed-single-slot-budget-renewal-v1` |
 | `parent_control_sha256` | Canonical verified parent control hash, excluding only its approval locator |
 | `parent_checkpoint_sha256` | Exact COMPLETE checkpoint reference in the existing continuation specification |
-| `parent_reservations_sha256` | Canonical list of all prior workflow records since the parent's opening, sorted by ID; each retains `id`, `run_attempt`, `head_sha`, `status`, `conclusion`, `created_at`, `updated_at` |
+| `parent_reservations_sha256` | Canonical list of all prior workflow records since the parent's opening, sorted by ID; each retains `id`, `run_attempt`, `head_sha`, `status`, `conclusion`, `created_at`, `updated_at`, including the scheduled refusal when bound below |
 | `carried_opening_usage` | The full original opening plus every prior slot reservation, exactly equal to the exhausted parent ceiling and the child's opening |
 | `additional_allowance` | Exactly the unchanged parent per-run allowance plus one 5,400-second job reservation and one dispatch |
 
-The parent must be the last completed run in its full bounded history, with
-all its slots consumed. Added, active, rerun or incompletely enumerated records
-remain blocking. The child starts after every carried run has finished, has
+The standard renewal requires the parent to be the last completed run in its
+full bounded history, with all its slots consumed. Active, rerun or incompletely
+enumerated records block renewal. The child starts after every carried run has finished, has
 one run in a window no longer than 24 hours, uses a distinct journal and grant,
 and retains the 608-member scope, account, rights and adjacent-session contract.
 Its ceiling is exactly its carried opening plus that one reservation. Neither
 the per-run allowance nor the worker duration may increase. The old parent,
 reservations and actual final meter remain unchanged. Missing provenance,
 lifecycle evidence, deployment pins or source-history verification still block.
+
+An OWNER may add `post_parent_refusal` to this renewal for the historical
+scheduled rejection produced by the audited `31bd5caf38f78ac2421f89e39ebcb3b8e26acc7b`
+worker. Its fields are `run_id`, `job_id`, `artifact_id` and `artifact_sha256`.
+The entire renewal, including this object, is covered by `budget_renewal_sha256`.
+Require exactly two completed attempt-1 records in order within the parent's
+original window: the one-slot same-session recovery COMPLETE and the scheduled
+failure at the same producer SHA. Verify the scheduled run, managed job,
+checkout and refusal steps, and the hosted single-member `managed_result.json`
+artifact. The specific `MANAGED_SAME_SESSION_NEW_SLOT` schedule refusal occurs
+before credentials, metering, or reservation in this producer. The parent's
+private journal must still contain exactly its original RESERVED and COMPLETE.
+Both runs remain in the history digest. The complete reservation is carried
+forward in full. The child starts after both runs finish and may reserve only
+its one newly approved slot. Treat all other follow-up failures as blocking.
+This verification covers the managed job's accounting boundary.
 
 The existing 18-hour market freshness gate, close buffer, provider endpoint
 delay and chronological session rules are unchanged. `force_run` affects only
