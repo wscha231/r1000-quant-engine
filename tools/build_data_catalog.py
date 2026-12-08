@@ -85,6 +85,19 @@ DATASETS: list[dict[str, Any]] = [
     {"name": "etf_nport_history", "path": "data_pit/etf_holdings/etf_holdings_nport_history.parquet",
      "kind": "parquet", "ticker_col": "holding_ticker", "date_col": "available_from",
      "layer": "etf", "owner_workflow": "etf_holdings_monthly_refresh.yml", "cadence_days": 40},
+    # --- macro (current values, forward series, fiscal) ---
+    {"name": "cache_macro_fred", "path": "cache_macro",
+     "kind": "dir", "file_glob": "fred_*.parquet", "layer": "macro_current",
+     "owner_workflow": "free_data_daily_update.yml", "cadence_days": 4},
+    {"name": "daily_macro_snapshots", "path": "data_pit/macro",
+     "kind": "dir", "file_glob": "snapshot_*.json", "layer": "macro_current",
+     "owner_workflow": "daily_operating_selection_refresh.yml", "cadence_days": 4},
+    {"name": "fred_forward_series", "path": "data_pit/macro/series",
+     "kind": "dir", "layer": "macro_extended", "owner_workflow": "free_data_daily_update.yml", "cadence_days": 4},
+    {"name": "fiscal_series", "path": "data_pit/fiscal",
+     "kind": "dir", "layer": "macro_extended", "owner_workflow": "free_data_daily_update.yml", "cadence_days": 7},
+    {"name": "earnings_dates_8k", "path": "data_pit/events/earnings_8k",
+     "kind": "dir", "layer": "earnings_events", "owner_workflow": "free_data_daily_update.yml", "cadence_days": 4},
     # --- prices ---
     {"name": "price_cache_manifest", "path": "data_raw/free/prices/replay_price_cache_manifest.json",
      "kind": "json", "layer": "prices", "owner_workflow": "after_close_daily.yml", "cadence_days": 4},
@@ -249,6 +262,9 @@ def _inspect_dataset(spec: dict[str, Any], entry: dict[str, Any]) -> dict[str, A
         entry["json_keys"] = sorted(payload)[:20] if isinstance(payload, dict) else None
         if isinstance(payload, dict) and "end" in payload:
             entry["manifest_end"] = payload.get("end")
+        if isinstance(payload, dict) and "common_coverage_end" in payload:
+            # end is the newest bar of any ticker; this is the oldest last bar.
+            entry["manifest_common_coverage_end"] = payload.get("common_coverage_end")
     elif spec["kind"] in ("parquet", "csv", "jsonl_gzip"):
         frame = _load_frame(path, spec["kind"])
         if frame is None:

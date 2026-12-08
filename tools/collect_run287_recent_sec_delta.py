@@ -234,7 +234,6 @@ def build(
 
     submission_rows: list[pd.DataFrame] = []
     submissions_hashes: dict[str, str] = {}
-    item_by_accession: dict[tuple[str, str], str] = {}
     for cik in candidate_ciks:
         raw = fetcher(SUBMISSIONS_URL.format(cik10=cik), user_agent)
         requests_used += 1
@@ -253,13 +252,6 @@ def build(
             source="sec_submissions_recent_delta",
         )
         submission_rows.append(frame)
-        recent = (payload.get("filings") or {}).get("recent") or {}
-        accessions = recent.get("accessionNumber") or []
-        items = recent.get("items") or []
-        for index, accession in enumerate(accessions):
-            item_by_accession[(cik, str(accession))] = str(
-                items[index] if index < len(items) else ""
-            )
     submissions = (
         pd.concat(submission_rows, ignore_index=True, sort=False)
         if submission_rows
@@ -272,16 +264,14 @@ def build(
         suffixes=("_master", ""),
         validate="one_to_one",
     )
-    accepted = pd.to_datetime(exact.get("accepted_at"), errors="coerce", utc=True)
-    exact["exact_acceptance"] = accepted.notna()
+    accepted = pd.to_datetime(exact["sec_acceptance_at_exact"], format="ISO8601", errors="coerce", utc=True)
+    exact["accepted_at"] = exact["sec_acceptance_at_exact"].fillna("")
+    exact["available_from"] = exact["sec_available_at_exact"].fillna("")
+    exact["exact_acceptance"] = exact["acceptance_clock_status"].eq("EXACT_AWARE") & accepted.notna()
+    exact["form_identity_matches"] = exact["form_type"].fillna("").eq(exact["form"].str.upper().str.strip())
     exact["future_available"] = accepted.gt(decision_time)
-    exact["raw_items"] = [
-        item_by_accession.get((str(cik), str(accession)), "")
-        for cik, accession in zip(exact["cik10"], exact["accession_number"])
-    ]
-    exact["item_2_02_reported_results"] = exact["raw_items"].str.replace(";", ",").str.split(",").map(
-        lambda values: "2.02" in {str(value).strip() for value in values}
-    )
+    exact["item_2_02_reported_results"] = (exact["item_2_02_reported_results"].eq(True) &
+                                          exact["exact_acceptance"] & exact["form_identity_matches"])
     exact["actual_source_inputs_changed"] = False
     exact["frozen_schema_action"] = "metadata_only_no_value_change"
     exact["decision_ranking_allowed"] = False
@@ -297,7 +287,7 @@ def build(
         )
         for date, cik in zip(exact["index_date"], exact["cik10"])
     ]
-    exact["pit_caveats"] = "current identity snapshot; exact acceptance; historical membership not clean"
+    exact["pit_caveats"] = "current identity snapshot; acceptance precision validated per row; historical membership not clean; first earnings release time unverified"
 
     blockers: list[str] = []
     missing_exact = int((~exact["exact_acceptance"]).sum())
@@ -306,6 +296,9 @@ def build(
         blockers.append(f"missing_exact_acceptance:{missing_exact}")
     if future_rows:
         blockers.append(f"future_available_rows:{future_rows}")
+    mismatched_forms = int((~exact["form_identity_matches"]).sum())
+    if mismatched_forms:
+        blockers.append(f"daily_index_submissions_form_mismatch:{mismatched_forms}")
     expected_accessions = set(candidates["accession_number"])
     matched_accessions = set(exact.loc[exact["exact_acceptance"], "accession_number"])
     if expected_accessions != matched_accessions:

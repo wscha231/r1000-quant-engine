@@ -5622,6 +5622,27 @@ class ManualTests(unittest.TestCase):
     def write(self, name, value):
         (self.root / name).write_text(json.dumps(value, indent=2) + '\n')
 
+    @contextlib.contextmanager
+    def reuse_config_snapshot(self, entry):
+        """Isolate a current config consumer from the frozen577 positive."""
+        row = next(row for row in manual.load_catalog(self.root)['entries']
+                   if row['entry_id'] == entry)
+        name = 'r1000_config.py'
+        expected = row['dependency_hashes'].get(name)
+        target = self.root / name
+        original = target.read_bytes()
+        if expected is None or hashlib.sha256(original).hexdigest() == expected:
+            yield
+            return
+        current = historical_catalog_fixture_bytes(fixture_dependency_bytes(name, 'HEAD'), expected)
+        # A fixture can select reviewed bytes, never manufacture a new pin.
+        self.assertEqual(hashlib.sha256(current).hexdigest(), expected)
+        target.write_bytes(current)
+        try:
+            yield
+        finally:
+            target.write_bytes(original)
+
     def use_historical_reader_catalog(self):
         """Keep reviewed Reader/Lake inputs in the historical test root only."""
         historical = {name: historical_reader_fixture_bytes(name) for name in HISTORICAL_READER_INPUTS}
@@ -7058,7 +7079,7 @@ class ManualTests(unittest.TestCase):
                  ('group_423_574', 'docs/macro_indicator_registry.json'))
         canonical = (self.root / manual.CATALOG).read_bytes()
         for entry, name in cases:
-            with self.subTest(entry=entry, name=name):
+            with self.subTest(entry=entry, name=name), self.reuse_config_snapshot(entry):
                 target = self.root / name
                 target.parent.mkdir(parents=True, exist_ok=True)
                 if not target.is_file():
@@ -7104,7 +7125,31 @@ class ManualTests(unittest.TestCase):
         (self.root / manual.CATALOG).write_bytes(canonical)
         for row in manual.load_catalog(self.root)['entries']:
             if row['classification'] == 'REUSE_NOW':
-                self.assertTrue(manual.lookup_reuse(row['entry_id'], self.root)['allowed'])
+                with self.reuse_config_snapshot(row['entry_id']):
+                    self.assertTrue(manual.lookup_reuse(row['entry_id'], self.root)['allowed'])
+
+    def test_shared_config_current_and_historical_positives_are_isolated(self):
+        name = 'r1000_config.py'
+        target = self.root / name
+        frozen = target.read_bytes()
+        catalog = (self.root / manual.CATALOG).read_bytes()
+        production = (ROOT / manual.CATALOG).read_bytes()
+        current = fixture_dependency_bytes(name, 'HEAD')
+        self.assertNotEqual(hashlib.sha256(current).hexdigest(), hashlib.sha256(frozen).hexdigest())
+        with self.reuse_config_snapshot('group_556'):
+            self.assertTrue(manual.lookup_reuse('group_556', self.root)['allowed'])
+            with self.assertRaisesRegex(manual.ContractError,
+                                        r'^catalog_dependency_changed:r1000_config\.py$'):
+                manual.lookup_reuse('group_577', self.root)
+        self.assertTrue(target.read_bytes() == frozen)
+        self.assertTrue(manual.lookup_reuse('group_577', self.root)['allowed'])
+        with patch(__name__ + '.fixture_dependency_bytes', return_value=current + b'\n# unreviewed\n'):
+            with self.assertRaises(AssertionError):
+                with self.reuse_config_snapshot('group_556'):
+                    pass
+        self.assertTrue(target.read_bytes() == frozen)
+        self.assertEqual((self.root / manual.CATALOG).read_bytes(), catalog)
+        self.assertEqual((ROOT / manual.CATALOG).read_bytes(), production)
 
     def test_all_three_manuals_have_current_hash_and_four_layers(self):
         for key, owner in manual.PLAYBOOK_IDS.items():
