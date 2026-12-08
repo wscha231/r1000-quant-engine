@@ -406,6 +406,38 @@ def fetch_series_nport_filings(  # pragma: no cover - network
     return parse_series_filing_feed(resp.text)[: max(0, int(max_filings))]
 
 
+def classify_nport_filing(
+    doc_text: str,
+    *,
+    spec: dict[str, Any],
+    series_id: str,
+    accepted_ts: str,
+    max_holdings: int,
+    min_ticker_coverage: float = DEFAULT_MIN_TICKER_COVERAGE,
+) -> tuple[str, pd.DataFrame, Optional[tuple[str, str]]]:
+    """Decide one clocked filing: (outcome, rows, replace_key).
+
+    replace_key is the (etf_ticker, available_from) key under which the merge
+    may drop rows an earlier run wrote for this filing. It is issued only once
+    the document is proven to be this ETF's series filing. A response that does
+    not prove the series (an error page served with HTTP 200, another fund's
+    filing, disagreeing seriesId copies) says nothing about the earlier rows,
+    so it must leave them in place.
+    """
+    empty = pd.DataFrame(columns=OUTPUT_COLUMNS)
+    if not accepted_ts:
+        return "no_clock", empty, None
+    if not filing_matches_series(doc_text, series_id):
+        return "series_mismatch", empty, None
+    key = (str(spec["etf_ticker"]).upper().strip(), normalize_available_from_value(accepted_ts))
+    if nport_ticker_coverage(doc_text, max_holdings=max_holdings) < float(min_ticker_coverage):
+        return "low_ticker_coverage", empty, key
+    parsed = parse_nport_holdings(doc_text, spec=spec, accepted_ts=accepted_ts, max_holdings=max_holdings)
+    if parsed.empty:
+        return "no_holdings", empty, key
+    return "kept", parsed, key
+
+
 def build_history(  # pragma: no cover - network
     specs: list[dict[str, Any]],
     *,
@@ -418,8 +450,10 @@ def build_history(  # pragma: no cover - network
     """Series-verified N-PORT history. Each kept filing has a header clock.
 
     Returns the history rows and the (etf_ticker, available_from) key of every
-    filing whose document was read, kept or not, so the merge can replace rows
-    an earlier run wrote for the same filing.
+    filing proven to belong to the ETF's series, kept or not, so the merge can
+    replace rows an earlier run wrote for the same filing. A filing whose
+    clock, series or document could not be verified issues no key: its earlier
+    rows stay.
 
     Skips are counted and printed per ETF so that an empty result is visibly a
     resolution, listing, clock, identity or coverage failure rather than a quiet
@@ -452,21 +486,15 @@ def build_history(  # pragma: no cover - network
                     counts["no_clock"] += 1
                     continue
                 doc = _polite_get(session, f["primary_doc_url"], throttle_s=throttle_s)
-                processed.add((str(ticker).upper().strip(), normalize_available_from_value(accepted)))
-                if not filing_matches_series(doc.text, ident["series_id"]):
-                    counts["series_mismatch"] += 1
-                    continue
-                if nport_ticker_coverage(doc.text, max_holdings=max_holdings) < float(min_ticker_coverage):
-                    counts["low_ticker_coverage"] += 1
-                    continue
-                parsed = parse_nport_holdings(
-                    doc.text, spec=spec, accepted_ts=accepted, max_holdings=max_holdings
+                outcome, parsed, key = classify_nport_filing(
+                    doc.text, spec=spec, series_id=ident["series_id"], accepted_ts=accepted,
+                    max_holdings=max_holdings, min_ticker_coverage=min_ticker_coverage,
                 )
-                if parsed.empty:
-                    counts["no_holdings"] += 1
-                    continue
-                frames.append(parsed)
-                counts["kept"] += 1
+                if key is not None:
+                    processed.add(key)
+                counts[outcome] += 1
+                if outcome == "kept":
+                    frames.append(parsed)
             except Exception as exc:
                 counts["fetch_error"] += 1
                 status = getattr(getattr(exc, "response", None), "status_code", None)
@@ -497,6 +525,23 @@ def load_universe(path: Path) -> list[dict[str, Any]]:
     return out
 
 
+class ExistingHoldingsUnreadable(RuntimeError):
+    """The merge target exists but cannot be read; it must not be overwritten."""
+
+
+def read_existing_holdings(path: Path) -> pd.DataFrame:
+    """The merge target's rows: empty when absent, an error when unreadable."""
+    if not path.exists():
+        return pd.DataFrame(columns=OUTPUT_COLUMNS)
+    try:
+        return pd.read_parquet(path)
+    except Exception as exc:
+        raise ExistingHoldingsUnreadable(
+            f"existing holdings file {path.name} is unreadable ({type(exc).__name__}); "
+            "refusing to merge or overwrite it"
+        ) from exc
+
+
 def merge_with_existing(
     history: pd.DataFrame,
     existing_path: Path,
@@ -514,14 +559,11 @@ def merge_with_existing(
       and a filing now skipped leaves no rows behind.
     - The result is deduplicated on the PIT key
       (etf_ticker, holding_ticker, available_from), new rows winning.
+    - An existing file that cannot be read raises ExistingHoldingsUnreadable.
+      Treating it as empty would return only the new rows, and the caller would
+      overwrite the file (and its Drive copy) with them.
     """
-    if existing_path.exists():
-        try:
-            existing = pd.read_parquet(existing_path)
-        except Exception:
-            existing = pd.DataFrame(columns=OUTPUT_COLUMNS)
-    else:
-        existing = pd.DataFrame(columns=OUTPUT_COLUMNS)
+    existing = read_existing_holdings(existing_path)
     if replace_filings and not existing.empty and {"etf_ticker", "available_from", "source"} <= set(existing.columns):
         keys = zip(
             existing["etf_ticker"].astype(str).str.upper().str.strip(),
@@ -572,6 +614,14 @@ def main() -> int:  # pragma: no cover - orchestration
     out_path = repo_path(args.output)
     print(f"[nport] universe etfs={len(specs)}  offline={args.offline}")
 
+    if args.merge_into:
+        # Fail before any SEC request: an unreadable merge target is left as is.
+        try:
+            read_existing_holdings(repo_path(args.merge_into))
+        except ExistingHoldingsUnreadable as exc:
+            print(f"[nport] ERROR {exc}")
+            return 2
+
     replaced: set[tuple[str, str]] = set()
     if args.offline:
         history = pd.read_parquet(out_path) if out_path.exists() else pd.DataFrame(columns=OUTPUT_COLUMNS)
@@ -598,7 +648,11 @@ def main() -> int:  # pragma: no cover - orchestration
 
     if args.merge_into and (not history.empty or replaced):
         merge_path = repo_path(args.merge_into)
-        merged = merge_with_existing(history, merge_path, replace_filings=replaced)
+        try:
+            merged = merge_with_existing(history, merge_path, replace_filings=replaced)
+        except ExistingHoldingsUnreadable as exc:
+            print(f"[nport] ERROR {exc}")
+            return 2
         merge_path.parent.mkdir(parents=True, exist_ok=True)
         merged.to_parquet(merge_path, index=False)
         print(f"[nport] merged into {merge_path}  total_rows={len(merged)}  "

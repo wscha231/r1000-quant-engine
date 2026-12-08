@@ -357,8 +357,135 @@ def test_merge_keeps_columns_and_replaces_reread_filings() -> None:
     print(f"PASS test_merge_keeps_columns_and_replaces_reread_filings  rows={len(merged)} cols={len(merged.columns)}")
 
 
+HEADER_OK = "<SEC-HEADER>\n<ACCEPTANCE-DATETIME>20260929163044\n"
+ERROR_PAGE = "<html><body>Request Rate Threshold Exceeded</body></html>"  # served with HTTP 200
+
+
+def test_only_series_verified_filings_issue_replace_keys() -> None:
+    spec = {"etf_ticker": "arkk", "etf_label": "x", "theme": "t"}
+    accepted = "2026-09-29T16:30:44-04:00"
+    key = ("ARKK", "2026-09-29T20:30:44Z")
+    own = _nport_doc("S000004347", [("TSLA", "9.0"), ("ROKU", "4.0")])
+
+    def run(doc: str, acc: str = accepted):
+        return benh.classify_nport_filing(doc, spec=spec, series_id="S000004347", accepted_ts=acc,
+                                          max_holdings=25)
+
+    for doc in (ERROR_PAGE, "", _nport_doc("S000099999", [("TSLA", "9.0")]),
+                _nport_doc("S000004347", [("TSLA", "9.0")], header_series_id="S000099999")):
+        outcome, rows, k = run(doc)
+        assert (outcome, k) == ("series_mismatch", None) and rows.empty, (outcome, k)
+    assert run(own, acc="")[0::2] == ("no_clock", None)
+    # Proven series: every definitive outcome may replace the filing's old rows.
+    outcome, rows, k = run(own)
+    assert outcome == "kept" and k == key and sorted(rows.holding_ticker) == ["ROKU", "TSLA"], (outcome, k)
+    low = _nport_doc("S000004347", [("", "9.0"), ("TSLA", "1.0")])
+    assert run(low)[0::2] == ("low_ticker_coverage", key)
+    assert run(_nport_doc("S000004347", [("BNYREPOS", "3.0", "RA")]))[0::2] == ("low_ticker_coverage", key)
+    print("PASS test_only_series_verified_filings_issue_replace_keys")
+
+
+class _FakeResp:
+    def __init__(self, text: str) -> None:
+        self.text = text
+
+    def raise_for_status(self) -> None:
+        return None
+
+
+class _FakeSession:
+    def __init__(self, pages: dict[str, str]) -> None:
+        self.pages = pages
+
+    def get(self, url: str, **_: object) -> _FakeResp:
+        return _FakeResp(self.pages[url])
+
+
+def _with_fake_sec(pages: dict[str, str], filings: list[dict[str, str]]):
+    saved = (benh._session, benh.load_fund_series_map, benh.fetch_series_nport_filings)
+    benh._session = lambda _ua: _FakeSession(pages)
+    benh.load_fund_series_map = lambda _s, **_k: {"ARKK": {"cik": "0001", "series_id": "S000004347"}}
+    benh.fetch_series_nport_filings = lambda _s, _sid, **_k: filings
+    return saved
+
+
+def _restore_sec(saved) -> None:
+    benh._session, benh.load_fund_series_map, benh.fetch_series_nport_filings = saved
+
+
+def test_unverified_response_keeps_earlier_filing_rows() -> None:
+    # A6 counterexample 1 (#670 issuecomment-7471001989): an HTTP 200 response
+    # that proves no series used to emit a replace key, and the merge then
+    # dropped that filing's valid rows from the earlier run.
+    filings = [{"accession": "a1", "header_url": "h1", "primary_doc_url": "d1"},
+               {"accession": "a2", "header_url": "h2", "primary_doc_url": "d2"}]
+    pages = {"h1": HEADER_OK, "d1": ERROR_PAGE,
+             "h2": "<SEC-HEADER>\n<ACCEPTANCE-DATETIME>20260626131218\n",
+             "d2": _nport_doc("S000004347", [("TSLA", "9.0")])}
+    saved = _with_fake_sec(pages, filings)
+    try:
+        history, replaced = benh.build_history(
+            [{"etf_ticker": "ARKK", "etf_label": "x", "theme": "t"}],
+            user_agent="test", max_filings_per_etf=24, max_holdings=25, throttle_s=0.0)
+    finally:
+        _restore_sec(saved)
+    assert replaced == {("ARKK", "2026-06-26T17:12:18Z")}, replaced
+    assert list(history.holding_ticker) == ["TSLA"], history.holding_ticker.tolist()
+    if not _has_parquet():
+        print("PASS test_unverified_response_keeps_earlier_filing_rows (merge part skipped: no parquet engine)")
+        return
+    tmp = Path(tempfile.mkdtemp())
+    existing_path = tmp / "etf_holdings.parquet"
+    pd.DataFrame([{"etf_ticker": "ARKK", "etf_label": "x", "theme": "t", "holding_ticker": "ROKU",
+                   "holding_name": "n", "holding_weight": 0.04, "source": "sec_nport",
+                   "as_of_date": "2026-07-31", "available_from": "2026-09-29T20:30:44Z"}]
+                 ).to_parquet(existing_path, index=False)
+    merged = benh.merge_with_existing(history, existing_path, replace_filings=replaced)
+    kept = merged[merged.available_from.eq("2026-09-29T20:30:44Z")]
+    assert list(kept.holding_ticker) == ["ROKU"], merged.to_dict("records")
+    print(f"PASS test_unverified_response_keeps_earlier_filing_rows  rows={len(merged)}")
+
+
+def test_unreadable_existing_file_is_never_overwritten() -> None:
+    # A6 counterexample 2: a damaged etf_holdings.parquet was read as empty, so
+    # the merge returned only the new rows and the run overwrote the file.
+    tmp = Path(tempfile.mkdtemp())
+    existing_path = tmp / "etf_holdings.parquet"
+    damaged = b"PAR1\x00\x01not-a-parquet-footer"
+    existing_path.write_bytes(damaged)
+    history = benh.parse_nport_holdings(NPORT_XML, spec=SPEC, accepted_ts="2023-05-30T17:02:00-04:00")
+    try:
+        benh.merge_with_existing(history, existing_path)
+    except benh.ExistingHoldingsUnreadable as exc:
+        assert "etf_holdings.parquet" in str(exc) and str(tmp) not in str(exc), str(exc)
+    else:
+        raise AssertionError("an unreadable existing file must stop the merge")
+    assert existing_path.read_bytes() == damaged
+    # The CLI stops before any SEC request and leaves the file as it was.
+    saved_argv, saved_build = sys.argv, benh.build_history
+
+    def no_network(*_a, **_k):
+        raise AssertionError("network must not be reached when the merge target is unreadable")
+
+    sys.argv = ["build_etf_nport_history.py", "--merge-into", str(existing_path),
+                "--output", str(tmp / "nport_history.parquet")]
+    benh.build_history = no_network
+    try:
+        assert benh.main() == 2
+    finally:
+        sys.argv, benh.build_history = saved_argv, saved_build
+    assert existing_path.read_bytes() == damaged
+    assert not (tmp / "nport_history.parquet").exists()
+    # A missing file is still a fresh start, not an error.
+    assert benh.read_existing_holdings(tmp / "absent.parquet").empty
+    print("PASS test_unreadable_existing_file_is_never_overwritten")
+
+
 def main() -> int:
     tests = [test_parse_pit_and_schema, test_parse_empty_and_malformed, test_merge_pit_dedup,
+             test_only_series_verified_filings_issue_replace_keys,
+             test_unverified_response_keeps_earlier_filing_rows,
+             test_unreadable_existing_file_is_never_overwritten,
              test_only_equity_positions_are_holdings,
              test_ticker_coverage_gates_partially_identified_filings,
              test_merge_keeps_columns_and_replaces_reread_filings,
