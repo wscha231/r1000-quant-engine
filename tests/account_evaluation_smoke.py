@@ -2,6 +2,7 @@
 """Smoke test for broker-ledger account evaluation."""
 from __future__ import annotations
 
+import hashlib
 import json
 import io
 import sys
@@ -273,7 +274,7 @@ def test_mission_surfaces_recompute_same_numeric_boundaries() -> None:
         assert unbound_ab["target_pass"] is False
         assert unbound_ab["reevaluated_target_pass"] is True
         assert unbound_ab["valid_for_production"] is False
-        write_json(old_path, {**old, **mission_identity(PORTFOLIO_MISSION_TARGETS)})
+        configured = {**old, **mission_identity(PORTFOLIO_MISSION_TARGETS)}
         cases = [("main", .32, -.20, False), ("main", .36, -.301, False),
                  ("concentrated", .52, -.301, False),
                  ("main", .35, -.30, True), ("concentrated", .50, -.30, True)]
@@ -281,6 +282,10 @@ def test_mission_surfaces_recompute_same_numeric_boundaries() -> None:
             cases.extend([("main", invalid, -.24, False), ("main", .36, invalid, False)])
         for name, cagr, mdd, expected in cases:
             seed_portfolio(root, name, cagr=cagr, max_dd=mdd, sharpe=1.5)
+            broker_path = root / "broker_replay" / name / "metrics.json"
+            configured["portfolios"][name]["broker_metrics_sha256"] = hashlib.sha256(
+                broker_path.read_bytes()).hexdigest()
+            write_json(old_path, configured)
             rows = [summarize_portfolio(root, name), collect_evidence(root, name),
                     official_portfolio(root, name), account_evidence(root)[1][name]]
             for row in rows:
@@ -325,12 +330,13 @@ def test_mission_surfaces_admit_only_completed_exact_mode_broker_artifacts() -> 
             original = json.loads(path.read_text())
             # Stale summaries and aliases cannot supply missing broker evidence.
             original.update(strategy_cagr=.99, max_drawdown=-.01)
-            write_json(root / "account_evaluation" / "official_metrics.json", {
+            official_path = root / "account_evaluation" / "official_metrics.json"
+            official = {
                 **mission_identity(PORTFOLIO_MISSION_TARGETS),
                 "official_metric_mode": "broker_ledger_next_close", "production_target_pass": True,
                 "portfolios": {name: {**original, "official_metric_mode": "broker_ledger_next_close",
                                       "target_pass": True, "strengthened_pass": True}},
-            })
+            }
             legacy = "backtest_metrics.json" if name == "main" else "concentrated_backtest_metrics.json"
             write_json(root / legacy, original)
             for label, overrides, missing, expected in cases:
@@ -338,6 +344,8 @@ def test_mission_surfaces_admit_only_completed_exact_mode_broker_artifacts() -> 
                 for field in missing:
                     payload.pop(field)
                 write_json(path, payload)
+                official["portfolios"][name]["broker_metrics_sha256"] = hashlib.sha256(path.read_bytes()).hexdigest()
+                write_json(official_path, official)
                 if label == "missing_file":
                     path.unlink()
                 rows = [summarize_portfolio(root, name), collect_evidence(root, name),
@@ -354,6 +362,10 @@ def test_mission_surfaces_admit_only_completed_exact_mode_broker_artifacts() -> 
 
 
 def test_current_sidecar_cannot_reissue_historical_broker_metrics() -> None:
+    from tools.run_ab_result_verifier import collect_evidence
+    from tools.run_metric_hygiene_report import official_portfolio
+    from tools.run_system_acceptance_audit import account_evidence
+
     with TemporaryDirectory() as tmp:
         base = Path(tmp)
         root = base / "outputs"
@@ -386,10 +398,15 @@ def test_current_sidecar_cannot_reissue_historical_broker_metrics() -> None:
             assert print_broker_verdict(base) == 0
         assert "SHIP CANDIDATE" in verdict.getvalue()
         path, current = paths[0]
-        path.write_bytes(current + b"\n")
+        write_json(path, {**json.loads(current), "windows": {"oos2": {"max_dd": -.301}}})
         with redirect_stdout(io.StringIO()) as verdict:
             assert print_broker_verdict(base) == 1
         assert "SHIP CANDIDATE" not in verdict.getvalue()
+        for row in (collect_evidence(root, "main"), official_portfolio(root, "main"),
+                    account_evidence(root)[1]["main"]):
+            assert row["broker_evidence_status"] == "broker_metrics_sha256_mismatch"
+            assert row["reevaluated_target_pass"] is True
+            assert row["target_pass"] is False
 
 
 if __name__ == "__main__":

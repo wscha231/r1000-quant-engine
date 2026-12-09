@@ -12916,3 +12916,6 @@ price grid and cannot establish future suspensions.
   in the consumer chain. Re-evaluated numbers remain visible for diagnosis.
 - The U0 audit freezes the CHANGELOG and inventory blobs. Record new work in
   the owning contract and shared ledger while preserving both audit inputs.
+- Equal policy identities can cover different replay bytes. Compare the broker
+  digest with the account row in each consumer. Carry producer identity
+  through candidate normalization so a valid current replay can be reviewed.

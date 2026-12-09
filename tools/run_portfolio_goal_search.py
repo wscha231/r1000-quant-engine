@@ -23,6 +23,7 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
+from mission_contract import MISSION_IDENTITY_FIELDS
 from r1000_config import PORTFOLIO_GOAL_TARGETS
 
 
@@ -178,6 +179,7 @@ def normalize_candidate(
         "portfolio": portfolio,
         "candidate_id": candidate_id,
         "source": source,
+        "producer_mission": {key: metrics[key] for key in MISSION_IDENTITY_FIELDS if key in metrics},
         "valid_for_production": bool(valid_for_production),
         "metrics_valid": bool(metrics_valid),
         "invalid_reason": invalid_reason,

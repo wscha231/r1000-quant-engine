@@ -14,6 +14,8 @@ sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / "tools"))
 
 from tools.run_alphaops_policy_fusion import run, score_policy  # noqa: E402
+from mission_contract import mission_identity
+from r1000_config import PORTFOLIO_MISSION_TARGETS
 
 
 def write_json(path: Path, payload: dict) -> None:
@@ -158,9 +160,28 @@ def test_policy_fusion_uses_canonical_mission_for_activation() -> None:
     assert concentrated["activation_stage"] != "ready_for_human_activation_review"
 
 
+def test_execution_candidate_keeps_the_original_producer_mission() -> None:
+    with TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        latest = root / "latest"
+        build_fixture(latest)
+        producer = latest / "broker_execution_policy_replay" / "main" / "metrics.json"
+        original = {name: {**target, "max_dd": -.25} for name, target in PORTFOLIO_MISSION_TARGETS.items()}
+        for targets, expected in ((PORTFOLIO_MISSION_TARGETS, True), (original, False)):
+            write_json(producer, {**mission_identity(targets), "metric_mode": "broker_ledger_next_close",
+                                  "status": "completed", "valid_for_production": True,
+                                  "cagr": .55, "max_dd": -.27, "sharpe": 1.5})
+            result = run(Args(latest, root / "out"))
+            row = next(row for row in result["policy_candidates"]
+                       if row["policy_id"] == "account_aware_execution" and row["portfolio"] == "main")
+            assert row["production_ready"] is expected
+            assert (row["activation_stage"] == "ready_for_human_activation_review") is expected
+
+
 def main() -> int:
     test_policy_fusion_smoke()
     test_policy_fusion_uses_canonical_mission_for_activation()
+    test_execution_candidate_keeps_the_original_producer_mission()
     print("alphaops policy fusion smoke passed")
     return 0
 

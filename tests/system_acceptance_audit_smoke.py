@@ -2,6 +2,7 @@
 """Smoke tests for the integrated system acceptance audit."""
 from __future__ import annotations
 
+import hashlib
 import json
 import sys
 from argparse import Namespace
@@ -331,8 +332,10 @@ def seed_account(root: Path, *, years: float, concentrated_pass: bool) -> None:
         kind="concentrated",
     )
     identity = mission_identity(PORTFOLIO_MISSION_TARGETS)
-    write_json(root / "broker_replay" / "main" / "metrics.json", {**identity, **main})
-    write_json(root / "broker_replay" / "concentrated" / "metrics.json", {**identity, **conc})
+    for name, metrics in (("main", main), ("concentrated", conc)):
+        broker_path = root / "broker_replay" / name / "metrics.json"
+        write_json(broker_path, {**identity, **metrics})
+        metrics["broker_metrics_sha256"] = hashlib.sha256(broker_path.read_bytes()).hexdigest()
     write_json(
         root / "account_evaluation" / "official_metrics.json",
         {

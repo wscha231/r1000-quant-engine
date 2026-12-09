@@ -542,8 +542,9 @@ def build_metric_policies(latest_run: Path) -> list[dict[str, Any]]:
                 production=production,
                 source=str(metrics.get("source") or ""),
                 notes=notes,
-                production_ready=(metrics.get("valid_for_production") is True and
-                                  mission_binding_status(metrics, mission_identity(TARGETS)) == "current_mission_contract"),
+                production_ready=(metrics.get("valid_for_production") is True
+                                  and mission_binding_status(metrics.get("producer_mission", metrics),
+                                                             mission_identity(TARGETS)) == "current_mission_contract"),
                 dependencies=dependencies,
                 conflict_scope=conflicts,
                 extra={"candidate_id": metrics.get("candidate_id", "")},

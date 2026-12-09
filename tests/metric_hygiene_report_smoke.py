@@ -2,6 +2,7 @@
 """Smoke test for official/deprecated metric hygiene outputs."""
 from __future__ import annotations
 
+import hashlib
 import json
 import sys
 from argparse import Namespace
@@ -57,8 +58,9 @@ def test_metric_hygiene_marks_legacy_metrics_deprecated_and_cash_trap_warns() ->
                 **mission_identity(PORTFOLIO_MISSION_TARGETS),
                 "official_metric_mode": "broker_ledger_next_close",
                 "portfolios": {
-                    "main": {"target_pass": False},
-                    "concentrated": {"target_pass": False},
+                    name: {"target_pass": False, "broker_metrics_sha256": hashlib.sha256(
+                        (latest / "broker_replay" / name / "metrics.json").read_bytes()).hexdigest()}
+                    for name in ("main", "concentrated")
                 },
             },
         )
@@ -104,7 +106,10 @@ def test_metric_hygiene_separates_mission_from_production_validity() -> None:
 
         write_json(latest / "account_evaluation" / "official_metrics.json",
                    {**mission_identity(PORTFOLIO_MISSION_TARGETS), "target_type": "canonical_mission",
-                    "portfolios": {"main": {"target_pass": True}, "concentrated": {"target_pass": True}}})
+                    "portfolios": {
+                        name: {"target_pass": True, "broker_metrics_sha256": hashlib.sha256(
+                            (latest / "broker_replay" / name / "metrics.json").read_bytes()).hexdigest()}
+                        for name in ("main", "concentrated")}})
 
         result = run(Namespace(latest_run=str(latest), output_dir=str(out)))
         assert result["official_portfolios"]["main"]["target_pass"] is True

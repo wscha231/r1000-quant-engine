@@ -47,7 +47,10 @@ from datetime import datetime
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
-from mission_contract import OFFICIAL_METRIC_MODE, mission_binding_status, mission_identity, read_broker_metrics
+from mission_contract import (
+    OFFICIAL_METRIC_MODE, account_broker_binding_status, mission_binding_status,
+    mission_identity, read_broker_metrics,
+)
 from r1000_config import PORTFOLIO_MISSION_TARGETS
 
 REPO_ROOT = Path(__file__).resolve().parent
@@ -591,8 +594,7 @@ def print_broker_verdict(base_dir: Path) -> int:
         row = official_rows.get(portfolio)
         valid = bool(metrics.get("valid_for_production") is True and isinstance(row, dict)
                      and row.get("valid_for_production") is True
-                     and metrics_sha and row.get("broker_metrics_sha256") == metrics_sha
-                     and mission_binding_status(metrics, mission) == "current_mission_contract")
+                     and account_broker_binding_status(metrics, metrics_sha, row, mission) == "current_mission_contract")
         cagr = safe_float(metrics.get("cagr"))
         sharpe = safe_float(metrics.get("sharpe"))
         max_dd = safe_float(metrics.get("max_dd"))

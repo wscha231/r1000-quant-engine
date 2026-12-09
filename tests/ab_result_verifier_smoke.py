@@ -2,6 +2,7 @@
 """Smoke tests for review-only A/B result verifier."""
 from __future__ import annotations
 
+import hashlib
 import json
 import sys
 from argparse import Namespace
@@ -68,18 +69,9 @@ def seed_run(
             "trading_days_estimate": trading_days,
         },
     }
+    broker_path = root / "broker_replay" / "concentrated" / "metrics.json"
     write_json(
-        root / "account_evaluation" / "official_metrics.json",
-        {
-            **mission_identity(PORTFOLIO_MISSION_TARGETS),
-            "official_metric_mode": "broker_ledger_next_close",
-            "production_target_pass": target_pass,
-            "strengthened_pass": strengthened_pass,
-            "portfolios": {"concentrated": row},
-        },
-    )
-    write_json(
-        root / "broker_replay" / "concentrated" / "metrics.json",
+        broker_path,
         {
             **mission_identity(PORTFOLIO_MISSION_TARGETS),
             "status": "completed",
@@ -90,6 +82,17 @@ def seed_run(
             "years": years,
             "days": trading_days,
             "windows": {"is": {"cagr": is_cagr}, "oos": {"cagr": 0.55}},
+        },
+    )
+    row["broker_metrics_sha256"] = hashlib.sha256(broker_path.read_bytes()).hexdigest()
+    write_json(
+        root / "account_evaluation" / "official_metrics.json",
+        {
+            **mission_identity(PORTFOLIO_MISSION_TARGETS),
+            "official_metric_mode": "broker_ledger_next_close",
+            "production_target_pass": target_pass,
+            "strengthened_pass": strengthened_pass,
+            "portfolios": {"concentrated": row},
         },
     )
     write_json(
@@ -359,7 +362,7 @@ def test_verifier_rejects_stale_old_target_pass_true() -> None:
         assert row["target_pass"] is False
 
 
-def test_baseline_admission_uses_broker_status_mode_and_metrics_only() -> None:
+def test_baseline_admission_requires_current_and_bound_broker_metrics() -> None:
     with TemporaryDirectory() as tmp:
         root = Path(tmp)
         baseline, candidate = root / "baseline", root / "candidate"
@@ -389,12 +392,21 @@ def test_baseline_admission_uses_broker_status_mode_and_metrics_only() -> None:
             write_json(path, {**original, "valid_for_production": ready})
             result = run(args(baseline, [candidate], root / "out"))
             assert result["baseline"]["mission_evidence_valid"] is True
+            if not ready:
+                assert result["baseline"]["broker_evidence_status"] == "broker_metrics_sha256_mismatch"
+                assert result["status"] == "blocked_missing_baseline"
+                official_path = baseline / "account_evaluation" / "official_metrics.json"
+                official = json.loads(official_path.read_text(encoding="utf-8"))
+                official["portfolios"]["concentrated"]["broker_metrics_sha256"] = hashlib.sha256(
+                    path.read_bytes()).hexdigest()
+                write_json(official_path, official)
+                result = run(args(baseline, [candidate], root / "out"))
             assert result["status"] == "review_candidate_ready"
             assert result["production_activation_allowed"] is False
 
 
 if __name__ == "__main__":
-    test_baseline_admission_uses_broker_status_mode_and_metrics_only()
+    test_baseline_admission_requires_current_and_bound_broker_metrics()
     test_verifier_marks_clean_candidate_review_promotable()
     test_verifier_rejects_is_cagr_regression_even_if_headline_passes()
     test_verifier_invalidates_short_candidate_window()
