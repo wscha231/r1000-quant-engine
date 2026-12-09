@@ -300,7 +300,8 @@ def metrics(nav, bench):
     r = nav.pct_change().dropna(); yrs = (nav.index[-1] - nav.index[0]).days / 365.25
     cagr = (nav.iloc[-1] / nav.iloc[0]) ** (1 / yrs) - 1
     dd = (nav / nav.cummax() - 1).min()
-    vol = r.std() * np.sqrt(252); down = r[r < 0].std() * np.sqrt(252)
+    vol = r.std() * np.sqrt(252)
+    down = np.sqrt((np.minimum(r, 0.0) ** 2).mean()) * np.sqrt(252)   # downside deviation, target 0
     out = {"cagr": cagr, "mdd": dd, "vol": vol, "sharpe": r.mean() / r.std() * np.sqrt(252),
            "sortino": r.mean() * 252 / down, "calmar": cagr / abs(dd), "total": nav.iloc[-1] / nav.iloc[0] - 1}
     m = nav.resample("ME").last().pct_change().dropna()

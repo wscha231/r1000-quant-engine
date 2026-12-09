@@ -143,7 +143,8 @@ def main() -> int:
             else:
                 got[t] = full
             continue
-        got[t] = pd.concat([old[old.index < new.index.min()], new]).sort_index()
+        # fresh rows win on shared days; stored days the refresh did not return are kept
+        got[t] = pd.concat([old[~old.index.isin(new.index)], new]).sort_index()
     for t, df in got.items():
         df.to_parquet(PRICES / f"{t}.parquet")
     stored = sorted(p.stem for p in PRICES.glob("*.parquet"))

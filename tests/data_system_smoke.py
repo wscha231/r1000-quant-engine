@@ -111,6 +111,27 @@ def test_backtest_stops_track_only_held_names() -> None:
     assert "if tk not in held_now: peak.pop(tk)" in src
 
 
+def test_sortino_uses_downside_deviation() -> None:
+    bt = _backtest_module()
+    idx = pd.bdate_range("2020-01-01", periods=200)
+    r = pd.Series([0.25, -0.125] * 100, index=idx)
+    nav = (1 + r).cumprod()
+    m = bt.metrics(nav, {})
+    x = nav.pct_change().dropna()
+    want = x.mean() * 252 / (np.sqrt((np.minimum(x, 0) ** 2).mean()) * np.sqrt(252))   # about 11
+    assert np.isfinite(m["sortino"]) and abs(m["sortino"] - want) < 1e-9 and 10.5 < want < 11.5, m["sortino"]
+
+
+def test_price_refresh_splice_keeps_days_the_refresh_missed() -> None:
+    src = (DS / "collectors" / "yahoo_prices.py").read_text(encoding="utf-8")
+    assert "pd.concat([old[~old.index.isin(new.index)], new]).sort_index()" in src
+    idx = pd.date_range("2024-01-01", periods=10, freq="D")
+    old = pd.DataFrame({"Close": range(10)}, index=idx)
+    new = old.iloc[[5, 6, 7]].copy()                     # refresh stops before the stored end
+    out = pd.concat([old[~old.index.isin(new.index)], new]).sort_index()
+    assert out.index.equals(old.index)
+
+
 def _backtest_module():
     import os
     import tempfile
