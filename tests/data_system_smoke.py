@@ -1,0 +1,94 @@
+"""Offline checks for data_system collectors (no network)."""
+from __future__ import annotations
+
+import gzip
+import json
+import sys
+from pathlib import Path
+
+import numpy as np
+import pandas as pd
+
+ROOT = Path(__file__).resolve().parents[1]
+DS = ROOT / "data_system"
+sys.path.insert(0, str(DS / "collectors"))
+
+import common  # noqa: E402
+import openfigi_cusip_map as figi  # noqa: E402
+import sec_iwb_membership as sec  # noqa: E402
+import verify_identifiers as verify  # noqa: E402
+
+XML = """<edgarSubmission xmlns="http://www.sec.gov/edgar/nport"><formData>
+<genInfo><seriesId>S000004347</seriesId><repPdDate>2026-09-30</repPdDate></genInfo>
+<invstOrSecs>
+<invstOrSec><name>Apple Inc</name><title>APPLE INC</title><cusip>037833100</cusip>
+<identifiers><isin value="US0378331005"/></identifiers><balance>100</balance>
+<valUSD>25000</valUSD><pctVal>6.5</pctVal><assetCat>EC</assetCat></invstOrSec>
+<invstOrSec><name>Medtronic PLC</name><title>MEDTRONIC PLC</title><cusip>000000000</cusip>
+<identifiers><isin value="IE00BTN1Y115"/></identifiers><balance>10</balance>
+<valUSD>900</valUSD><pctVal>0.4</pctVal><assetCat>EC</assetCat></invstOrSec>
+</invstOrSecs></formData></edgarSubmission>"""
+
+
+def test_security_key() -> None:
+    assert common.security_key("037833100", "US0378331005") == "037833100"
+    assert common.security_key("000000000", "IE00BTN1Y115") == "ISIN:IE00BTN1Y115"
+    assert common.security_key(float("nan"), "IE00BTN1Y115") == "ISIN:IE00BTN1Y115"
+    assert common.security_key("N/A", "") == ""
+
+
+def test_parse_holdings_and_series_guard() -> None:
+    rep, rows = sec.parse_holdings(XML, "S000004347")
+    assert rep == "2026-09-30" and len(rows) == 2
+    assert rows[1]["cusip"] == "000000000" and rows[1]["isin"] == "IE00BTN1Y115"
+    try:
+        sec.parse_holdings(XML, "S000000001")
+    except ValueError:
+        pass
+    else:
+        raise AssertionError("another series must be refused")
+
+
+def test_acceptance_clock() -> None:
+    assert sec.acceptance_et("&lt;ACCEPTANCE-DATETIME&gt;20261123083113") == "2026-11-23T08:31:13-05:00"
+    assert sec.acceptance_et("no clock") == ""
+
+
+def test_ticker_helpers() -> None:
+    assert figi.us_root("ABMDEUR") == "ABMD"
+    assert figi.us_root("AL1EUR") == "AL"
+    assert figi.yahoo_symbol("BRK/B") == "BRK-B"
+    assert figi.yahoo_symbol("QRVO*") == "QRVO"
+
+
+def test_raw_close_undoes_later_splits() -> None:
+    idx = pd.date_range("2024-01-01", periods=4, freq="D")
+    df = pd.DataFrame({"Close": [10.0, 10.0, 10.0, 10.0], "Stock Splits": [0, 0, 4.0, 0]}, index=idx)
+    raw = verify.raw_close(df)
+    assert np.allclose(raw.values, [40.0, 40.0, 10.0, 10.0]), raw.values
+
+
+def test_public_files_are_small_and_documented() -> None:
+    catalog = json.loads((DS / "catalog.json").read_text(encoding="utf-8"))
+    ids = {d["id"] for d in catalog["datasets"]}
+    assert {"sec_iwb_nport_membership", "yahoo_prices_private", "fred_macro"} <= ids
+    for path in (DS / "public").rglob("*"):
+        if path.is_file():
+            assert path.stat().st_size < 2 * 1024 * 1024, path
+    import fred_macro
+    licensed = {sid for sid, (_, cls) in fred_macro.SERIES.items() if cls == "private"}
+    public_files = {p.stem for p in (DS / "public" / "macro_fred").glob("*.csv")}
+    assert not (licensed & public_files), licensed & public_files
+    assert not list((DS / "public").rglob("*.parquet")), "price files must stay private"
+    holdings = DS / "public" / "iwb_membership" / "iwb_nport_holdings.csv.gz"
+    if holdings.exists():
+        with gzip.open(holdings, "rt", encoding="utf-8") as fh:
+            assert fh.readline().startswith("available_from_et,as_of_date,accession")
+
+
+if __name__ == "__main__":
+    tests = [v for k, v in sorted(globals().items()) if k.startswith("test_") and callable(v)]
+    for t in tests:
+        t()
+        print(f"PASS {t.__name__}")
+    print(f"{len(tests)} passed")

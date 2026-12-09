@@ -1,0 +1,112 @@
+"""Daily OHLCV + splits/dividends from Yahoo Finance (yfinance). PRIVATE output.
+
+Yahoo data is for personal research use and must not be redistributed, so it
+is written under R1000_PRIVATE_DATA_DIR (default data_system/private/, which is
+git-ignored) and never committed to this public repository. Only a receipt
+(ticker counts and date range) goes to public/status.json.
+
+Columns kept exactly as served (auto_adjust=False): Open, High, Low, Close
+(split-adjusted, not dividend-adjusted), Adj Close (split+dividend adjusted),
+Volume, Dividends, Stock Splits. A backtest that needs the price a trader saw
+on day t must undo later splits (see verify_identifiers.raw_close).
+
+Run:  python data_system/collectors/yahoo_prices.py [--start 2018-12-01] [--refresh-days 7] [--new-only]
+"""
+from __future__ import annotations
+
+import argparse
+import sys
+import time
+from datetime import date, timedelta
+from pathlib import Path
+
+import pandas as pd
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from common import PRIVATE, PUBLIC, record_status  # noqa: E402
+
+PRICES = PRIVATE / "prices_yahoo"
+CANDIDATES = PUBLIC / "identifiers" / "cusip_candidates.csv"
+VERIFIED = PUBLIC / "identifiers" / "cusip_ticker_map.csv"
+# Benchmarks, sector/factor ETFs, rates/credit/commodity ETFs and indices used
+# by the regime layer. ^VIX and other Cboe indices are research-only.
+BENCHMARKS = ["SPY", "QQQ", "RSP", "IWB", "IWM", "DIA", "MTUM", "QUAL", "USMV", "VLUE",
+              "XLK", "XLF", "XLE", "XLV", "XLY", "XLP", "XLI", "XLB", "XLU", "XLRE", "XLC", "SMH",
+              "HYG", "LQD", "IEF", "TLT", "SHY", "BIL", "TIP", "GLD", "USO", "UUP", "EEM", "EFA",
+              "^VIX", "^VIX3M", "^TNX", "^IRX"]
+
+
+def universe() -> list[str]:
+    names = set(BENCHMARKS)
+    for path in (VERIFIED, CANDIDATES):
+        if path.exists():
+            df = pd.read_csv(path, dtype=str).fillna("")
+            col = "ticker" if "ticker" in df.columns else "candidates"
+            for v in df[col]:
+                names.update(t for t in v.split("|") if t)
+    return sorted(names)
+
+
+def download(tickers: list[str], start: str, end: str) -> dict[str, pd.DataFrame]:
+    import yfinance as yf  # imported lazily: optional dependency
+    out: dict[str, pd.DataFrame] = {}
+    for i in range(0, len(tickers), 40):
+        batch = tickers[i:i + 40]
+        for attempt in range(3):
+            try:
+                df = yf.download(batch, start=start, end=end, auto_adjust=False, actions=True,
+                                 group_by="ticker", threads=True, progress=False)
+                break
+            except Exception:
+                time.sleep(30 * (attempt + 1))
+        else:
+            continue
+        for t in batch:
+            if isinstance(df.columns, pd.MultiIndex):
+                if t not in df.columns.get_level_values(0):
+                    continue
+                sub = df[t]
+            else:
+                sub = df
+            sub = sub.dropna(how="all")
+            if not sub.empty and "Close" in sub.columns and sub["Close"].notna().any():
+                sub.index = pd.to_datetime(sub.index).tz_localize(None).normalize()
+                out[t] = sub
+        time.sleep(1.5)
+    return out
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--start", default="2018-12-01")
+    ap.add_argument("--refresh-days", type=int, default=7,
+                    help="re-download this many recent days for tickers already stored")
+    ap.add_argument("--new-only", action="store_true", help="only fetch tickers not stored yet")
+    args = ap.parse_args()
+    PRICES.mkdir(parents=True, exist_ok=True)
+    end = (date.today() + timedelta(days=1)).isoformat()
+    tickers = universe()
+    fresh = [t for t in tickers if not (PRICES / f"{t}.parquet").exists()]
+    stale = [t for t in tickers if t not in fresh]
+    got = download(fresh, args.start, end)
+    tail_start = (date.today() - timedelta(days=args.refresh_days)).isoformat()
+    for t, new in ({} if args.new_only else download(stale, tail_start, end)).items():
+        old = pd.read_parquet(PRICES / f"{t}.parquet")
+        if new["Stock Splits"].fillna(0).ne(0).any():
+            # a new split re-bases Yahoo's whole history: refetch it in full
+            got.update(download([t], args.start, end))
+            continue
+        got[t] = pd.concat([old[old.index < new.index.min()], new]).sort_index()
+    for t, df in got.items():
+        df.to_parquet(PRICES / f"{t}.parquet")
+    stored = sorted(p.stem for p in PRICES.glob("*.parquet"))
+    missing = sorted(set(tickers) - set(stored))
+    record_status("yahoo_prices_private", tickers_requested=len(tickers), tickers_stored=len(stored),
+                  updated_now=len(got), missing_count=len(missing), missing_sample=missing[:50],
+                  storage="private (not in git)")
+    print(f"requested={len(tickers)} stored={len(stored)} updated={len(got)} missing={len(missing)}")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
