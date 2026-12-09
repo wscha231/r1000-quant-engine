@@ -45,6 +45,40 @@ class LifecycleTest(unittest.TestCase):
             with patch.object(m, "get", return_value=page), self.assertRaisesRegex(ValueError, "repeated"):
                 list(m.alpaca(self.end, self.end, self.close))
 
+    def test_complete_baseline_and_partial_edge_months(self):
+        done = set()
+        windows = []
+        while (window := m.next_historical_month(done)) is not None:
+            windows.append(window)
+            done.add(window[1])
+        self.assertEqual(len(windows), 121)
+        self.assertEqual(windows[0][0], date(2018, 1, 1))
+        self.assertEqual(min(windows)[0], date(2016, 12, 9))
+        self.assertEqual(max(windows)[1], self.end)
+
+    def test_resume_ignores_broken_newest_capture(self):
+        import hashlib
+        digest = hashlib.sha256(b"old").hexdigest()
+        old = "2026-12-07_1-1_" + digest + ".json"
+        new = "2026-12-08_2-1_" + "0" * 64 + ".json"
+        listing = "\n".join([old, old + ".ok", new, new + ".ok"]).encode()
+        with patch.object(m, "remote", side_effect=[b"", listing, b"broken", digest.encode(), b"old"]):
+            self.assertEqual(m.committed_dates("remote", verify_latest=True), {date(2026, 12, 7)})
+
+    def test_failed_provider_does_not_stop_healthy_history(self):
+        gate = dict(ready=True, calendar="NYSE", session_date=str(self.end),
+                    latest_completed_session_date=str(self.end), market_close_utc=self.close.isoformat())
+        def capture(source, *args):
+            if source == "alpaca_actions":
+                raise ConnectionError()
+            return {"rows": 1}
+        with TemporaryDirectory() as tmp, patch.object(m, "committed_dates", return_value=set()):
+            with patch.object(m, "archive", side_effect=capture):
+                receipt = m.run(gate, "remote", Path(tmp), "1-1")
+        self.assertIn("error", receipt["alpaca_actions"])
+        self.assertIn("sec_form25_historical", receipt)
+        self.assertIn("nasdaq_ipo_historical", receipt)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -153,6 +153,10 @@ def archive(source, start, end, cutoff, folder, tag, work):
         if key in records and records[key] != row:
             raise ValueError("conflicting_source_id")
         records[key] = row
+    records = {key: dict(row, asof_return_eligible=False,
+                         publication_time_status="SEC_ACCEPTANCE_VERIFIED" if source == "sec_form25"
+                         and row.get("accepted_at") else "UNKNOWN_AT_MARKET_CLOSE")
+               for key, row in records.items()}
     payload = {"source": source, "from": start.isoformat(), "through": end.isoformat(),
                "cutoff": cutoff.isoformat(), "retrieved_at": datetime.now(timezone.utc).isoformat(),
                "use": "retrospective_reference_only", "records": records}
@@ -174,11 +178,32 @@ def archive(source, start, end, cutoff, folder, tag, work):
     return {"rows": len(records), "from": start.isoformat(), "through": end.isoformat(), "sha256": digest}
 
 
-def latest(folder):
+def committed_dates(folder, *, verify_latest=False):
     remote("mkdir", folder)
-    names = remote("lsf", "--files-only", folder).decode().splitlines()
-    dates = [iso_day(n[:10]) for n in names if re.fullmatch(r"\d{4}-\d{2}-\d{2}_\d+-\d+_[0-9a-f]{64}\.json\.ok", n)]
-    return max(dates, default=None)
+    names = set(remote("lsf", "--files-only", folder).decode().splitlines())
+    markers = sorted(n for n in names if n.removesuffix(".ok") in names and
+                     re.fullmatch(r"\d{4}-\d{2}-\d{2}_\d+-\d+_[0-9a-f]{64}\.json\.ok", n))
+    if verify_latest:
+        for marker in reversed(markers):
+            name = marker.removesuffix(".ok")
+            digest = name.removesuffix(".json").rsplit("_", 1)[1]
+            if (remote("cat", folder + "/" + marker) == digest.encode() and
+                    hashlib.sha256(remote("cat", folder + "/" + name)).hexdigest() == digest):
+                return {iso_day(name[:10])}
+        return set()
+    return {iso_day(name[:10]) for name in markers}
+
+
+def next_historical_month(done):
+    # Front-load the provider's known 2018 merger gap, then cover the rest of
+    # the frozen ten-year baseline. Daily overlap handles later observations.
+    windows = list(months(date(2016, 12, 9), BASELINE))
+    windows.sort(key=lambda window: (window[0].year != 2018, window[0]))
+    for first, last in windows:
+        end = min(last, BASELINE)
+        if end not in done:
+            return max(first, date(2016, 12, 9)), end
+    return None
 
 
 def run(gate, root, work, tag):
@@ -186,7 +211,7 @@ def run(gate, root, work, tag):
         raise ValueError("invalid_session_gate")
     cutoff = datetime.fromisoformat(gate["market_close_utc"].replace("Z", "+00:00"))
     end = iso_day(gate["session_date"])
-    if cutoff.tzinfo is None or cutoff.astimezone(ET).date() != end or gate["latest_completed_session_date"] != end:
+    if cutoff.tzinfo is None or cutoff.astimezone(ET).date() != end or gate["latest_completed_session_date"] != end.isoformat():
         raise ValueError("session_clock_mismatch")
     if not re.fullmatch(r"\d+-\d+", tag) or end < BASELINE:
         raise ValueError("invalid_run")
@@ -195,27 +220,23 @@ def run(gate, root, work, tag):
     for source in SOURCES:
         folder = f"{root}/daily/{source}"
         try:
-            previous = latest(folder) or BASELINE
+            previous = max(committed_dates(folder, verify_latest=True), default=BASELINE)
             # Up to two months of corrections on Fridays. Cover outages from
             # the last committed date, even if they exceed the overlap window.
             start = min(previous + timedelta(days=1), end - timedelta(days=60 if end.weekday() == 4 else 7))
             status[source] = archive(source, start, end, cutoff, folder, tag, work)
         except Exception as exc:
             status[source] = {"error": type(exc).__name__}
-    # Repair one older month per calendar month, starting with the known 2018 gap.
-    if all("error" not in row for row in status.values()):
-        for source in SOURCES:
-            try:
-                folder = f"{root}/historical/{source}"
-                previous = latest(folder)
-                elapsed = (end.year - BASELINE.year) * 12 + end.month - BASELINE.month
-                first = date(2018 + elapsed // 12, elapsed % 12 + 1, 1)
-                start = previous + timedelta(days=1) if previous else date(2018, 1, 1)
-                if start <= first and start < end.replace(day=1):
-                    last = next(months(start, start))[1]
-                    status[source + "_historical"] = archive(source, start, last, cutoff, folder, tag, work)
-            except Exception as exc:
-                status[source + "_historical"] = {"error": type(exc).__name__}
+    for source in SOURCES:
+        if "error" in status[source]:
+            continue
+        try:
+            folder = f"{root}/historical/{source}"
+            window = next_historical_month(committed_dates(folder))
+            if window:
+                status[source + "_historical"] = archive(source, *window, cutoff, folder, tag, work)
+        except Exception as exc:
+            status[source + "_historical"] = {"error": type(exc).__name__}
     return status
 
 
