@@ -35,9 +35,14 @@ Before changing selection, sizing, cash, or risk rules, every agent must verify:
 - `outputs/portfolio_system_guard/error_check.json`
   - `hard_error_count=0` for production-valid analysis
 
-## Current Acceptance Baseline
+## Current Risk Policy and Historical Replay
 
-Latest verified broker-ledger production replay:
+Main and Concentrated use a 30% portfolio drawdown loss limit. The canonical
+mission compares broker-ledger next-close evidence against the configured CAGR
+thresholds of 35% for Main and 50% for Concentrated. Research maximizes repeatable
+after-cost compounding. Promotion requires current evidence and authority.
+
+Historical broker-ledger replay:
 
 - GitHub Actions run: `27086825471`
 - Artifact: `7462319137`
@@ -59,28 +64,18 @@ Latest verified broker-ledger production replay:
     companyfacts archive inherited from the source fullrun; that is a full
     data-readiness blocker, not a policy-replay blocker.
 
-Current broker metrics from that run:
+Observed broker metrics from that run:
 
 - Main: CAGR `35.2189%`, MDD `-23.2403%`, Sharpe `1.3814`,
   average cash `31.0751%`
 - Concentrated: CAGR `50.7545%`, MDD `-22.9944%`, Sharpe `1.5937`,
   average cash `43.5393%`
 
-Current acceptance targets:
+These observations require revalidation with frozen inputs and execution rules
+before use as a current baseline. The original run applies its dated mission
+contract.
 
-- Main: CAGR at or above `35%`, MDD no worse than `-25%`
-- Concentrated: CAGR at or above `50%`, MDD no worse than `-25%`
-- Official evidence: broker trade / broker ledger next-close only
-
-Current target margins:
-
-- Main CAGR passes by `0.2189pp`; MDD passes by `1.7597pp`.
-- Concentrated CAGR passes by `0.7545pp`; MDD passes by `2.0056pp`.
-
-Current blocker:
-
-- No hard policy-replay blocker is active; both official broker target gates
-  pass on run `27086825471`.
+Historical data-readiness notes:
 - Full data-readiness was rechecked by Data Readiness Preflight run
   `27087662969` on commit `61034902aec6916f94eed99fea377fda8f1c59dc` with
   `sec_companyfacts=true`; it reported `ready_for_fullrun=true`,
@@ -357,8 +352,8 @@ When resuming AlphaOps work, agents must follow this order:
 Once the data gate passes, CAGR/MDD improvement should restart from broker
 trade evidence, not research-only metrics:
 
-- main target: CAGR at or above 35%, MDD no worse than -25%
-- concentrated target: CAGR at or above 50%, MDD no worse than -25%
+- portfolio MDD loss limit of 30% for Main and Concentrated
+- canonical mission CAGR diagnostics at 35% and 50% for Main and Concentrated
 - metric source: broker ledger next-close fills with costs and cash
 
 Priority research after data-valid replay:

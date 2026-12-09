@@ -27,7 +27,7 @@ if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
 from r1000_config import PORTFOLIO_MISSION_TARGETS
-from mission_contract import mission_identity, OFFICIAL_METRIC_MODE
+from mission_contract import OFFICIAL_METRIC_MODE, mission_binding_status, mission_identity
 
 DEFAULT_LATEST_RUN = "cloud_results/full_rebuild/latest_global_alpha_universe"
 DEFAULT_OUTPUT_DIR = "outputs/portfolio_system_guard"
@@ -354,15 +354,20 @@ def portfolio_status(name: str, metrics: dict[str, Any], cagr_target: float, max
     cagr_gap = None if cagr is None else mission_cagr - cagr
     maxdd_gap = None if max_dd is None else mission_max_dd - max_dd
     replay_completed = metrics.get("status") == "completed"
-    mission_evidence_valid = broker_source and replay_completed and cagr is not None and max_dd is not None
+    current_mission = mission_identity(PORTFOLIO_MISSION_TARGETS)
+    broker_binding = mission_binding_status(metrics, current_mission)
+    measured = broker_source and replay_completed and cagr is not None and max_dd is not None
+    mission_evidence_valid = measured and broker_binding == "current_mission_contract"
     official_source = mission_evidence_valid and bool(metrics.get("valid_for_production", False))
     cagr_pass = cagr is not None and cagr >= mission_cagr
     max_dd_pass = max_dd is not None and max_dd >= mission_max_dd
-    diagnostic_cagr_pass = official_source and cagr is not None and cagr >= cagr_target
-    diagnostic_max_dd_pass = official_source and max_dd is not None and max_dd >= max_dd_target
+    diagnostic_source = measured and bool(metrics.get("valid_for_production", False))
+    diagnostic_cagr_pass = diagnostic_source and cagr >= cagr_target
+    diagnostic_max_dd_pass = diagnostic_source and max_dd >= max_dd_target
     return {
         "portfolio": name,
-        **mission_identity(PORTFOLIO_MISSION_TARGETS),
+        **current_mission,
+        "broker_mission_contract_status": broker_binding,
         "metric_source": metric_source,
         "official_source_pass": official_source,
         "target_type": "canonical_mission",
@@ -377,6 +382,7 @@ def portfolio_status(name: str, metrics: dict[str, Any], cagr_target: float, max
         "sharpe": sharpe,
         "avg_turnover_monthly": turnover,
         "target_pass": mission_evidence_valid and cagr_pass and max_dd_pass,
+        "reevaluated_target_pass": measured and cagr_pass and max_dd_pass,
         "diagnostic_target_status": {
             "cagr_target": float(cagr_target),
             "max_dd_target": float(max_dd_target),

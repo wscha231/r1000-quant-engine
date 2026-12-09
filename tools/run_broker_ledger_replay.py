@@ -34,6 +34,8 @@ if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
 from tools import nav_metrics_v2 as nav_v2
+from mission_contract import OFFICIAL_METRIC_MODE, mission_identity
+from r1000_config import PORTFOLIO_MISSION_TARGETS
 from tools.run_weekly_evaluation import load_price_series, px_cache_name, price_on_or_after, price_on_or_before
 from tools.execution_cost_model import (
     EXECUTION_COST_MODE_FIXED,
@@ -3382,6 +3384,8 @@ def replay(
             json.dumps(account_state, indent=2, default=str, allow_nan=not research_measurement),
             encoding="utf-8",
         )
+    if metrics.get("status") == "completed" and metrics.get("metric_mode") == OFFICIAL_METRIC_MODE and not research_measurement:
+        metrics.update(mission_identity(PORTFOLIO_MISSION_TARGETS))
     (output_dir / metric_name).write_text(metric_json(metrics, indent=2, default=str, allow_nan=not research_measurement), encoding="utf-8")
     (output_dir / artifact("replay_report.md")).write_text(render_report(metrics), encoding="utf-8")
     return metrics
