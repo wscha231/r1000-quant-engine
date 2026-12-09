@@ -23,7 +23,7 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
-from mission_contract import MISSION_IDENTITY_FIELDS
+from mission_contract import MISSION_IDENTITY_FIELDS, OFFICIAL_METRIC_MODE
 from r1000_config import PORTFOLIO_GOAL_TARGETS
 
 
@@ -180,7 +180,7 @@ def normalize_candidate(
         "candidate_id": candidate_id,
         "source": source,
         "producer_mission": {key: metrics[key] for key in MISSION_IDENTITY_FIELDS if key in metrics},
-        "valid_for_production": bool(valid_for_production),
+        "valid_for_production": bool(valid_for_production and metrics_valid and cagr is not None and max_dd is not None),
         "metrics_valid": bool(metrics_valid),
         "invalid_reason": invalid_reason,
         "target_pass": bool(cagr_pass and dd_pass),
@@ -253,7 +253,9 @@ def candidate_from_json_metric_validity(
     metrics = read_json(path)
     if not metrics:
         return []
-    valid_for_production = bool(metrics.get("valid_for_production"))
+    valid_for_production = (metrics.get("valid_for_production") is True
+                            and metrics.get("status") == "completed"
+                            and metrics.get("metric_mode") == OFFICIAL_METRIC_MODE)
     return [
         normalize_candidate(
             portfolio=portfolio,

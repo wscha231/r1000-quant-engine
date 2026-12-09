@@ -165,17 +165,24 @@ def test_execution_candidate_keeps_the_original_producer_mission() -> None:
         root = Path(tmp)
         latest = root / "latest"
         build_fixture(latest)
-        producer = latest / "broker_execution_policy_replay" / "main" / "metrics.json"
         original = {name: {**target, "max_dd": -.25} for name, target in PORTFOLIO_MISSION_TARGETS.items()}
-        for targets, expected in ((PORTFOLIO_MISSION_TARGETS, True), (original, False)):
-            write_json(producer, {**mission_identity(targets), "metric_mode": "broker_ledger_next_close",
-                                  "status": "completed", "valid_for_production": True,
-                                  "cagr": .55, "max_dd": -.27, "sharpe": 1.5})
+        current = {**mission_identity(PORTFOLIO_MISSION_TARGETS), "metric_mode": "broker_ledger_next_close",
+                   "status": "completed", "valid_for_production": True,
+                   "cagr": .55, "max_dd": -.27, "sharpe": 1.5}
+        cases = (({}, True), (mission_identity(original), False),
+                 ({"status": "blocked", "reason": "synthetic broker unavailable"}, False),
+                 ({"metric_mode": "weight_only"}, False), ({"valid_for_production": "false"}, False),
+                 ({"cagr": None}, False))
+        for overrides, expected in cases:
+            for name in PORTFOLIO_MISSION_TARGETS:
+                producer = latest / "broker_execution_policy_replay" / name / "metrics.json"
+                write_json(producer, {**current, **overrides})
             result = run(Args(latest, root / "out"))
-            row = next(row for row in result["policy_candidates"]
-                       if row["policy_id"] == "account_aware_execution" and row["portfolio"] == "main")
-            assert row["production_ready"] is expected
-            assert (row["activation_stage"] == "ready_for_human_activation_review") is expected
+            rows = [row for row in result["policy_candidates"] if row["policy_id"] == "account_aware_execution"]
+            assert {row["portfolio"] for row in rows} == set(PORTFOLIO_MISSION_TARGETS)
+            for row in rows:
+                assert row["production_ready"] is expected, (overrides, row)
+                assert (row["activation_stage"] == "ready_for_human_activation_review") is expected, (overrides, row)
 
 
 def main() -> int:

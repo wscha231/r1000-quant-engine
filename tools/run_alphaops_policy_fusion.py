@@ -324,7 +324,10 @@ def score_policy(
     cagr_gap = max(0.0, cagr_target - cagr) if cagr is not None and cagr_target is not None else None
     dd_gap = max(0.0, dd_target - max_dd) if max_dd is not None and dd_target is not None else None
     invalid_reason = invalid_metric_reason(cagr, max_dd, sharpe, metrics)
+    if metrics.get("metrics_valid") is False:
+        invalid_reason = str(metrics.get("invalid_reason") or "invalid_producer_metrics")
     metrics_valid = invalid_reason is None
+    production_ready = production_ready and metrics_valid and cagr is not None and max_dd is not None
     target_pass = bool(
         metrics_valid
         and cagr is not None
