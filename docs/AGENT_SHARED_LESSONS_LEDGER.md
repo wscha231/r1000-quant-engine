@@ -12900,6 +12900,11 @@ price grid and cannot establish future suspensions.
   same execution. Verify the bootstrap and lifecycle before using the result,
   and preserve current-session asset checks, writes and readback.
 
+### 2026-12-09 — Previous-close listing evidence
+
+- SEC Form 25 filing dates include after-close acceptances. Check the acceptance clock for the cutoff session and revisit that date on the next overlapping pass.
+- A private source watermark advances only after reading back the uploaded payload. IPO pricing, trading suspension and corporate-action process dates remain separate from executable prices and settlements.
+
 ### 2026-12-10 — Verify the mission change through each verdict consumer
 
 - The board report and local broker verdict copied the previous MDD limit. Read
@@ -12909,6 +12914,5 @@ price grid and cannot establish future suspensions.
 - Rebuilding an account summary can stamp today's policy on earlier broker
   measurements. Keep the producer's policy identity and the input byte hash
   in the consumer chain. Re-evaluated numbers remain visible for diagnosis.
-- The U0 archive pins the full CHANGELOG blob. Confirm that a new entry leaves
-  all historical bytes intact, then refresh the tracked-file inventory hash
-  and length. This check supplies inventory integrity evidence.
+- The U0 audit freezes the CHANGELOG and inventory blobs. Record new work in
+  the owning contract and shared ledger while preserving both audit inputs.

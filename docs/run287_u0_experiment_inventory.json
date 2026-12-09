@@ -765,8 +765,8 @@
         {
           "kind": "tracked_file",
           "path": "CHANGELOG.md",
-          "sha256": "df76095b97183b0efa5e1cf2a0388ec8d2941ad986f3e358be9be90cae75d6fe",
-          "bytes": 1398988
+          "sha256": "ab7a08a518cd1257790bdcc7ec837446a00fb19717450f82ba815b735a9a34c3",
+          "bytes": 1398460
         }
       ],
       "finding": "The tracked changelog proves implementation and says a later replay was still required; no immutable rejection result was found even though the registry marks the family rejected.",
