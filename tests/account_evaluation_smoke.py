@@ -125,19 +125,19 @@ def test_account_evaluation_uses_broker_ledger_as_official_source() -> None:
         assert main["portfolio"] == "main"
         assert main["target_type"] == "canonical_mission"
         assert main["canonical_cagr_target"] == 0.35
-        assert main["canonical_max_dd_target"] == -0.25
+        assert main["canonical_max_dd_target"] == -0.30
         assert main["target_pass"] is False
         assert main["broker_ledger_actual_trading_days"] >= 252 * 7
         assert main["evidence_window_label"] == "research_7y"
         assert main["production_promotion_allowed"] is False
         assert main["legacy_cagr"] == 0.99
         assert concentrated["target_pass"] is False
-        assert concentrated["canonical_max_dd_target"] == -0.25
+        assert concentrated["canonical_max_dd_target"] == -0.30
         assert concentrated["cagr_gap_pp"] == 1.0
         official = json.loads((out / "official_metrics.json").read_text(encoding="utf-8"))
         assert official["target_type"] == "canonical_mission"
         assert official["mission_target_pass"] is False
-        assert official["target_contract"]["canonical_mission"]["concentrated"]["max_dd"] == -0.25
+        assert official["target_contract"]["canonical_mission"]["concentrated"]["max_dd"] == -0.30
         assert (out / "portfolio_account_metrics.csv").exists()
         report = (out / "account_evaluation_report.md").read_text(encoding="utf-8")
         assert "remain unresolved until explicit user approval" not in report
@@ -166,13 +166,13 @@ def test_account_evaluation_canonical_mission_boundaries() -> None:
     main_cagr_fail = evaluate_mission_case(0.32, -0.20, 0.50, -0.25)
     assert main_cagr_fail["portfolios"][0]["target_pass"] is False
 
-    main_mdd_fail = evaluate_mission_case(0.36, -0.26, 0.50, -0.25)
+    main_mdd_fail = evaluate_mission_case(0.36, -0.301, 0.50, -0.25)
     assert main_mdd_fail["portfolios"][0]["target_pass"] is False
 
-    conc_mdd_fail = evaluate_mission_case(0.35, -0.25, 0.52, -0.27)
+    conc_mdd_fail = evaluate_mission_case(0.35, -0.25, 0.52, -0.301)
     assert conc_mdd_fail["portfolios"][1]["target_pass"] is False
 
-    exact_boundary = evaluate_mission_case(0.35, -0.25, 0.50, -0.25)
+    exact_boundary = evaluate_mission_case(0.35, -0.30, 0.50, -0.30)
     assert [row["target_pass"] for row in exact_boundary["portfolios"]] == [True, True]
     assert exact_boundary["mission_target_pass"] is True
     assert exact_boundary["production_target_pass"] is True
@@ -268,9 +268,9 @@ def test_mission_surfaces_recompute_same_numeric_boundaries() -> None:
         assert unbound_ab["reevaluated_target_pass"] is True
         assert unbound_ab["valid_for_production"] is False
         write_json(old_path, {**old, **mission_identity(PORTFOLIO_MISSION_TARGETS)})
-        cases = [("main", .32, -.20, False), ("main", .36, -.26, False),
-                 ("concentrated", .52, -.27, False),
-                 ("main", .35, -.25, True), ("concentrated", .50, -.25, True)]
+        cases = [("main", .32, -.20, False), ("main", .36, -.301, False),
+                 ("concentrated", .52, -.301, False),
+                 ("main", .35, -.30, True), ("concentrated", .50, -.30, True)]
         for invalid in (None, True, False, float("nan"), float("inf"), -float("inf")):
             cases.extend([("main", invalid, -.24, False), ("main", .36, invalid, False)])
         for name, cagr, mdd, expected in cases:

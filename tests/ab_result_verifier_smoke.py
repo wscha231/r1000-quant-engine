@@ -337,7 +337,7 @@ def test_verifier_rejects_stale_old_target_pass_true() -> None:
         baseline = root / "baseline"
         candidate = root / "candidate"
         seed_run(baseline, cagr=0.4443, max_dd=-0.2592, is_cagr=0.2241, years=7.02, target_pass=False, strengthened_pass=False)
-        seed_run(candidate, cagr=0.52, max_dd=-0.27, is_cagr=0.31, years=8.10, target_pass=True, strengthened_pass=True)
+        seed_run(candidate, cagr=0.52, max_dd=-0.301, is_cagr=0.31, years=8.10, target_pass=True, strengthened_pass=True)
         payload = run(args(baseline, [candidate], root / "out"))
         row = payload["candidates"][0]
         assert payload["target_type"] == "canonical_mission"
@@ -346,7 +346,16 @@ def test_verifier_rejects_stale_old_target_pass_true() -> None:
         assert row["target_pass"] is False
         assert row["source_target_pass"] is True
         assert row["source_max_dd_target"] == -0.28
-        assert row["max_dd_target"] == -0.25
+        assert row["max_dd_target"] == -0.30
+
+        seed_run(candidate, cagr=0.52, max_dd=-0.27, is_cagr=0.31, years=8.10, target_pass=True, strengthened_pass=True)
+        official_path = candidate / "account_evaluation" / "official_metrics.json"
+        official = json.loads(official_path.read_text(encoding="utf-8"))
+        previous_policy = {name: {**target, "max_dd": -0.25} for name, target in PORTFOLIO_MISSION_TARGETS.items()}
+        write_json(official_path, {**official, **mission_identity(previous_policy)})
+        row = run(args(baseline, [candidate], root / "out"))["candidates"][0]
+        assert row["decision"] == "blocked_target_contract"
+        assert row["target_pass"] is False
 
 
 def test_baseline_admission_uses_broker_status_mode_and_metrics_only() -> None:

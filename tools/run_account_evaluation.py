@@ -40,8 +40,8 @@ try:
     )
 except Exception:  # pragma: no cover - fallback for isolated smoke contexts
     PORTFOLIO_GOAL_GATES = {
-        "main": {"is_cagr_min": 0.25, "oos_is_cagr_ratio_max": 3.0, "sharpe_min": 1.20, "avg_cash_weight_max": 0.55, "max_dd_recent_3y_min": -0.25},
-        "concentrated": {"is_cagr_min": 0.30, "oos_is_cagr_ratio_max": 3.0, "sharpe_min": 1.40, "avg_cash_weight_max": 0.55, "max_dd_recent_3y_min": -0.28},
+        "main": {"is_cagr_min": 0.25, "oos_is_cagr_ratio_max": 3.0, "sharpe_min": 1.20, "avg_cash_weight_max": 0.55},
+        "concentrated": {"is_cagr_min": 0.30, "oos_is_cagr_ratio_max": 3.0, "sharpe_min": 1.40, "avg_cash_weight_max": 0.55},
     }
     OFFICIAL_BACKTEST_START_DATE = "2019-06-03"
     OFFICIAL_BACKTEST_WINDOW_YEARS = 7.0
@@ -276,7 +276,8 @@ def target_contract_for(portfolio: str) -> dict[str, Any]:
 
 def strengthened_gate_for(portfolio: str) -> dict[str, float]:
     gate = PORTFOLIO_GOAL_GATES.get(portfolio, {})
-    defaults = {"is_cagr_min": 0.25, "oos_is_cagr_ratio_max": 3.0, "sharpe_min": 1.20, "avg_cash_weight_max": 0.55, "max_dd_recent_3y_min": -0.25}
+    defaults = {"is_cagr_min": 0.25, "oos_is_cagr_ratio_max": 3.0, "sharpe_min": 1.20,
+                "avg_cash_weight_max": 0.55, "max_dd_recent_3y_min": target_for(portfolio)["max_dd"]}
     return {k: float(gate.get(k, defaults[k])) for k in defaults}
 
 

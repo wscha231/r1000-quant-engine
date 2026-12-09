@@ -47,6 +47,9 @@ from datetime import datetime
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
+from mission_contract import OFFICIAL_METRIC_MODE, mission_binding_status, mission_identity
+from r1000_config import PORTFOLIO_MISSION_TARGETS
+
 REPO_ROOT = Path(__file__).resolve().parent
 DEFAULT_BASE_DIR = r"G:\내 드라이브\r1000_top30_institutional"
 
@@ -107,16 +110,7 @@ CURRENT_BASELINE = {
     },
 }
 
-# Official acceptance targets (user decision 2026-06-14): CLAUDE.md values.
-# Main CAGR >= 35% and MDD no worse than -25%; Concentrated CAGR >= 50% and
-# MDD no worse than -25%. Prior code values (30% / 45%) were looser than the
-# documented ambition and have been raised to match. Keep this dict, the
-# CLAUDE.md "official acceptance targets" line, and run_account_evaluation.py
-# BROKER_TARGET_GATES in sync.
-BROKER_TARGET_GATES = {
-    "main": {"cagr": 0.35, "max_dd": -0.25},
-    "concentrated": {"cagr": 0.50, "max_dd": -0.25},
-}
+BROKER_TARGET_GATES = PORTFOLIO_MISSION_TARGETS
 
 # Stage 0 OOS lock — strict thresholds (user decision 2026-06-12):
 #   OOS CAGR >= max(IS_CAGR * 0.40, 0.05) AND OOS MaxDD >= IS_MaxDD - 0.05
@@ -579,8 +573,12 @@ def print_broker_verdict(base_dir: Path) -> int:
             print("  NOTE  legacy/proxy metrics exist; the official sidecar verdict is the source of truth.")
         return 0
 
-    if str(official.get("official_metric_mode") or "") != "broker_ledger_next_close":
+    if str(official.get("official_metric_mode") or "") != OFFICIAL_METRIC_MODE:
         print(f"\nVERDICT: DO_NOT_USE -- account_evaluation official_metric_mode={official.get('official_metric_mode')!r}")
+        return 1
+    binding = mission_binding_status(official, mission_identity(BROKER_TARGET_GATES))
+    if binding != "current_mission_contract":
+        print(f"\nVERDICT: DO_NOT_USE -- account_evaluation mission binding {binding}")
         return 1
 
     verdicts: dict[str, str] = {}

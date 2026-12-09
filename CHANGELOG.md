@@ -3,6 +3,17 @@
 This file is the primary handoff document for coding agents resuming work on this repo.
 All entries must be written in English. Entries must be predictable and machine-scannable.
 
+## 2026-12-10
+
+### Align current portfolio drawdown reporting with the approved R2 policy
+
+- Set the Main and Concentrated portfolio MDD loss limit to 30% and use it in
+  the recent three-year risk check. Retain the historical challenger diagnostics.
+- Read the mission thresholds in the agent board and local broker verdict.
+  Require the current mission binding for a local verdict.
+- Preserve current evidence and promotion checks. Record the dated broker
+  replay figures as observations pending frozen-input revalidation.
+
 ## 2026-08-03
 
 ### P1 review hardening - portable source identity and post-mutation gates

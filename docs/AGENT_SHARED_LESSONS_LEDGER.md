@@ -12899,3 +12899,10 @@ price grid and cannot establish future suspensions.
   Bind the coverage and distinct provider IDs from the verified replay in the
   same execution. Verify the bootstrap and lifecycle before using the result,
   and preserve current-session asset checks, writes and readback.
+
+### 2026-12-10 — Verify the mission change through each verdict consumer
+
+- The board report and local broker verdict copied the previous MDD limit. Read
+  the configured mission directly and check the boundary at the actual
+  consumer. Recompute the semantic hash and verify that a prior policy's PASS
+  stays unbound. Keep search diagnostics separate from the current policy.

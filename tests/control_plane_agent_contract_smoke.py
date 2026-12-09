@@ -1426,6 +1426,9 @@ class ControlPlaneTests(unittest.TestCase):
         summary=board.read_json(out/'board_summary.json')
         self.assertNotIn('portfolios',summary)
         self.assertFalse(summary['promotion_gate']['human_promotion_review_candidate'])
+        report = (out / 'report.md').read_text(encoding='utf-8')
+        self.assertIn('Main mission metrics use a net CAGR threshold of 35% and an MDD loss limit of 30%.', report)
+        self.assertIn('Concentrated mission metrics use a net CAGR threshold of 50% and an MDD loss limit of 30%.', report)
 
     def test_missing_state_revokes_previous_success(self):
         args=self.args(); board.run(args)
