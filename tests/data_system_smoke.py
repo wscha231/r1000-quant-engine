@@ -105,6 +105,12 @@ def test_backtest_exposure_threshold_tolerates_float_error() -> None:
     assert abs(0.8 - 1.0) >= 0.2 - 1e-9
 
 
+def test_backtest_stops_track_only_held_names() -> None:
+    src = (ROOT / "research" / "clean_v2" / "bt.py").read_text(encoding="utf-8")
+    assert "held_now = [tk for tk in tgt.index if tk not in ETFS and tgt[tk] > 1e-12]" in src
+    assert "if tk not in held_now: peak.pop(tk)" in src
+
+
 def _backtest_module():
     import os
     import tempfile
@@ -141,6 +147,25 @@ def test_backtest_keeps_the_move_across_a_missing_price() -> None:
     assert "R = A.ffill().pct_change(fill_method=None)" in src
     assert 'm = m[m.status == "verified"]' in src, "partial mappings must stay out of the universe"
     assert "AS_TRADED.reindex(columns=cols)" in src, "$5 filter must use as-traded prices"
+
+
+def test_backtest_waits_for_an_execution_quote() -> None:
+    bt = _backtest_module()
+    idx = pd.bdate_range("2020-01-01", periods=300)
+    up = np.linspace(50, 100, len(idx))
+    A = pd.DataFrame({t: up for t in ["SPY", "BIL", "IEF", "GLD", "HYG", "X", "Y"]}, index=idx)
+    A["X"] = np.linspace(50, 150, len(idx))            # X ranks first
+    sig = next(d for d in idx[260:] if d.month != (d + pd.offsets.BDay(1)).month)   # first signal
+    exe = idx[idx.get_loc(sig) + 1]
+    A.loc[exe, "X"] = np.nan                            # no quote on the execution day
+    C = A.copy(); C["^VIX"] = 15.0; C["^VIX3M"] = 16.0
+    V = pd.DataFrame(1e7, index=idx, columns=A.columns)
+    bt.AS_TRADED = C
+    h = pd.DataFrame({"ticker": ["X", "Y"], "avail": [idx[0], idx[0]], "pct": [1.0, 1.0]})
+    nv, tr, lg, _ = bt.run(h, A, C, V, pd.Series(2.0, index=idx), n=2, keep=4, start=str(idx[250].date()))
+    x_buys = tr[(tr.ticker == "X") & (tr.w_to > tr.w_from)]
+    assert len(x_buys) and x_buys.date.min() > exe, x_buys
+    assert (exe, "X") in lg.attrs["deferred"]
 
 
 def test_public_files_are_small_and_documented() -> None:

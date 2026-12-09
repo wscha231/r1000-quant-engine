@@ -10,6 +10,8 @@ Rules (fixed a priori, not optimized):
 - Regime breadth counts only names that were index members (by filing availability) on that day.
 - A held name with no price on a day keeps its last price; the next valid quote is reconciled
   against it (no return is dropped). Such held-days are counted and reported.
+- A trade needs a quote on its execution day; otherwise that name waits (weight unchanged)
+  and the rebalance is retried the next session. Deferrals are counted and reported.
 """
 from __future__ import annotations
 import json, sys
@@ -211,7 +213,7 @@ def run(h, A, C, V, dgs10, *, n=20, keep=40, regime="none", vol_target=None, lev
     week_end = set(pd.Series(days, index=days).groupby([days.isocalendar().year, days.isocalendar().week]).max())
     # A missing bar keeps the last price, so the next valid quote carries the full move.
     R = A.ffill().pct_change(fill_method=None)
-    stale_held = []
+    stale_held, deferred = [], []
     bil_r = R["BIL"].fillna(0)
     w = pd.Series(dtype=float); nav = 1.0; nav_peak = 1.0; navs, logs, trades, stops = [], [], [], []
     picks_w = pd.Series(dtype=float)          # equity sleeve weights (sum 1)
@@ -237,15 +239,27 @@ def run(h, A, C, V, dgs10, *, n=20, keep=40, regime="none", vol_target=None, lev
             tgt = tgt.groupby(level=0).sum()
             allk = tgt.index.union(w.index)
             dw = (tgt.reindex(allk).fillna(0) - w.reindex(allk).fillna(0)).abs()
+            # No quote on the execution day: that name's trade waits (weight unchanged) and the
+            # whole rebalance is retried next session. Other names are scaled so gross <= 1.
+            wait = [tk for tk in allk if dw[tk] > 1e-6 and not np.isfinite(A[tk].iloc[i])]
+            if wait:
+                kept = pd.Series({tk: float(w.get(tk, 0.0)) for tk in wait})
+                rest_t = tgt.drop(wait, errors="ignore")
+                room = max(1.0 - kept.sum(), 0.0)
+                if rest_t.sum() > room and rest_t.sum() > 0: rest_t = rest_t * (room / rest_t.sum())
+                tgt = pd.concat([rest_t, kept[kept > 1e-12]])
+                deferred.extend((d, tk) for tk in wait)
+                dw = (tgt.reindex(allk).fillna(0) - w.reindex(allk).fillna(0)).abs()
             is_etf = dw.index.isin(ETFS)
             nav *= 1 - (dw[~is_etf].sum() * cost_stock + dw[is_etf].sum() * cost_etf)
             for tk in allk:
                 if dw[tk] > 1e-6: trades.append((d, tk, float(w.get(tk, 0)), float(tgt.get(tk, 0))))
-            for tk in tgt.index:
-                if tk not in ETFS and tk not in peak: peak[tk] = A[tk].iloc[i]
-            for tk in list(peak):
-                if tk not in tgt.index: peak.pop(tk)
-            w = tgt.copy(); pend = False
+            held_now = [tk for tk in tgt.index if tk not in ETFS and tgt[tk] > 1e-12]
+            for tk in held_now:              # trailing stops track actual holdings only
+                if tk not in peak: peak[tk] = A[tk].iloc[: i + 1].ffill().iloc[-1]
+            for tk in list(peak):            # zero weight (e.g. exposure 0) drops the stop state
+                if tk not in held_now: peak.pop(tk)
+            w = tgt.copy(); pend = bool(wait)
         nav_peak = max(nav_peak, nav)
         navs.append((d, nav, w.sum(), exp_cur))
         if k == len(days) - 1: break
@@ -279,7 +293,7 @@ def run(h, A, C, V, dgs10, *, n=20, keep=40, regime="none", vol_target=None, lev
     nv = pd.DataFrame(navs, columns=["date", "nav", "gross", "exposure"]).set_index("date")
     tr = pd.DataFrame(trades, columns=["date", "ticker", "w_from", "w_to"])
     lg = pd.DataFrame(logs); lg.attrs["stops"] = stops; lg.attrs["final_w"] = w.copy()
-    lg.attrs["stale_held"] = stale_held
+    lg.attrs["stale_held"] = stale_held; lg.attrs["deferred"] = deferred
     return nv, tr, lg, RG.reg
 
 def metrics(nav, bench):

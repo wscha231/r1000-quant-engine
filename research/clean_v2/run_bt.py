@@ -51,6 +51,7 @@ for name in only:
     sh = lg.attrs.get("stale_held", [])
     out["stale_held_days"] = len(sh)                       # held-name days valued at the last price
     out["stale_held_tickers"] = sorted({t for _, t in sh})
+    out["deferred_trades"] = len(lg.attrs.get("deferred", []))   # trades that waited for a quote
     out["avg_exposure"] = float(nv.exposure.mean()); out["trades"] = int(len(tr))
     out["turnover_per_year"] = float(tr.assign(dw=(tr.w_to - tr.w_from).abs()).dw.sum() / 2 / ((nv.index[-1] - nv.index[0]).days / 365.25))
     res[name] = out
