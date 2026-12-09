@@ -269,10 +269,10 @@ jobs:
           fi
           : > outputs/reports/workflow_runs.jsonl
           for wf in $(python tools/run_data_freshness_contract.py --list-scheduled-workflows); do
-            ok=$(gh api "repos/${GITHUB_REPOSITORY}/actions/workflows/${wf}/runs?branch=master&status=success&per_page=1" \
+            ok=$(gh api "repos/${GITHUB_REPOSITORY}/actions/workflows/${wf}/runs?branch=master&event=schedule&status=success&per_page=1" \
               --jq '(.workflow_runs[0] // {}) | {id, created_at: .run_started_at}' 2>/dev/null) || ok='{}'
-            last=$(gh api "repos/${GITHUB_REPOSITORY}/actions/workflows/${wf}/runs?branch=master&per_page=1" \
-              --jq '(.workflow_runs[0] // {}) | {id, conclusion, status}' 2>/dev/null) || last='{}'
+            last=$(gh api "repos/${GITHUB_REPOSITORY}/actions/workflows/${wf}/runs?branch=master&event=schedule&per_page=1" \
+              --jq '(.workflow_runs[0] // {}) | {id, run_attempt, head_sha, conclusion, status}' 2>/dev/null) || last='{}'
             python -c 'import json,sys; print(json.dumps({"workflow": sys.argv[1], "last_success": json.loads(sys.argv[2] or "{}"), "latest": json.loads(sys.argv[3] or "{}")}))' \
               "$wf" "$ok" "$last" >> outputs/reports/workflow_runs.jsonl
           done
@@ -284,6 +284,7 @@ jobs:
             --board-universe-csv "$UNIVERSE_CSV" \
             --board-workflow-dir .github/workflows \
             --board-workflow-runs outputs/reports/workflow_runs.jsonl \
+            --board-workflow-repository "$GITHUB_REPOSITORY" \
             --board-remote-mtimes board_inputs/remote_mtimes.json \
             2>&1 | tee outputs/full_rebuild_logs/data_freshness_board.log
           if [ -s outputs/reports/data_freshness.md ]; then

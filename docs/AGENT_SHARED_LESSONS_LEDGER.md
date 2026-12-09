@@ -9939,6 +9939,22 @@ Actual POSIX signal delivery and product CI remain future deployment checks.
   Readiness/selection cron offsets do not prove Source publication, consumer
   acceptance or three normal runs plus a recovery.
 
+### 2026-12-07 — Check processed work separately from workflow success
+
+- A scheduled success can carry a stale-session skip, an empty N-PORT build,
+  an attention report, a disabled policy, or a refused replay. Inspect the exact
+  run attempt and producing step. Keep the evidence scope, counts, and source
+  hash with the board result. Unavailable or conflicting evidence stays UNKNOWN.
+  GitHub masking can replace JSON delimiters. Match the replay's complete
+  refusal fields inside the pinned step and publish only allowlisted metadata.
+- Step metadata has whole-second clocks. Use the producing command's runner
+  group and the next group's fractional boundary to distinguish adjacent output.
+  An executed following step with no start clock, or conflicting N-PORT
+  denominator lines, leaves the effective outcome unknown.
+- A local smoke run on Windows can fail byte-for-byte CSV assertions because
+  text subprocess output normalizes CRLF. Verify the same assertion against
+  the unchanged base before diagnosing a board regression and check hosted CI.
+
 ## 2026-10-30 — Search independent workflow contract expectations
 
 - PR702 HEAD3ba passed its12 focused native cases but Linux run41063367670

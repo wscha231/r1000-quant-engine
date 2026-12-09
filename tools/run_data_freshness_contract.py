@@ -22,7 +22,9 @@ import json
 import math
 import os
 import re
+import subprocess
 import sys
+import tempfile
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
@@ -1105,6 +1107,18 @@ BOARD_STATUSES = ("FAILED", "STALE", "MISSING", "UNKNOWN", "OK")
 PRICE_FILE_RE = re.compile(r"^[0-9a-f]{16}\.parquet$")
 FREQUENCY_MAX_AGE_DAYS = {"daily": 7, "weekly": 14, "monthly": 100}
 FAILED_CONCLUSIONS = {"failure", "cancelled", "timed_out", "startup_failure", "action_required"}
+WORKFLOW_EVIDENCE_STEPS = {
+    "daily_operating_selection_refresh.yml": ("refresh", "Check latest NYSE close", "market_session_gate",
+                                               "python tools/run_daily_market_session_gate.py"),
+    "run287_daily_research_monitor.yml": ("monitor", "Collect read-only daily research evidence", "research_monitor",
+                                         "python tools/run_run287_daily_research_monitor.py"),
+    "etf_holdings_monthly_refresh.yml": ("etf_holdings_monthly", "Build ETF N-PORT historical PIT series", "nport_build",
+                                         "python tools/build_etf_nport_history.py"),
+    "free_data_daily_update.yml": ("daily_update", "Run free data daily validation", "proxy_replay",
+                                   "python tools/run_free_data_lake_bootstrap.py"),
+    "layer4_monthly_swap.yml": ("layer4_swap", "Record disabled Layer 4 status", "layer4_diagnostic",
+                                "python - <<'PY_DIAGNOSTIC'"),
+}
 
 # Engine current-value macro cache: r1000_config.MACRO_FRED_SERIES written by
 # r1000_pipeline.load_fred_series as cache_macro/fred_<name>_<SERIES>.parquet
@@ -1661,7 +1675,157 @@ def load_workflow_runs(path: Path | None) -> dict[str, dict[str, Any]]:
     return {str(r.get("workflow")): r for r in records if isinstance(r, dict) and r.get("workflow")}
 
 
-def workflow_rows(workflow_dir: Path, runs_path: Path | None, now: datetime) -> list[dict[str, Any]]:
+def github_workflow_bytes(repository: str, endpoint: str, *, limit: int) -> bytes:
+    # Only the typed summaries below reach the board. Keep raw logs out of artifacts and stderr.
+    with tempfile.TemporaryFile() as response:
+        subprocess.run(["gh", "api", f"repos/{repository}/{endpoint}"], stdout=response,
+                       stderr=subprocess.DEVNULL, stdin=subprocess.DEVNULL, check=True, timeout=30)
+        if response.tell() > limit:
+            raise ValueError("workflow_evidence_too_large")
+        response.seek(0)
+        return response.read()
+
+
+def workflow_step_messages(raw: bytes, start: datetime, end: datetime, next_start: datetime | None,
+                           command: str) -> list[str]:
+    # GitHub's step timestamps have second precision. The runner's command groups
+    # delimit actual output when two steps start or finish within the same second.
+    entries = []
+    boundary = end + timedelta(seconds=1)
+    for line in raw.decode("utf-8", errors="replace").splitlines():
+        stamp, separator, message = line.partition(" ")
+        clock = parse_dt(stamp) if separator and stamp.endswith("Z") else None
+        if clock is not None and start <= clock < boundary:
+            entries.append((clock, message))
+    groups = [index for index, (_, message) in enumerate(entries) if message.startswith("##[group]Run ")]
+    matches = []
+    for first, stop in zip(groups, groups[1:] + [len(entries)]):
+        if entries[first][0].replace(microsecond=0) != start:
+            continue
+        echo_end = next((index for index in range(first + 1, stop) if entries[index][1] == "##[endgroup]"), None)
+        if echo_end is None or not any(command in message for _, message in entries[first:echo_end]):
+            continue
+        if (next_start is not None and next_start <= end
+                and (stop == len(entries) or entries[stop][0].replace(microsecond=0) != next_start)):
+            continue
+        matches.append([message for _, message in entries[echo_end + 1:stop]])
+    return matches[0] if len(matches) == 1 else []
+
+
+def workflow_json_outputs(messages: list[str]):
+    block: list[str] = []
+    size = 0
+    for message in messages:
+        if message.startswith("{"):
+            block = []
+            size = 0
+        elif not block:
+            continue
+        block.append(message)
+        size += len(message)
+        if size > 256_000:
+            block = []
+        elif message == "}" or (len(block) == 1 and message.endswith("}")):
+            try:
+                output = json.loads("\n".join(block))
+            except json.JSONDecodeError:
+                output = None
+            if isinstance(output, dict):
+                yield output
+            block = []
+
+
+def workflow_outcomes(scope: str, messages: list[str]):
+    if scope == "nport_build":
+        universe_counts = {int(match.group(1)) for message in messages
+                           if (match := re.fullmatch(r"\[nport\] universe etfs=([0-9]{1,8})\s+offline=False", message))}
+        if len(universe_counts) > 1:
+            return
+        expected = next(iter(universe_counts), None)
+        for message in messages:
+            match = re.fullmatch(r"\[nport\] history rows=([0-9]{1,12})\s+etfs=([0-9]{1,8})", message)
+            if match:
+                rows, etfs = map(int, match.groups())
+                if ((rows == etfs == 0) or 0 < etfs <= rows) and (expected is None or etfs <= expected):
+                    yield ("PROCESSED" if rows else "HOLLOW_SUCCESS"), {
+                        "row_count": rows, "etf_count": etfs, "expected_etf_count": expected}
+        return
+
+    if scope == "proxy_replay":
+        # The replay emits this ordered header before a potentially large coverage body.
+        blocked_header = ('"status": "blocked",', '"reason": "target_fill_coverage_incomplete",',
+                          '"metric_mode": "DO_NOT_USE"')
+        for fields in zip(messages, messages[1:], messages[2:]):
+            header = tuple(field.strip() for field in fields)
+            if header[:2] == blocked_header[:2] and header[2].rstrip(",") == blocked_header[2]:
+                yield "BLOCKED", {"reason": "target_fill_coverage_incomplete", "metric_mode": "DO_NOT_USE"}
+        return
+
+    for output in workflow_json_outputs(messages):
+        if (scope == "market_session_gate" and output.get("schema_version") == "daily-market-session-gate-v1"
+                and output.get("ready") is False and output.get("status") == "SKIP_STALE_SESSION"):
+            session = parse_date(output.get("session_date"))
+            if session is not None:
+                yield "SKIPPED_STALE", {"observed_session": session.isoformat()}
+        elif scope == "research_monitor" and isinstance(output.get("alerts"), list):
+            state = output.get("status")
+            session = parse_date(output.get("expected_us_session"))
+            if session is not None and state in ("ATTENTION_REQUIRED", "OBSERVATIONS_COLLECTED"):
+                yield ("ATTENTION" if state == "ATTENTION_REQUIRED" else "PROCESSED"), {
+                    "observed_session": session.isoformat(), "alert_count": len(output["alerts"])}
+        elif (scope == "layer4_diagnostic" and output.get("status") == "DISABLED"
+              and output.get("reason") == "RS_ONLY_SWAP_DISABLED" and output.get("execution_completed") is False):
+            yield "DISABLED", {"reason": "RS_ONLY_SWAP_DISABLED"}
+
+
+def workflow_effective_status(name: str, latest: dict, now: datetime, repository: str) -> tuple[str, dict]:
+    if latest.get("conclusion") in FAILED_CONCLUSIONS:
+        return "FAILED", {}
+    if latest.get("conclusion") != "success" or name not in WORKFLOW_EVIDENCE_STEPS:
+        return "UNKNOWN", {}
+    run_id, attempt, head = (latest.get(key) for key in ("id", "run_attempt", "head_sha"))
+    if (not re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", repository)
+            or type(run_id) is not int or run_id <= 0 or type(attempt) is not int or attempt <= 0
+            or not isinstance(head, str) or not re.fullmatch(r"[0-9a-f]{40}", head)):
+        return "UNKNOWN", {}
+    job_name, step_name, scope, command = WORKFLOW_EVIDENCE_STEPS[name]
+    try:
+        listing = json.loads(github_workflow_bytes(repository,
+            f"actions/runs/{run_id}/attempts/{attempt}/jobs?per_page=100", limit=2_000_000))
+        jobs = listing.get("jobs", [])
+        if listing.get("total_count") != len(jobs) or len(jobs) > 100:
+            return "UNKNOWN", {}
+        job, = (j for j in jobs if j.get("name") == job_name)
+        job_id = job.get("id")
+        if (job.get("run_id") != run_id or job.get("run_attempt") != attempt or job.get("head_sha") != head
+                or job.get("status") != "completed" or type(job_id) is not int or job_id <= 0):
+            return "UNKNOWN", {}
+        steps = job.get("steps", [])
+        numbers = [item.get("number") for item in steps]
+        if any(type(number) is not int or number <= 0 for number in numbers) or len(set(numbers)) != len(numbers):
+            return "UNKNOWN", {}
+        step, = (s for s in steps if s.get("name") == step_name)
+        start, end = parse_dt(step.get("started_at")), parse_dt(step.get("completed_at"))
+        if step.get("conclusion") != "success" or start is None or end is None or not start <= end <= now:
+            return "UNKNOWN", {}
+        following = min((item for item in steps if item["number"] > step["number"] and item.get("conclusion") != "skipped"),
+                        key=lambda item: item["number"], default=None)
+        next_start = parse_dt(following.get("started_at")) if following is not None else None
+        if following is not None and (next_start is None or next_start < end):
+            return "UNKNOWN", {}
+        raw = github_workflow_bytes(repository, f"actions/jobs/{job_id}/logs", limit=8_000_000)
+        matches = list(workflow_outcomes(scope, workflow_step_messages(raw, start, end, next_start, command)))
+        if matches and all(item == matches[0] for item in matches):
+            status, evidence = matches[0]
+            return status, {**evidence, "scope": scope, "run_id": run_id, "run_attempt": attempt,
+                            "head_sha": head, "job_id": job_id, "step": step_name,
+                            "log_sha256": hashlib.sha256(raw).hexdigest()}
+    except (AttributeError, OSError, ValueError, TypeError, subprocess.SubprocessError):
+        pass  # Unavailable, ambiguous, or malformed evidence leaves the result unknown.
+    return "UNKNOWN", {}
+
+
+def workflow_rows(workflow_dir: Path, runs_path: Path | None, now: datetime, *, repository: str = "") -> list[dict[str, Any]]:
     runs = load_workflow_runs(runs_path)
     rows: list[dict[str, Any]] = []
     for name, crons in scheduled_workflows(workflow_dir).items():
@@ -1671,7 +1835,7 @@ def workflow_rows(workflow_dir: Path, runs_path: Path | None, now: datetime) -> 
         record = runs.get(name)
         if record is None:
             rows.append(board_row(f"job/{name}", "jobs", status="UNKNOWN",
-                                  detail={"reason": "run history not supplied"}, **base))
+                                  effective_status="UNKNOWN", detail={"reason": "run history not supplied"}, **base))
             continue
         success = record.get("last_success") or {}
         latest = record.get("latest") or {}
@@ -1682,8 +1846,11 @@ def workflow_rows(workflow_dir: Path, runs_path: Path | None, now: datetime) -> 
             "latest_conclusion": latest.get("conclusion") or latest.get("status") or "",
             "crons": crons,
         }
+        effective_status, evidence = workflow_effective_status(name, latest, now, repository)
+        if evidence:
+            detail["execution_evidence"] = evidence
         if success_at is None:
-            rows.append(board_row(f"job/{name}", "jobs", status="FAILED",
+            rows.append(board_row(f"job/{name}", "jobs", status="FAILED", effective_status=effective_status,
                                   detail={**detail, "reason": "no successful run on record"}, **base))
             continue
         age = round((now - success_at).total_seconds() / 86400.0, 2)
@@ -1694,7 +1861,7 @@ def workflow_rows(workflow_dir: Path, runs_path: Path | None, now: datetime) -> 
             # A job still inside its window but failing now is worth seeing.
             base = {**base, "basis": f"{base['basis']}; latest run {detail['latest_conclusion']}"}
         rows.append(board_row(f"job/{name}", "jobs", status=status, last_value_date=success_at.date().isoformat(),
-                              age_days=age, detail=detail, **base))
+                              effective_status=effective_status, age_days=age, detail=detail, **base))
     return rows
 
 
@@ -1759,6 +1926,7 @@ def build_freshness_board(
     universe_csv: Path | None = None,
     workflow_dir: Path | None = None,
     workflow_runs: Path | None = None,
+    workflow_repository: str = "",
     long_history_quality: Path | None = None,
     remote_mtimes: Path | None = None,
     max_price_lag_sessions: int = 1,
@@ -1783,7 +1951,7 @@ def build_freshness_board(
                           owner_workflow=a4["owner_workflow"], work_item=a4["work_item"],
                           detail={"reason": "primary-source store is read by its own Reader; see the job rows"}))
     if workflow_dir is not None and workflow_dir.is_dir():
-        rows.extend(workflow_rows(workflow_dir, workflow_runs, now))
+        rows.extend(workflow_rows(workflow_dir, workflow_runs, now, repository=workflow_repository))
     counts = {status: sum(1 for row in rows if row["status"] == status) for status in BOARD_STATUSES}
     return {
         "schema_version": BOARD_SCHEMA,
@@ -1794,6 +1962,10 @@ def build_freshness_board(
         "tier": "B_DIAGNOSTIC",
         "changes_selection_gate": False,
         "status_counts": counts,
+        "effective_workflow_counts": {
+            status: sum(row.get("effective_status") == status for row in rows)
+            for status in sorted({row["effective_status"] for row in rows if "effective_status" in row})
+        },
         "items": rows,
     }
 
@@ -1808,16 +1980,25 @@ def render_board_markdown(board: dict[str, Any]) -> str:
         "- " + ", ".join(f"{status} {counts.get(status, 0)}" for status in BOARD_STATUSES),
         "- Tier B diagnostic: this table never changes the selection gate.",
         "",
-        "| item | last value date | age (days) | limit (days) | basis | status | work item |",
-        "| --- | --- | ---: | ---: | --- | --- | --- |",
+        "| item | last value date | age (days) | limit (days) | basis | status | effective status | work item |",
+        "| --- | --- | ---: | ---: | --- | --- | --- | --- |",
     ]
     order = {status: index for index, status in enumerate(BOARD_STATUSES)}
     for row in sorted(board.get("items") or [], key=lambda r: (order.get(r["status"], 9), r["group"], r["item"])):
         age = row.get("age_days")
         limit = row.get("max_age_days")
+        effective = row.get("effective_status", "")
+        evidence = (row.get("detail") or {}).get("execution_evidence", {})
+        if evidence:
+            reference = f"{evidence['scope']}, run {evidence['run_id']}/{evidence['run_attempt']}"
+            if evidence.get("observed_session"):
+                reference += f", session {evidence['observed_session']}"
+            if evidence.get("expected_etf_count") is not None:
+                reference += f", ETFs {evidence['etf_count']}/{evidence['expected_etf_count']}"
+            effective = f"{effective} ({reference})"
         lines.append(
             f"| {row['item']} | {row.get('last_value_date') or ''} | {'' if age is None else f'{float(age):.1f}'} "
-            f"| {'' if limit is None else limit} | {row.get('basis') or ''} | {row['status']} | {row.get('work_item') or ''} |"
+            f"| {'' if limit is None else limit} | {row.get('basis') or ''} | {row['status']} | {effective} | {row.get('work_item') or ''} |"
         )
     for row in board.get("items") or []:
         if row["item"].startswith("prices/"):
@@ -1852,6 +2033,7 @@ def run_board(args: argparse.Namespace) -> dict[str, Any]:
         universe_csv=optional_path("board_universe_csv"),
         workflow_dir=optional_path("board_workflow_dir"),
         workflow_runs=optional_path("board_workflow_runs"),
+        workflow_repository=option("board_workflow_repository"),
         long_history_quality=optional_path("board_long_history_quality"),
         remote_mtimes=optional_path("board_remote_mtimes"),
         max_price_lag_sessions=int(option("board_max_price_lag_sessions", 1)),
@@ -1909,6 +2091,8 @@ def parse_args() -> argparse.Namespace:
     board.add_argument("--board-universe-csv", default="", help="CSV with a ticker column (active universe)")
     board.add_argument("--board-workflow-dir", default="", help="workflow directory, e.g. .github/workflows")
     board.add_argument("--board-workflow-runs", default="", help="JSON/JSONL of last runs per workflow")
+    board.add_argument("--board-workflow-repository", default="",
+                       help="owner/repo for optional read-only exact-attempt GitHub evidence via gh")
     board.add_argument("--board-long-history-quality", default="", help="long-history lake quality.json")
     board.add_argument("--board-max-price-lag-sessions", type=int, default=1)
     board.add_argument("--board-max-price-stale-ratio", type=float, default=0.02)
@@ -1925,6 +2109,7 @@ def board_summary(board: dict[str, Any]) -> dict[str, Any]:
     return {
         "board_schema": board["schema_version"],
         "board_status_counts": board["status_counts"],
+        "effective_workflow_counts": board.get("effective_workflow_counts", {}),
         "board_not_ok": [
             f"{row['item']}={row['status']}" for row in board["items"] if row["status"] != "OK"
         ][:40],
