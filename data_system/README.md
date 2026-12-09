@@ -72,7 +72,7 @@ data_system/
 pip install pandas pyarrow requests yfinance
 export R1000_PRIVATE_DATA_DIR=/path/to/private   # 선택
 python data_system/collectors/refresh_all.py            # 전부
-python data_system/collectors/refresh_all.py --public   # 공개 자료만 (가격 제외)
+python data_system/collectors/refresh_all.py --public   # 공개 자료만 (가격, 라이선스 FRED 시계열 제외; 비공개 저장소에 쓰지 않음)
 python tests/data_system_smoke.py                       # 수집 코드 점검 (네트워크 없이 몇 초)
 ```
 

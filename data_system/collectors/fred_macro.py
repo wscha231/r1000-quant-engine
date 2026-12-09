@@ -11,10 +11,12 @@ breakevens) are not revised and are safe as of their date + 1 business day.
 Monthly/weekly statistics (CPI, payrolls, claims, NFCI) ARE revised: use them
 only with the release lag in the catalog, or through ALFRED vintages.
 
-Run:  python data_system/collectors/fred_macro.py
+Run:  python data_system/collectors/fred_macro.py                 # all series
+      python data_system/collectors/fred_macro.py --public-only   # public-domain series only
 """
 from __future__ import annotations
 
+import argparse
 import io
 import sys
 import time
@@ -60,12 +62,22 @@ def fetch(series_id: str) -> pd.DataFrame:
     raise RuntimeError(f"FRED fetch failed: {series_id}")
 
 
-def main() -> int:
+def selected_series(public_only: bool) -> dict[str, tuple[str, str]]:
+    return {k: v for k, v in SERIES.items() if not public_only or v[1] == "public"}
+
+
+def main(argv: list[str] | None = None) -> int:
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--public-only", action="store_true",
+                    help="fetch only public-domain series; never touch the private store")
+    args = ap.parse_args(argv)
+    series = selected_series(args.public_only)
     pub, priv = PUBLIC / "macro_fred", PRIVATE / "macro_fred"
     pub.mkdir(parents=True, exist_ok=True)
-    priv.mkdir(parents=True, exist_ok=True)
+    if not args.public_only:
+        priv.mkdir(parents=True, exist_ok=True)
     summary, failures = {}, []
-    for sid, (group, cls) in SERIES.items():
+    for sid, (group, cls) in series.items():
         try:
             df = fetch(sid)
         except Exception as exc:
@@ -75,7 +87,7 @@ def main() -> int:
         summary[sid] = {"group": group, "class": cls, "rows": len(df),
                         "first": str(df["date"].iloc[0]), "last": str(df["date"].iloc[-1])}
         time.sleep(0.5)
-    record_status("fred_macro", series=summary, failures=failures)
+    record_status("fred_macro", series=summary, failures=failures, public_only=args.public_only)
     print(f"series={len(summary)} failures={len(failures)}")
     return 1 if failures else 0
 

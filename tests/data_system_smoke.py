@@ -100,6 +100,19 @@ def test_price_refresh_keeps_history_when_replacement_is_short() -> None:
     assert yahoo_prices.replacement_problem(old, blank).startswith("missing_sessions")
 
 
+def test_public_refresh_skips_private_fred_series() -> None:
+    import fred_macro
+    import refresh_all
+    pub = fred_macro.selected_series(True)
+    assert pub and all(cls == "public" for _, cls in pub.values())
+    assert "VIXCLS" not in pub and "BAMLH0A0HYM2" not in pub
+    assert fred_macro.selected_series(False) == fred_macro.SERIES
+    public_plan = dict(refresh_all.plan(True))
+    assert public_plan["fred_macro.py"] == ["--public-only"]
+    assert not set(public_plan) & set(refresh_all.PRIVATE_STEPS)
+    assert dict(refresh_all.plan(False))["fred_macro.py"] == []
+
+
 def test_backtest_exposure_threshold_tolerates_float_error() -> None:
     assert abs(0.8 - 1.0) < 0.2, "the float error this guards against"
     src = (ROOT / "research" / "clean_v2" / "bt.py").read_text(encoding="utf-8")
