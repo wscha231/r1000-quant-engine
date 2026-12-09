@@ -1,5 +1,14 @@
 # Agent Shared Lessons Ledger
 
+### 2026-12-10 — Reconcile fresh price vintages before replacing history
+
+- A full refetch can pass the stored-history coverage check while disagreeing
+  with the fresh tail that triggered it. Compare usable Close and Adj Close on
+  all overlapping fresh sessions and retain the old file on a basis mismatch.
+- A finite adjusted close alone cannot establish a fill. Require a positive
+  close and volume. Keep frozen marked dollars intact through fees and expose
+  a missing breadth denominator in the research output.
+
 ### 2026-12-07 — Resolve ETFs as trust series before reading N-PORT holdings
 
 - The scheduled ETF holdings refresh concluded `success` while its N-PORT

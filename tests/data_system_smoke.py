@@ -100,6 +100,24 @@ def test_price_refresh_keeps_history_when_replacement_is_short() -> None:
     assert yahoo_prices.replacement_problem(old, blank).startswith("missing_sessions")
 
 
+def test_price_refresh_requires_full_history_to_match_the_fresh_tail() -> None:
+    import yahoo_prices
+    idx = pd.bdate_range("2024-01-01", periods=25)
+    full = pd.DataFrame({"Close": 10.0, "Adj Close": 9.0}, index=idx)
+    old = full.iloc[:-2]
+    tail = full.iloc[-4:].copy()
+    assert yahoo_prices.replacement_problem(old, full, tail) == ""
+    for column in ["Close", "Adj Close"]:
+        mismatched = tail.copy()
+        mismatched[column] *= 1.01
+        assert yahoo_prices.replacement_problem(old, full, mismatched) == f"replacement_tail_price_basis_mismatch:{column}"
+    assert yahoo_prices.replacement_problem(old, full, tail.set_axis(idx[-4:] + pd.Timedelta(days=30))) == "replacement_tail_no_quoted_overlap"
+    assert yahoo_prices.replacement_problem(old, full.iloc[:-1], tail) == "replacement_missing_tail_sessions:1"
+    for invalid in (0.0, -1.0, np.inf):
+        unquoted = tail.assign(**{"Adj Close": invalid})
+        assert yahoo_prices.quoted(unquoted).empty
+
+
 def test_public_refresh_skips_private_fred_series() -> None:
     import fred_macro
     import refresh_all
@@ -122,7 +140,7 @@ def test_backtest_exposure_threshold_tolerates_float_error() -> None:
 
 def test_backtest_stops_track_only_held_names() -> None:
     src = (ROOT / "research" / "clean_v2" / "bt.py").read_text(encoding="utf-8")
-    assert "held_now = [tk for tk in tgt.index if tk not in ETFS and tgt[tk] > 1e-12]" in src
+    assert "held_now = [tk for tk in settled.index if tk not in ETFS and settled[tk] > 1e-12]" in src
     assert "if tk not in held_now: peak.pop(tk)" in src
 
 
@@ -163,7 +181,7 @@ def test_price_refresh_splice_keeps_stored_quote_over_blank_row() -> None:
     assert out.loc["2024-01-09", "Close"] == 8.0 and out.loc["2024-01-10", "Adj Close"] == 9.0
     assert out.loc["2024-01-11", "Close"] == 10.0
     assert pd.Timestamp("2024-01-12") in out.index           # a new blank day is still recorded
-    assert len(yahoo_prices.quoted(out)) == 11
+    assert len(yahoo_prices.quoted(out)) == 10  # The synthetic first row has a zero price.
 
 
 def _backtest_module():
@@ -192,6 +210,9 @@ def test_backtest_breadth_uses_point_in_time_membership() -> None:
     # before BBB joins, only AAA (rising) counts: breadth 100%; a future member must not lower it
     assert reg.breadth_raw.loc[idx[-11]] == 1.0
     assert reg.breadth_raw.loc[idx[-1]] == 0.5
+    A.loc[idx[-1], ["AAA", "BBB"]] = [0.0, -1.0]
+    unavailable = bt.regime_table(A, C, ["AAA", "BBB"], dgs10, mask)
+    assert unavailable.loc[idx[-1], ["breadth_raw", "breadth", "score"]].isna().all()
 
 
 def test_backtest_keeps_the_move_across_a_missing_price() -> None:
@@ -215,12 +236,16 @@ def test_backtest_waits_for_an_execution_quote() -> None:
     A.loc[exe, "X"] = np.nan                            # no quote on the execution day
     C = A.copy(); C["^VIX"] = 15.0; C["^VIX3M"] = 16.0
     V = pd.DataFrame(1e7, index=idx, columns=A.columns)
+    no_volume = idx[idx.get_loc(exe) + 1]
+    bad_close = idx[idx.get_loc(exe) + 2]
+    V.loc[no_volume, "X"] = 0.0
+    C.loc[bad_close, "X"] = 0.0
     bt.AS_TRADED = C
     h = pd.DataFrame({"ticker": ["X", "Y"], "avail": [idx[0], idx[0]], "pct": [1.0, 1.0]})
     nv, tr, lg, _ = bt.run(h, A, C, V, pd.Series(2.0, index=idx), n=2, keep=4, start=str(idx[250].date()))
     x_buys = tr[(tr.ticker == "X") & (tr.w_to > tr.w_from)]
-    assert len(x_buys) and x_buys.date.min() > exe, x_buys
-    assert (exe, "X") in lg.attrs["deferred"]
+    assert len(x_buys) and x_buys.date.min() > bad_close, x_buys
+    assert {(d, "X") for d in (exe, no_volume, bad_close)} <= set(lg.attrs["deferred"])
 
 
 def test_backtest_defer_freezes_every_unquoted_holding() -> None:
@@ -235,6 +260,13 @@ def test_backtest_defer_freezes_every_unquoted_holding() -> None:
     assert wait2 == [] and out2.equals(tgt)
     out3, _ = bt.defer_unquoted(pd.Series({"X": 0.3, "Z": 0.7}), pd.Series({"X": 0.5, "Y": 0.5}), quoted={"Y", "Z"})
     assert out3["X"] == 0.5 and "Y" not in out3 and abs(out3["Z"] - 0.5) < 1e-12   # X waits; Z fills the rest
+    no_trade, wait = bt.defer_unquoted(tgt, w, quoted={"Y", "Z"})
+    assert not wait
+    post_fee, ratio, moves = bt.settle_rebalance(w, no_trade, {"Y", "Z"}, 0.001, 0.0003)
+    assert abs(post_fee["X"] * ratio - w["X"]) < 1e-12
+    assert "X" not in moves and moves["Y"] == -0.5 and 0 < moves["Z"] < 0.5
+    assert abs((1 - ratio) - 0.001 * moves.abs().sum()) < 1e-12
+    assert post_fee.sum() <= 1.0 + 1e-12
 
 
 def test_backtest_month_end_stop_still_sells() -> None:
@@ -246,6 +278,8 @@ def test_backtest_month_end_stop_still_sells() -> None:
     ends = [d for d in idx[262:] if d.month != (d + pd.offsets.BDay(1)).month]
     sig = ends[1]                                       # X is held since the first signal
     exe = idx[idx.get_loc(sig) + 1]
+    bad_bar = idx[idx.get_loc(ends[0]) + 2]
+    A.loc[bad_bar, "X"] = 0.0
     A.loc[sig:, "X"] = A.loc[idx[idx.get_loc(sig) - 1], "X"] * 0.7   # -30% at the month-end close
     C = A.copy(); C["^VIX"] = 15.0; C["^VIX3M"] = 16.0
     V = pd.DataFrame(1e7, index=idx, columns=A.columns)
@@ -254,6 +288,9 @@ def test_backtest_month_end_stop_still_sells() -> None:
     nv, tr, lg, _ = bt.run(h, A, C, V, pd.Series(2.0, index=idx), n=1, keep=2, stop=0.2,
                            start=str(idx[255].date()))
     assert (sig, "X") in lg.attrs["stops"], lg.attrs["stops"]
+    assert (bad_bar, "X") not in lg.attrs["stops"]
+    assert nv.loc[bad_bar, "valuation_status"] == "STALE_HELD"
+    assert np.isfinite(nv.nav).all()
     sold = tr[(tr.date == exe) & (tr.ticker == "X") & (tr.w_to < tr.w_from)]
     assert len(sold) and sold.w_to.iloc[0] == 0.0, tr[tr.date == exe]
 

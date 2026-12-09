@@ -27,6 +27,11 @@ OUT = Path(os.environ.get("CLEAN_V2_OUT") or (PRIV / "backtest_clean_v2")); OUT.
 AS_TRADED = None   # set by load(): close as traded that day (later splits undone)
 ETFS = ["SPY", "QQQ", "IWB", "RSP", "IEF", "GLD", "BIL", "SHY", "TLT", "HYG", "LQD", "^VIX", "^VIX3M"]
 
+
+def positive_prices(prices):
+    return prices.where(np.isfinite(prices) & prices.gt(0))
+
+
 # ---------------------------------------------------------------- data
 def load():
     sys.path.insert(0, str(DS / "collectors"))
@@ -46,8 +51,8 @@ def load():
         if not p.exists(): continue
         df = pd.read_parquet(p)
         if len(df) < 30: continue
-        adj[t], close[t], vol[t] = df["Adj Close"], df["Close"], df["Volume"]
-        raw[t] = raw_close(df)
+        adj[t], close[t], vol[t] = positive_prices(df["Adj Close"]), positive_prices(df["Close"]), df["Volume"]
+        raw[t] = positive_prices(raw_close(df))
     A = pd.DataFrame(adj).sort_index(); C = pd.DataFrame(close).reindex(A.index); V = pd.DataFrame(vol).reindex(A.index)
     P = pd.DataFrame(raw).reindex(A.index)
     A = A[A.index >= "2018-12-01"]; C = C.loc[A.index]; V = V.loc[A.index]; P = P.loc[A.index]
@@ -131,10 +136,11 @@ def regime_table(A, C, univ_cols, dgs10, member_mask=None):
     s["cross"] = np.where(sma50 > sma200, 1, -1)
     if member_mask is None:
         raise ValueError("regime breadth needs a point-in-time membership mask")
-    px = A[univ_cols]; ma = px.rolling(200).mean()
+    px = positive_prices(A[univ_cols]); ma = px.rolling(200).mean()
     live = member_mask.reindex(index=A.index, columns=univ_cols).fillna(False).astype(bool) & ma.notna() & px.notna()
     above = ((px > ma) & live).sum(axis=1) / live.sum(axis=1).replace(0, np.nan)
-    s["breadth"] = np.select([above > 0.60, above < 0.40], [1, -1], 0)
+    s["breadth"] = pd.Series(np.select([above > 0.60, above < 0.40], [1, -1], 0),
+                             index=A.index).where(above.notna())
     vix = C["^VIX"].ffill(); term = (C["^VIX"] / C["^VIX3M"]).ffill()
     s["vix"] = np.select([vix < 20, vix > 30], [1, -1], 0) + np.where(term > 1.0, -1, 0)
     cr = (A["HYG"] / A["IEF"]); s["credit"] = np.where(cr > cr.rolling(100).mean(), 1, -1)
@@ -142,7 +148,8 @@ def regime_table(A, C, univ_cols, dgs10, member_mask=None):
     s["rates"] = np.where(y - y.shift(63) > 0.75, -1, 0)
     dd = spy / spy.rolling(63).max() - 1
     s["crash"] = np.where(dd < -0.08, -2, 0)
-    s["score"] = s[["trend", "cross", "breadth", "vix", "credit", "rates", "crash"]].sum(axis=1)
+    factors = ["trend", "cross", "breadth", "vix", "credit", "rates", "crash"]
+    s["score"] = s[factors].sum(axis=1, min_count=len(factors))
     s["breadth_raw"] = above
     return s
 
@@ -204,18 +211,17 @@ class Regime:
 def defer_unquoted(tgt: pd.Series, w: pd.Series, quoted: set) -> tuple[pd.Series, list]:
     """Hold back trades in names with no quote on the execution day.
 
-    A name whose target differs from its weight but has no quote waits (the rebalance is
-    retried next session). When anything waits, EVERY unquoted holding is frozen at its
-    current weight, so scaling the rest can never trade a name without a price; the quoted
-    names are scaled down if needed so gross stays <= 1.
+    A target change without a quote waits for the next session. Every unquoted
+    holding keeps its marked value. Scale the quoted targets to fit the available gross budget.
     """
     allk = tgt.index.union(w.index)
     cur = w.reindex(allk).fillna(0.0)
     new = tgt.reindex(allk).fillna(0.0)
     wait = [tk for tk in allk if abs(new[tk] - cur[tk]) > 1e-6 and tk not in quoted]
-    if not wait:
+    frozen = [tk for tk in allk if tk not in quoted and
+              (abs(new[tk]) > 1e-12 or abs(cur[tk]) > 1e-12)]
+    if not frozen:
         return tgt, []
-    frozen = [tk for tk in allk if tk not in quoted and (tk in wait or abs(cur[tk]) > 1e-12)]
     kept = cur[frozen]
     rest_t = tgt.drop(frozen, errors="ignore")
     room = max(1.0 - kept.sum(), 0.0)
@@ -224,9 +230,44 @@ def defer_unquoted(tgt: pd.Series, w: pd.Series, quoted: set) -> tuple[pd.Series
     return pd.concat([rest_t, kept[kept.abs() > 1e-12]]), wait
 
 
+def settle_rebalance(w, target, quoted, cost_stock, cost_etf):
+    """Return post-fee weights, NAV multiplier and trade notionals in pre-fee NAV units."""
+    tickers = target.index.union(w.index)
+    current = w.reindex(tickers, fill_value=0.0)
+    target = target.reindex(tickers, fill_value=0.0)
+    tradable = tickers.intersection(sorted(quoted))
+    rates = pd.Series(np.where(tradable.isin(ETFS), cost_etf, cost_stock), index=tradable)
+    moves = target.loc[tradable] - current.loc[tradable]
+    fee = float((moves.abs() * rates).sum())
+    frozen = current.drop(index=tradable)
+    frozen_value = float(frozen.sum())
+    if not frozen_value or not fee:
+        return target[target.gt(1e-12)], 1.0 - fee, moves
+
+    # Pay the exact fee for the quoted trades without changing the marked
+    # dollars of any frozen holding. Allocate the available gross budget to
+    # quoted targets in their original proportions.
+    desired = target.loc[tradable]
+    desired_value = float(desired.sum())
+    shares = desired / desired_value if desired_value else desired
+    gross_target = float(target.sum())
+    nav_ratio = 1.0 - fee
+    for _ in range(24):
+        tradable_target = shares * max(nav_ratio * gross_target - frozen_value, 0.0)
+        moves = tradable_target - current.loc[tradable]
+        next_ratio = 1.0 - float((moves.abs() * rates).sum())
+        if abs(next_ratio - nav_ratio) <= 1e-12 and next_ratio > 0:
+            post_fee = pd.concat([tradable_target, frozen]) / next_ratio
+            return post_fee[post_fee.gt(1e-12)], next_ratio, moves
+        nav_ratio = next_ratio
+    raise ValueError("rebalance fee did not converge")
+
+
 def run(h, A, C, V, dgs10, *, n=20, keep=40, regime="none", vol_target=None, lev_attack=1.0, stop=None, sector_cap=None,
         weight="equal", start="2019-12-31", cost_stock=0.0010, cost_etf=0.0003, margin_spread=0.01,
         min_change=0.2, name="main"):
+    A = positive_prices(A)
+    C = positive_prices(C)
     days = A.index[A.index >= start]
     sector_of = sectors() if sector_cap else {}
     univ_cols = sorted(set(h.ticker) & set(A.columns))
@@ -244,6 +285,7 @@ def run(h, A, C, V, dgs10, *, n=20, keep=40, regime="none", vol_target=None, lev
     pend = False; exp_cur = 1.0; def_asset = "BIL"
     for k, d in enumerate(days):
         i = A.index.get_loc(d)
+        gap = []
         if len(w):
             gap = [t for t in w.index if abs(w[t]) > 1e-12 and not np.isfinite(A[t].iloc[i])]
             stale_held.extend((d, t) for t in gap)
@@ -261,24 +303,26 @@ def run(h, A, C, V, dgs10, *, n=20, keep=40, regime="none", vol_target=None, lev
             if rest > 1e-9: tgt = pd.concat([tgt, pd.Series({def_asset: rest})])
             tgt = tgt.groupby(level=0).sum()
             allk = tgt.index.union(w.index)
-            dw = (tgt.reindex(allk).fillna(0) - w.reindex(allk).fillna(0)).abs()
-            quoted = {tk for tk in allk if np.isfinite(A[tk].iloc[i])}
+            volume = V.loc[d].reindex(allk)
+            executable = (A.loc[d].reindex(allk).notna() & C.loc[d].reindex(allk).notna()
+                          & np.isfinite(volume) & volume.gt(0) & ~allk.str.startswith("^"))
+            quoted = set(allk[executable])
             tgt, wait = defer_unquoted(tgt, w, quoted)
             if wait:
                 deferred.extend((d, tk) for tk in wait)
-                dw = (tgt.reindex(allk).fillna(0) - w.reindex(allk).fillna(0)).abs()
-            is_etf = dw.index.isin(ETFS)
-            nav *= 1 - (dw[~is_etf].sum() * cost_stock + dw[is_etf].sum() * cost_etf)
-            for tk in allk:
-                if dw[tk] > 1e-6: trades.append((d, tk, float(w.get(tk, 0)), float(tgt.get(tk, 0))))
-            held_now = [tk for tk in tgt.index if tk not in ETFS and tgt[tk] > 1e-12]
+            settled, nav_ratio, moves = settle_rebalance(w, tgt, quoted, cost_stock, cost_etf)
+            nav *= nav_ratio
+            for tk, move in moves[moves.abs().gt(1e-6)].items():
+                before = float(w.get(tk, 0))
+                trades.append((d, tk, before, before + float(move)))
+            held_now = [tk for tk in settled.index if tk not in ETFS and settled[tk] > 1e-12]
             for tk in held_now:              # trailing stops track actual holdings only
                 if tk not in peak: peak[tk] = A[tk].iloc[: i + 1].ffill().iloc[-1]
             for tk in list(peak):            # zero weight (e.g. exposure 0) drops the stop state
                 if tk not in held_now: peak.pop(tk)
-            w = tgt.copy(); pend = bool(wait)
+            w = settled; pend = bool(wait)
         nav_peak = max(nav_peak, nav)
-        navs.append((d, nav, w.sum(), exp_cur))
+        navs.append((d, nav, w.sum(), exp_cur, "STALE_HELD" if gap else "OBSERVED"))
         if k == len(days) - 1: break
         # signals at today's close, executed tomorrow
         for tk in list(peak):
@@ -304,13 +348,14 @@ def run(h, A, C, V, dgs10, *, n=20, keep=40, regime="none", vol_target=None, lev
                     picks_w = pd.Series(1.0 / len(picks), index=picks)
                 stopped = fresh; pend = True
                 logs.append({"date": d, "universe": len(sc), "picks": ",".join(picks)})
-        e_new = RG.exposure(d, i, R, picks_w.index, nav / nav_peak - 1, d in week_end)
+        e_new = (exp_cur if RG.reg is not None and pd.isna(RG.reg.at[d, "breadth_raw"]) else
+                 RG.exposure(d, i, R, picks_w.index, nav / nav_peak - 1, d in week_end))
         da = defensive_pick(A, i) if e_new < 1 else def_asset
         if regime == "fast" and d not in week_end and not RG.crash and e_new > exp_cur:
             e_new = exp_cur                      # re-risking waits for the weekly check
         if abs(e_new - exp_cur) >= min_change - 1e-9 or pend or (e_new < 1 and da != def_asset):
             exp_cur, def_asset = e_new, da; pend = True
-    nv = pd.DataFrame(navs, columns=["date", "nav", "gross", "exposure"]).set_index("date")
+    nv = pd.DataFrame(navs, columns=["date", "nav", "gross", "exposure", "valuation_status"]).set_index("date")
     tr = pd.DataFrame(trades, columns=["date", "ticker", "w_from", "w_to"])
     lg = pd.DataFrame(logs); lg.attrs["stops"] = stops; lg.attrs["final_w"] = w.copy()
     lg.attrs["stale_held"] = stale_held; lg.attrs["deferred"] = deferred

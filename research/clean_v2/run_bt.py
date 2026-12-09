@@ -51,6 +51,8 @@ for name in only:
     sh = lg.attrs.get("stale_held", [])
     out["stale_held_days"] = len(sh)                       # held-name days valued at the last price
     out["stale_held_tickers"] = sorted({t for _, t in sh})
+    out["valuation_status"] = "INCOMPLETE_STALE_MARKS" if sh else "OBSERVED_ON_RUN_GRID"
+    out["breadth_missing_days"] = None if reg is None else int(reg.loc[nv.index, "breadth_raw"].isna().sum())
     out["deferred_trades"] = len(lg.attrs.get("deferred", []))   # trades that waited for a quote
     out["avg_exposure"] = float(nv.exposure.mean()); out["trades"] = int(len(tr))
     out["turnover_per_year"] = float(tr.assign(dw=(tr.w_to - tr.w_from).abs()).dw.sum() / 2 / ((nv.index[-1] - nv.index[0]).days / 365.25))
