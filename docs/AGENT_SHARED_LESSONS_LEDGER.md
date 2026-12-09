@@ -12922,3 +12922,5 @@ price grid and cannot establish future suspensions.
 - Historical catalog tests use the exact pre-R2 broker and configuration
   bytes in their disposable roots. The sealed live catalog still rejects
   changed inputs until they have reviewed provenance.
+- Broker gate smoke positives bind the configured mission. An unbound replay
+  remains ineligible even when the reported returns clear the thresholds.

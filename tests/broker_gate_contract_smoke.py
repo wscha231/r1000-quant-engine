@@ -14,6 +14,8 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
+from mission_contract import mission_identity
+from r1000_config import PORTFOLIO_MISSION_TARGETS
 from run_local import parse_args, print_verdict
 from tools.run_portfolio_system_guard import portfolio_status
 
@@ -79,12 +81,20 @@ def main() -> int:
     assert legacy_status["official_source_pass"] is False
     assert legacy_status["target_pass"] is False
 
-    broker_status = portfolio_status(
-        "main",
-        {"_metric_source": "broker_ledger_next_close", "metric_mode": "broker_ledger_next_close", "status": "completed", "valid_for_production": True, "cagr": 0.36, "max_dd": -0.24},
-        0.30,
-        -0.25,
-    )
+    broker_metrics = {
+        "_metric_source": "broker_ledger_next_close",
+        "metric_mode": "broker_ledger_next_close",
+        "status": "completed",
+        "valid_for_production": True,
+        "cagr": 0.36,
+        "max_dd": -0.24,
+    }
+    unbound_status = portfolio_status("main", broker_metrics, 0.30, -0.25)
+    assert unbound_status["official_source_pass"] is False
+    assert unbound_status["target_pass"] is False
+
+    bound_metrics = {**broker_metrics, **mission_identity(PORTFOLIO_MISSION_TARGETS)}
+    broker_status = portfolio_status("main", bound_metrics, 0.30, -0.25)
     assert broker_status["official_source_pass"] is True
     assert broker_status["target_pass"] is True
 
