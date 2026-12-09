@@ -1,5 +1,10 @@
 # Agent Shared Lessons Ledger
 
+### 2026-12-09 — Previous-close listing evidence
+
+- SEC Form 25 filing dates include after-close acceptances. Check the acceptance clock for the cutoff session and revisit that date on the next overlapping pass.
+- A private source watermark advances only after reading back the uploaded payload. IPO pricing, trading suspension and corporate-action process dates remain separate from executable prices and settlements.
+
 ### 2026-12-06 — Separate weekly artifact publication from data freshness
 
 - Reproduce ignored-path publication failures with real Git; a permissive Git

@@ -4,6 +4,10 @@ run-name: ${{ github.event_name == 'workflow_dispatch' && inputs.managed_benchma
 on:
   workflow_dispatch:
     inputs:
+      lifecycle_only:
+        description: 'Refresh only private US listing and corporate action observations'
+        type: boolean
+        default: false
       managed_refresh:
         description: 'Explicit private A1 maintenance request; requires deployed policy and standing OWNER evidence'
         type: boolean
@@ -36,6 +40,63 @@ permissions:
   contents: read
 
 jobs:
+  lifecycle_reference:
+    name: US listing and corporate action reference
+    if: >-
+      github.ref == 'refs/heads/master' &&
+      (github.event_name == 'schedule' || inputs.lifecycle_only)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    concurrency:
+      group: us-lifecycle-private-daily
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Resolve the previous NYSE close
+        id: session
+        run: |
+          pip install pandas_market_calendars requests
+          python tools/run_daily_market_session_gate.py --output "$RUNNER_TEMP/lifecycle_gate.json"
+      - name: Set up private Drive transport
+        if: steps.session.outputs.ready == 'yes'
+        env:
+          MACRO_RESEARCH_LANE: scheduled
+          MACRO_DRIVE_CONFIG: ${{ secrets.RCLONE_CONFIG_GDRIVE }}
+          MACRO_DRIVE_SERVICE_ACCOUNT: ${{ secrets.GOOGLE_SERVICE_ACCOUNT_KEY }}
+        run: |
+          if ! command -v rclone >/dev/null; then
+            sudo apt-get update -qq
+            sudo apt-get install -y rclone
+          fi
+          python -m tools.configure_macro_research_drive
+      - name: Capture and verify private lifecycle changes
+        if: steps.session.outputs.ready == 'yes'
+        env:
+          ALPACA_API_KEY: ${{ secrets.ALPACA_API_KEY }}
+          ALPACA_API_SECRET: ${{ secrets.ALPACA_API_SECRET }}
+          SEC_USER_AGENT: "R1000InstitutionalBot (contact: andrewcha231@gmail.com)"
+        run: |
+          export RCLONE_CONFIG="$MACRO_RCLONE_CONFIG"
+          python tools/us_lifecycle_refresh.py \
+            --gate "$RUNNER_TEMP/lifecycle_gate.json" \
+            --root "gdrive:updates" --work "$RUNNER_TEMP/lifecycle_payloads" \
+            --receipt "$RUNNER_TEMP/lifecycle_receipt.json"
+      - name: Retain session and aggregate receipt
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: us-lifecycle-status-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            ${{ runner.temp }}/lifecycle_gate.json
+            ${{ runner.temp }}/lifecycle_receipt.json
+          if-no-files-found: error
+          retention-days: 90
+
   managed_a1_refresh:
     name: Managed A1 private OHLCV refresh
     if: >-
@@ -91,7 +152,7 @@ jobs:
           retention-days: 90
 
   daily_update:
-    if: ${{ github.event_name != 'workflow_dispatch' || (!inputs.managed_refresh && !inputs.managed_benchmark_gap) }}
+    if: ${{ github.event_name != 'workflow_dispatch' || (!inputs.managed_refresh && !inputs.managed_benchmark_gap && !inputs.lifecycle_only) }}
     runs-on: ubuntu-latest
     timeout-minutes: 90
 
