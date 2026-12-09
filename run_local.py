@@ -47,7 +47,7 @@ from datetime import datetime
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
-from mission_contract import OFFICIAL_METRIC_MODE, mission_binding_status, mission_identity
+from mission_contract import OFFICIAL_METRIC_MODE, mission_binding_status, mission_identity, read_broker_metrics
 from r1000_config import PORTFOLIO_MISSION_TARGETS
 
 REPO_ROOT = Path(__file__).resolve().parent
@@ -535,10 +535,8 @@ def print_broker_verdict(base_dir: Path) -> int:
 
     out_dir = base_dir / "outputs"
     official = load_json(out_dir / "account_evaluation" / "official_metrics.json")
-    broker_metrics = {
-        "main": load_json(out_dir / "broker_replay" / "main" / "metrics.json"),
-        "concentrated": load_json(out_dir / "broker_replay" / "concentrated" / "metrics.json"),
-    }
+    broker_metrics = {name: read_broker_metrics(out_dir / "broker_replay" / name / "metrics.json")
+                      for name in BROKER_TARGET_GATES}
     missing = [
         path
         for path in [
@@ -576,17 +574,25 @@ def print_broker_verdict(base_dir: Path) -> int:
     if str(official.get("official_metric_mode") or "") != OFFICIAL_METRIC_MODE:
         print(f"\nVERDICT: DO_NOT_USE -- account_evaluation official_metric_mode={official.get('official_metric_mode')!r}")
         return 1
-    binding = mission_binding_status(official, mission_identity(BROKER_TARGET_GATES))
+    mission = mission_identity(BROKER_TARGET_GATES)
+    binding = mission_binding_status(official, mission)
     if binding != "current_mission_contract":
         print(f"\nVERDICT: DO_NOT_USE -- account_evaluation mission binding {binding}")
         return 1
 
     verdicts: dict[str, str] = {}
-    for portfolio, metrics in broker_metrics.items():
+    official_rows = official.get("portfolios")
+    if not isinstance(official_rows, dict):
+        official_rows = {}
+    for portfolio, (metrics, metrics_sha) in broker_metrics.items():
         gate = BROKER_TARGET_GATES[portfolio]
         baseline = BROKER_BASELINE[portfolio]
         mode_ok = metric_mode_is_official(metrics)
-        valid = bool(metrics.get("valid_for_production", False))
+        row = official_rows.get(portfolio)
+        valid = bool(metrics.get("valid_for_production") is True and isinstance(row, dict)
+                     and row.get("valid_for_production") is True
+                     and metrics_sha and row.get("broker_metrics_sha256") == metrics_sha
+                     and mission_binding_status(metrics, mission) == "current_mission_contract")
         cagr = safe_float(metrics.get("cagr"))
         sharpe = safe_float(metrics.get("sharpe"))
         max_dd = safe_float(metrics.get("max_dd"))
@@ -609,7 +615,7 @@ def print_broker_verdict(base_dir: Path) -> int:
         present_evals = [e for e in (oos_eval, oos2_eval) if e.get("present")]
         oos_target_pass = all(e.get("pass") for e in present_evals) if present_evals else True
         oos_informational_only = not present_evals
-        target_pass = cagr_pass and dd_pass and oos_target_pass
+        target_pass = cagr_pass and dd_pass and oos_target_pass and row.get("target_pass") is True
         verdicts[portfolio] = "SHIP" if target_pass else ("PARTIAL" if cagr_pass or dd_pass else "REJECT")
         print(f"\n[{portfolio}] {verdicts[portfolio]}")
         print(f"  cagr   {cagr:.4f}  target >= {gate['cagr']:.4f}  pass={str(cagr_pass).lower()}")

@@ -187,6 +187,8 @@ def account_evidence(latest_run: Path) -> tuple[dict[str, Any], dict[str, Any]]:
         row = portfolios.get(portfolio) if isinstance(portfolios.get(portfolio), dict) else {}
         broker_path = latest_run / "broker_replay" / portfolio / "metrics.json"
         broker = read_json(broker_path)
+        broker_contract_status = mission_binding_status(broker, mission_identity(PORTFOLIO_MISSION_TARGETS))
+        bound = source_contract_status == broker_contract_status == "current_mission_contract"
         target = target_for(portfolio)
         cagr = safe_float(broker.get("cagr"))
         max_dd = safe_float(broker.get("max_dd"))
@@ -201,11 +203,13 @@ def account_evidence(latest_run: Path) -> tuple[dict[str, Any], dict[str, Any]]:
             mission_evidence_valid
             and cagr >= target["cagr"]
             and max_dd >= target["max_dd"]
-            and source_contract_status == "current_mission_contract"
+            and bound
         )
         mismatch_reasons: list[str] = []
         if source_contract_status != "current_mission_contract":
             mismatch_reasons.append("historical_or_unbound_target_contract")
+        if broker_contract_status != "current_mission_contract":
+            mismatch_reasons.append("historical_or_unbound_broker_metrics")
         source_cagr_target = safe_float(row.get("cagr_target"))
         source_max_dd_target = safe_float(row.get("max_dd_target"))
         if source_cagr_target is not None and abs(source_cagr_target - target["cagr"]) > 1e-12:
@@ -220,12 +224,13 @@ def account_evidence(latest_run: Path) -> tuple[dict[str, Any], dict[str, Any]]:
         rows[portfolio] = {
             **mission_identity(PORTFOLIO_MISSION_TARGETS),
             "source_target_contract_status": source_contract_status,
+            "broker_mission_contract_status": broker_contract_status,
             "reevaluated_target_pass": bool(mission_evidence_valid and cagr >= target["cagr"] and max_dd >= target["max_dd"]),
             "status": status,
             "metric_mode": mode,
             "valid_for_production": bool(
                 mission_evidence_valid and broker.get("valid_for_production", False)
-                and source_contract_status == "current_mission_contract"
+                and bound
             ),
             "target_type": "canonical_mission",
             "target_pass": target_pass,
@@ -234,7 +239,7 @@ def account_evidence(latest_run: Path) -> tuple[dict[str, Any], dict[str, Any]]:
             "source_max_dd_target": source_max_dd_target,
             "target_contract_mismatch": bool(mismatch_reasons),
             "target_contract_mismatch_reasons": mismatch_reasons,
-            "strengthened_pass": bool(row.get("strengthened_pass", False)),
+            "strengthened_pass": bound and bool(row.get("strengthened_pass", False)),
             "tier2_failing": row.get("tier2_failing") or [],
             "cagr": cagr,
             "cagr_target": target["cagr"],

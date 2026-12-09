@@ -143,6 +143,8 @@ def official_portfolio(latest_run: Path, portfolio: str) -> dict[str, Any]:
     account_row = load_account_row(latest_run, portfolio)
     account_artifact = read_json(latest_run / "account_evaluation" / "official_metrics.json")
     source_contract_status = mission_binding_status(account_artifact, mission_identity(PORTFOLIO_MISSION_TARGETS))
+    broker_contract_status = mission_binding_status(broker, mission_identity(PORTFOLIO_MISSION_TARGETS))
+    bound = source_contract_status == broker_contract_status == "current_mission_contract"
     account_state = read_json(latest_run / "broker_replay" / portfolio / "account_state_latest.json")
     target = target_for(portfolio)
     cagr = metric(broker, "cagr")
@@ -161,15 +163,15 @@ def official_portfolio(latest_run: Path, portfolio: str) -> dict[str, Any]:
         "portfolio": portfolio,
         **mission_identity(PORTFOLIO_MISSION_TARGETS),
         "source_target_contract_status": source_contract_status,
+        "broker_mission_contract_status": broker_contract_status,
         "official_source": f"broker_replay/{portfolio}/metrics.json",
         "official_source_exists": broker_path.exists(),
         "official_metric_mode": metric_mode,
-        "production_valid": valid and source_contract_status == "current_mission_contract",
+        "production_valid": valid and bound,
         "target_type": "canonical_mission",
         "status": status,
         "reevaluated_target_pass": bool(mission_evidence_valid and cagr_pass and dd_pass),
-        "target_pass": bool(mission_evidence_valid and cagr_pass and dd_pass
-                            and source_contract_status == "current_mission_contract"),
+        "target_pass": bool(mission_evidence_valid and cagr_pass and dd_pass and bound),
         "cagr": cagr,
         "cagr_target": target["cagr"],
         "cagr_gap_pp": pp(None if cagr is None else max(0.0, target["cagr"] - cagr)),

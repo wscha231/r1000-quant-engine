@@ -12906,3 +12906,9 @@ price grid and cannot establish future suspensions.
   the configured mission directly and check the boundary at the actual
   consumer. Recompute the semantic hash and verify that a prior policy's PASS
   stays unbound. Keep search diagnostics separate from the current policy.
+- Rebuilding an account summary can stamp today's policy on earlier broker
+  measurements. Keep the producer's policy identity and the input byte hash
+  in the consumer chain. Re-evaluated numbers remain visible for diagnosis.
+- The U0 archive pins the full CHANGELOG blob. Confirm that a new entry leaves
+  all historical bytes intact, then refresh the tracked-file inventory hash
+  and length. This check supplies inventory integrity evidence.

@@ -4,11 +4,24 @@ from __future__ import annotations
 import hashlib
 import json
 import math
+from pathlib import Path
 from typing import Any
 
 MISSION_CONTRACT_ID = "portfolio-mission-v1"
 OFFICIAL_METRIC_MODE = "broker_ledger_next_close"
 HISTORICAL_UNBOUND = "historical_or_unbound_target_contract"
+
+
+def read_broker_metrics(path: Path) -> tuple[dict[str, Any], str | None]:
+    """Read the exact broker measurement and its byte identity in one operation."""
+    try:
+        raw = path.read_bytes()
+        value = json.loads(raw)
+    except (OSError, ValueError):
+        return {}, None
+    if not isinstance(value, dict):
+        return {}, None
+    return value, hashlib.sha256(raw).hexdigest()
 
 
 def canonical_mission(targets: dict[str, Any]) -> dict[str, Any]:

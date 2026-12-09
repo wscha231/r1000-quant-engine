@@ -25,6 +25,7 @@ def seed_portfolio(root: Path, portfolio: str, *, cagr: float, max_dd: float, av
     write_json(
         root / "broker_replay" / portfolio / "metrics.json",
         {
+            **mission_identity(PORTFOLIO_MISSION_TARGETS),
             "status": "completed",
             "metric_mode": "broker_ledger_next_close",
             "valid_for_production": True,

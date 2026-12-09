@@ -81,6 +81,7 @@ def seed_run(
     write_json(
         root / "broker_replay" / "concentrated" / "metrics.json",
         {
+            **mission_identity(PORTFOLIO_MISSION_TARGETS),
             "status": "completed",
             "metric_mode": "broker_ledger_next_close",
             "valid_for_production": valid_for_production,

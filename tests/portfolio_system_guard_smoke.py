@@ -15,6 +15,8 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(REPO_ROOT))
 
 from tools.run_portfolio_system_guard import portfolio_status, run, target_structure_checks  # noqa: E402
+from mission_contract import mission_identity
+from r1000_config import PORTFOLIO_MISSION_TARGETS
 
 
 class TestWorkspace:
@@ -94,15 +96,16 @@ def test_portfolio_system_guard_cli_targets_are_diagnostic_only() -> None:
 
 
 def test_portfolio_system_guard_mission_boundaries_and_missing_metrics() -> None:
+    identity = mission_identity(PORTFOLIO_MISSION_TARGETS)
     for name, cagr, mdd, expected in [
         ("main", .32, -.20, False), ("main", .36, -.301, False),
         ("concentrated", .52, -.301, False),
         ("main", .35, -.30, True), ("concentrated", .50, -.30, True),
     ]:
-        metrics = {"_metric_source": "broker_ledger_next_close", "metric_mode": "broker_ledger_next_close", "status": "completed",
+        metrics = {**identity, "_metric_source": "broker_ledger_next_close", "metric_mode": "broker_ledger_next_close", "status": "completed",
                    "valid_for_production": True, "cagr": cagr, "max_dd": mdd}
         assert portfolio_status(name, metrics, .30, -.28)["target_pass"] is expected
-    metrics = {"_metric_source": "broker_ledger_next_close", "metric_mode": "broker_ledger_next_close", "valid_for_production": False,
+    metrics = {**identity, "_metric_source": "broker_ledger_next_close", "metric_mode": "broker_ledger_next_close", "valid_for_production": False,
                "status": "completed", "cagr": .35, "max_dd": -.25}
     row = portfolio_status("main", metrics, .30, -.28)
     assert row["target_pass"] is True

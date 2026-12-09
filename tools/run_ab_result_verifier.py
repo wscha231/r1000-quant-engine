@@ -285,12 +285,15 @@ def collect_evidence(run_dir: Path, portfolio: str) -> dict[str, Any]:
         and cagr >= target["cagr"]
         and max_dd >= target["max_dd"]
     )
-    target_pass = bool(reevaluated_target_pass and contract_status == "current_mission_contract")
+    broker_contract_status = mission_binding_status(broker, mission_identity(PORTFOLIO_MISSION_TARGETS))
+    bound = contract_status == broker_contract_status == "current_mission_contract"
+    target_pass = bool(reevaluated_target_pass and bound)
 
     return {
         "run_dir": str(run_dir),
         **mission_identity(PORTFOLIO_MISSION_TARGETS),
         "source_target_contract_status": contract_status,
+        "broker_mission_contract_status": broker_contract_status,
         "run_label": run_label(run_dir),
         "portfolio": portfolio,
         "official_metrics_path": str(official_path),
@@ -308,7 +311,7 @@ def collect_evidence(run_dir: Path, portfolio: str) -> dict[str, Any]:
         "status": status,
         "valid_for_production": bool(
             mission_evidence_valid and broker.get("valid_for_production", False)
-            and contract_status == "current_mission_contract"
+            and bound
         ),
         "target_type": "canonical_mission",
         "target_pass": target_pass,
@@ -384,7 +387,8 @@ def classify_candidate(
     issues: list[str] = []
     if not candidate.get("official_metrics_exists"):
         return "invalid_official_metrics", ["official_metrics_missing"]
-    if candidate.get("source_target_contract_status") != "current_mission_contract":
+    if (candidate.get("source_target_contract_status") != "current_mission_contract" or
+            candidate.get("broker_mission_contract_status") != "current_mission_contract"):
         return "blocked_target_contract", ["historical_or_unbound_target_contract"]
     if candidate.get("official_metric_mode") != OFFICIAL_METRIC_MODE:
         return "invalid_official_metrics", [f"official_metric_mode:{candidate.get('official_metric_mode') or 'missing'}"]
@@ -1140,6 +1144,7 @@ def run(args: argparse.Namespace) -> dict[str, Any]:
         baseline.get("official_metrics_exists")
         and baseline.get("mission_evidence_valid")
         and baseline.get("source_target_contract_status") == "current_mission_contract"
+        and baseline.get("broker_mission_contract_status") == "current_mission_contract"
     )
     require_evidence = not bool(getattr(args, "allow_missing_evidence", False))
     min_cagr_delta = float(getattr(args, "min_cagr_delta_pp", 0.0)) / 100.0

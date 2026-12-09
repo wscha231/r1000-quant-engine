@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import json
+import io
 import sys
 from argparse import Namespace
+from contextlib import redirect_stdout
 from datetime import date, timedelta
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -13,6 +15,7 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(REPO_ROOT))
 
 from tools.run_account_evaluation import run  # noqa: E402
+from run_local import print_broker_verdict
 from r1000_config import PORTFOLIO_MISSION_TARGETS
 from mission_contract import mission_identity
 
@@ -40,6 +43,7 @@ def seed_portfolio(root: Path, portfolio: str, *, cagr: float, max_dd: float, sh
     write_json(
         root / "broker_replay" / portfolio / "metrics.json",
         {
+            **mission_identity(PORTFOLIO_MISSION_TARGETS),
             "status": "completed",
             "metric_mode": "broker_ledger_next_close",
             "valid_for_production": True,
@@ -174,6 +178,8 @@ def test_account_evaluation_canonical_mission_boundaries() -> None:
 
     exact_boundary = evaluate_mission_case(0.35, -0.30, 0.50, -0.30)
     assert [row["target_pass"] for row in exact_boundary["portfolios"]] == [True, True]
+    assert all(row["tier2_gates"]["checks"]["max_dd_recent_3y_min"]["threshold"] == -0.30
+               for row in exact_boundary["portfolios"])
     assert exact_boundary["mission_target_pass"] is True
     assert exact_boundary["production_target_pass"] is True
     assert exact_boundary["production_promotion_allowed"] is False
@@ -347,6 +353,45 @@ def test_mission_surfaces_admit_only_completed_exact_mode_broker_artifacts() -> 
                     assert not rows[4]["official_source_pass"]
 
 
+def test_current_sidecar_cannot_reissue_historical_broker_metrics() -> None:
+    with TemporaryDirectory() as tmp:
+        base = Path(tmp)
+        root = base / "outputs"
+        out = root / "account_evaluation"
+        old = mission_identity({name: {**target, "max_dd": -.25}
+                                for name, target in PORTFOLIO_MISSION_TARGETS.items()})
+        paths = []
+        for name in PORTFOLIO_MISSION_TARGETS:
+            seed_portfolio(root, name, cagr=.55, max_dd=-.27, sharpe=1.5)
+            path = root / "broker_replay" / name / "metrics.json"
+            current = path.read_bytes()
+            paths.append((path, current))
+            write_json(path, {**json.loads(current), **old})
+        write_json(root / "data_readiness" / "summary.json", {
+            "status": "ready", "ready_for_fullrun": True, "ready_for_policy_replay": True,
+            "free_data_coverage": {"known_gaps": []},
+        })
+        args = Namespace(latest_run=str(root), output_dir=str(out))
+        blocked = run(args)
+        assert blocked["mission_target_pass"] is False
+        assert all(row["reevaluated_target_pass"] and not row["target_pass"] for row in blocked["portfolios"])
+        with redirect_stdout(io.StringIO()) as verdict:
+            assert print_broker_verdict(base) == 1
+        assert "SHIP CANDIDATE" not in verdict.getvalue()
+
+        for path, current in paths:
+            path.write_bytes(current)
+        assert run(args)["production_target_pass"] is True
+        with redirect_stdout(io.StringIO()) as verdict:
+            assert print_broker_verdict(base) == 0
+        assert "SHIP CANDIDATE" in verdict.getvalue()
+        path, current = paths[0]
+        path.write_bytes(current + b"\n")
+        with redirect_stdout(io.StringIO()) as verdict:
+            assert print_broker_verdict(base) == 1
+        assert "SHIP CANDIDATE" not in verdict.getvalue()
+
+
 if __name__ == "__main__":
     test_mission_surfaces_admit_only_completed_exact_mode_broker_artifacts()
     test_mission_surfaces_recompute_same_numeric_boundaries()
@@ -354,4 +399,5 @@ if __name__ == "__main__":
     test_account_evaluation_canonical_mission_boundaries()
     test_account_evaluation_separates_mission_from_production_and_rejects_failed_replay()
     test_account_evaluation_missing_numeric_metric_fails_mission()
+    test_current_sidecar_cannot_reissue_historical_broker_metrics()
     print("account_evaluation_smoke: PASS")

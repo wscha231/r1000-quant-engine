@@ -138,7 +138,7 @@ def test_policy_fusion_uses_canonical_mission_for_activation() -> None:
         production_ready=True,
     )
     assert main["cagr_target"] == 0.35
-    assert main["max_dd_target"] == -0.25
+    assert main["max_dd_target"] == -0.30
     assert main["target_pass"] is False
     assert main["activation_stage"] != "ready_for_human_activation_review"
 
@@ -146,14 +146,14 @@ def test_policy_fusion_uses_canonical_mission_for_activation() -> None:
         policy_id="style_macro_router",
         portfolio="concentrated",
         evidence_type="production",
-        metrics={"cagr": 0.51, "max_dd": -0.27, "sharpe": 1.5},
+        metrics={"cagr": 0.51, "max_dd": -0.301, "sharpe": 1.5},
         production={"cagr": 0.50, "max_dd": -0.24, "sharpe": 1.4},
         source="synthetic",
         notes="mission contract smoke",
         production_ready=True,
     )
     assert concentrated["cagr_target"] == 0.50
-    assert concentrated["max_dd_target"] == -0.25
+    assert concentrated["max_dd_target"] == -0.30
     assert concentrated["target_pass"] is False
     assert concentrated["activation_stage"] != "ready_for_human_activation_review"
 

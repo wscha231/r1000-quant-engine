@@ -31,6 +31,7 @@ if str(REPO_ROOT / "tools") not in sys.path:
     sys.path.insert(0, str(REPO_ROOT / "tools"))
 
 from r1000_config import PORTFOLIO_MISSION_TARGETS  # noqa: E402
+from mission_contract import mission_binding_status, mission_identity  # noqa: E402
 from run_portfolio_goal_search import collect_candidates, invalid_metric_reason  # noqa: E402
 
 
@@ -541,7 +542,8 @@ def build_metric_policies(latest_run: Path) -> list[dict[str, Any]]:
                 production=production,
                 source=str(metrics.get("source") or ""),
                 notes=notes,
-                production_ready=bool(metrics.get("valid_for_production")),
+                production_ready=(metrics.get("valid_for_production") is True and
+                                  mission_binding_status(metrics, mission_identity(TARGETS)) == "current_mission_contract"),
                 dependencies=dependencies,
                 conflict_scope=conflicts,
                 extra={"candidate_id": metrics.get("candidate_id", "")},

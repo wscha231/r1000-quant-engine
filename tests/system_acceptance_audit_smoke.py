@@ -330,8 +330,9 @@ def seed_account(root: Path, *, years: float, concentrated_pass: bool) -> None:
         max_dd=-0.24 if concentrated_pass else -0.26,
         kind="concentrated",
     )
-    write_json(root / "broker_replay" / "main" / "metrics.json", main)
-    write_json(root / "broker_replay" / "concentrated" / "metrics.json", conc)
+    identity = mission_identity(PORTFOLIO_MISSION_TARGETS)
+    write_json(root / "broker_replay" / "main" / "metrics.json", {**identity, **main})
+    write_json(root / "broker_replay" / "concentrated" / "metrics.json", {**identity, **conc})
     write_json(
         root / "account_evaluation" / "official_metrics.json",
         {
@@ -384,7 +385,7 @@ def test_acceptance_audit_recomputes_stale_target_pass_and_blocks_contract_misma
         assert conc["target_pass"] is False
         assert conc["source_target_pass"] is True
         assert conc["source_max_dd_target"] == -0.28
-        assert conc["max_dd_target"] == -0.25
+        assert conc["max_dd_target"] == -0.30
         assert conc["target_contract_mismatch"] is True
 
 
