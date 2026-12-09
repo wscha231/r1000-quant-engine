@@ -103,9 +103,10 @@ def verify_current_observations(control, client, head, run_id, cutoff):
     return source
 
 
-def verify_reviewed_current(drive, source_control, source_run, control, client, cutoff, source_control_sha):
+def verify_reviewed_current(drive, source_control, source_run, control, client, cutoff,
+                            source_control_sha, *, recovery_terminal=None):
     """Re-use Source's independently reviewed continuation; never trust a reported count."""
-    if "reviewed_close_continuation" not in source_control:
+    if recovery_terminal is None and "reviewed_close_continuation" not in source_control:
         return None
     from tools import alpaca_sip_managed_refresh as managed
     from tools import reconcile_a1_managed_close as reconciliation
@@ -121,6 +122,28 @@ def verify_reviewed_current(drive, source_control, source_run, control, client, 
     drive.check(source_control["evidence_folder_id"], drive.root_id)
     managed.owner_grant(source_control, source_control_sha, gh, source_done)
     bootstrap = managed.rights_and_bootstrap(source_control, drive)
+    if recovery_terminal is not None:
+        verify = getattr(reconciliation, "verify_same_session_recovery_receipt", None)
+        require(callable(verify), "A4_A1_RECOVERY_VERIFIER_REQUIRED")
+
+        def read_recovery_artifact(artifact_id):
+            require(type(artifact_id) is int and artifact_id > 0, "A4_A1_REVIEW_ARTIFACT_ID")
+            with tempfile.TemporaryDirectory(prefix="a4-a1-recovery-proof-") as temp:
+                archive = Path(temp) / "source.zip"
+                archive_digest = client.archive(artifact_id, archive, MAX_MANAGED_ARCHIVE)
+                require(archive.stat().st_size <= MAX_MANAGED_ARCHIVE, "A4_A1_SOURCE_ARTIFACT")
+                raw = archive.read_bytes()
+                require(archive_digest == "sha256:" + digest(raw), "A4_A1_REVIEW_ARTIFACT_HASH")
+                return raw
+
+        verified = verify(drive, gh, source_control, bootstrap, recovery_terminal,
+                          read_artifact=read_recovery_artifact)
+        require(verified == recovery_terminal["same_session_recovery"], "A4_A1_RECOVERY_BINDING")
+        review = recovery_terminal.get("reviewed_close_continuation")
+        require(isinstance(review, dict), "A4_A1_REVIEW_BINDING")
+        require(cutoff < timestamp(review["expires_at"]), "A4_A1_REVIEW_EXPIRED")
+        return review
+
     spec = source_control["reviewed_close_continuation"]
     reconciliation.continuation_spec(spec)
     # The Source parser recognizes the exact legacy or managed-parent format.
@@ -180,15 +203,17 @@ def verify_reviewed_group_values(drive, original, source, bundle, current, obser
     folder = original["private_data_folder_id"]
     drive.check(folder, drive.root_id)
     groups = source["receipts"]
+    recovered = "same_session_recovery" in original
     require(isinstance(groups, list) and 1 <= len(groups) <= len(observed)
-            and source.get("reused") == [] and type(source.get("rows")) is int
+            and (recovered or source.get("reused") == []) and type(source.get("rows")) is int
             and source["rows"] == 2 * len(observed), "A4_A1_REVIEW_GROUPS")
     refs = []
     for group in groups:
         require(isinstance(group, dict) and isinstance(group.get("objects"), list)
                 and len(group["objects"]) == 3
-                and timestamp(current["source_run_created_at"]) <= timestamp(group["collection_started_at"])
-                <= timestamp(group["collection_finished_at"]) <= timestamp(source["completed_at"]),
+                and (recovered or timestamp(current["source_run_created_at"])
+                     <= timestamp(group["collection_started_at"])
+                     <= timestamp(group["collection_finished_at"]) <= timestamp(source["completed_at"])),
                 "A4_A1_REVIEW_GROUP_CLOCK")
         refs.append(group["objects"][1])
     pins = {ref["sha256"] for ref in refs}
@@ -201,9 +226,18 @@ def verify_reviewed_group_values(drive, original, source, bundle, current, obser
             normalized[ref["sha256"]] = raw
         return raw
 
-    baseline = current["source_review"]["baseline_session"]
-    require(reconciliation.replay_groups(source, original, read, baseline_session=baseline) == 2 * len(observed)
-            and set(normalized) == pins, "A4_A1_REVIEW_GROUPS")
+    if recovered:
+        # The Source verifier replayed both origins, including their independent
+        # producer clocks. Read the pinned normalization for the price projection.
+        require(current.get("recovery_terminal") == source, "A4_A1_RECOVERY_BINDING")
+        require(sum(managed.reference(ref, 2_000_000)["bytes"] for ref in refs) <= 32_000_000,
+                "A4_A1_REVIEW_GROUP_SIZE")
+        for ref in refs:
+            read(ref)
+    else:
+        baseline = current["source_review"]["baseline_session"]
+        require(reconciliation.replay_groups(source, original, read, baseline_session=baseline) == 2 * len(observed)
+                and set(normalized) == pins, "A4_A1_REVIEW_GROUPS")
     values = {}
     for ref in refs:
         with gzip.GzipFile(fileobj=io.BytesIO(normalized[ref["sha256"]])) as stream:
@@ -223,7 +257,8 @@ def verify_reviewed_group_values(drive, original, source, bundle, current, obser
             "A4_A1_REVIEW_GROUP_PRICE_MISMATCH")
 
 
-def verify_source_completion(client, run, control, source_control_sha, nontrading_count=0):
+def verify_source_completion(client, run, control, source_control_sha, nontrading_count=0, *,
+                             recovery_binding=None):
     """Read the hosted managed job proof for the exact independently pinned checkpoint."""
     jobs = monitor.forward_a1_jobs(client, run, {"managed_refresh": "Managed A1 private OHLCV refresh"})
     listing = client.json(f"/actions/runs/{run['id']}/artifacts?per_page=100")
@@ -246,6 +281,9 @@ def verify_source_completion(client, run, control, source_control_sha, nontradin
     managed = monitor.forward_a1_context(dict(run=run, jobs=jobs, data=data,
         artifact_hash_verified=True), control["source_session"])["managed_generation"]
     coverage = data.get("result", {}).get("session_coverage", {})
+    result = data["result"]
+    require(("same_session_recovery" not in result if recovery_binding is None
+             else result.get("same_session_recovery") == recovery_binding), "A4_A1_RECOVERY_BINDING")
     required_count = COHORT_SIZE + len(BENCHMARKS)
     require(type(nontrading_count) is int and nontrading_count in (0, 2)
             and type(coverage.get("official_nontrading", 0)) is int
@@ -322,9 +360,28 @@ def consume_current(drive, scope, inputs, client, *, cutoff, run_id, attempt, co
     # The Source approval excludes only its GitHub comment locator. The
     # independent Drive reference above still checks the entire original file.
     source_control_sha = digest(encoded({k: v for k, v in original.items() if k != "approval_reference"}))
-    review = verify_reviewed_current(drive, original, source_run, control, client, cutoff, source_control_sha)
-    _, nontrading = current_partition(original["execution_tickers"], review, control["source_session"])
-    artifact = verify_source_completion(client, source_run, control, source_control_sha, len(nontrading))
+    recovery_terminal = None
+    if "same_session_recovery" in original:
+        recovery_terminal = decode(read_ref(drive, selected["source_journal"], control["checkpoint"], 1_000_000))
+        require(isinstance(recovery_terminal, dict) and recovery_terminal.get("state") == "COMPLETE"
+                and recovery_terminal.get("session") == control["source_session"]
+                and recovery_terminal.get("run_id") == source_run["id"]
+                and recovery_terminal.get("source_sha") == source_run["head_sha"]
+                and recovery_terminal.get("control_sha256") == source_control_sha,
+                "A4_A1_RECOVERY_BINDING")
+        recovery_binding = recovery_terminal.get("same_session_recovery")
+        require(isinstance(recovery_binding, dict) and recovery_binding, "A4_A1_RECOVERY_BINDING")
+        terminal_review = recovery_terminal.get("reviewed_close_continuation")
+        require(isinstance(terminal_review, dict), "A4_A1_REVIEW_BINDING")
+        _, nontrading = current_partition(original["execution_tickers"], terminal_review,
+                                          control["source_session"])
+        artifact = verify_source_completion(client, source_run, control, source_control_sha, len(nontrading),
+                                            recovery_binding=recovery_binding)
+    review = verify_reviewed_current(drive, original, source_run, control, client, cutoff, source_control_sha,
+                                     recovery_terminal=recovery_terminal)
+    if recovery_terminal is None:
+        _, nontrading = current_partition(original["execution_tickers"], review, control["source_session"])
+        artifact = verify_source_completion(client, source_run, control, source_control_sha, len(nontrading))
     clock = clock or (lambda: datetime.now(timezone.utc))
 
     def before_publish():
@@ -338,9 +395,14 @@ def consume_current(drive, scope, inputs, client, *, cutoff, run_id, attempt, co
         require(cutoff <= now < min(timestamp(control["expires_at"]), timestamp(original["expires_at"])),
                 "A4_A1_CONTROL_CLOCK")
         require(rotation.session_window(now)[0][-1] == control["source_session"], "A4_A1_NOT_CURRENT")
+        if recovery_terminal is not None:
+            checked_artifact = verify_source_completion(client, checked, control, source_control_sha, len(nontrading),
+                                                        recovery_binding=recovery_binding)
+            require(checked_artifact == artifact, "A4_A1_RECOVERY_BINDING")
         if review is not None:
             require(verify_reviewed_current(drive, original, checked, control, client, now,
-                                            source_control_sha) == review, "A4_A1_REVIEW_CHANGED")
+                                            source_control_sha, recovery_terminal=recovery_terminal) == review,
+                    "A4_A1_REVIEW_CHANGED")
             now = clock()
             require(cutoff <= now < min(timestamp(control["expires_at"]), timestamp(original["expires_at"]),
                                         timestamp(review["expires_at"]))
@@ -357,6 +419,8 @@ def consume_current(drive, scope, inputs, client, *, cutoff, run_id, attempt, co
         source_managed_artifact_created_at=artifact["created_at"], source_run_attempt=source_run["run_attempt"])
     if review is not None:
         current.update(source_review=review, source_original=original)
+    if recovery_terminal is not None:
+        current["recovery_terminal"] = recovery_terminal
     return run(drive, selected, control["bundle"]["sha256"], cutoff=cutoff, run_id=run_id,
                attempt=attempt, code_sha=code_sha, verify_lag=True, current=current,
                before_publish=before_publish, progress=progress)
@@ -613,6 +677,8 @@ def run(drive, scope, pin, *, cutoff, run_id, attempt, code_sha, verify_lag=Fals
                 and source.get("session") == current["source_session"]
                 and source.get("held") == {}
                 and set(source["coverage_updates"]) == observed
+                and (source == current.get("recovery_terminal") if "same_session_recovery" in source
+                     else "recovery_terminal" not in current)
                 and timestamp(current["source_run_created_at"]) <= timestamp(source["completed_at"])
                 <= timestamp(current["source_managed_artifact_created_at"]),
                 "A4_A1_RUN_BINDING")
@@ -636,6 +702,8 @@ def run(drive, scope, pin, *, cutoff, run_id, attempt, code_sha, verify_lag=Fals
             lineage.update(source_reviewed_completion_sha256=review["completion_sha256"],
                            source_reviewed_lifecycle_sha256=review["target_lifecycle_sha256"],
                            source_reviewed_nontrading_count=len(nontrading))
+        if "recovery_terminal" in current:
+            lineage["source_same_session_recovery_sha256"] = digest(encoded(source["same_session_recovery"]))
         report.update(lineage, current_control_sha256=current["control_sha256"], source_code_sha=current["source_head_sha"],
             source_admission=False, native_risk_admitted=False, historical_pit_certified=False,
             formal_er_approved=False, a5_approved=False, provider_requests=0)

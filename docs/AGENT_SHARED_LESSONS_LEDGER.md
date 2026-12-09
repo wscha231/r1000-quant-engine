@@ -12855,3 +12855,32 @@ price grid and cannot establish future suspensions.
   directory. Verify in a sibling staging directory and move only a trusted
   bundle into the artifact path. Emit the current step's upload signal after
   publication, including trusted BLOCKED diagnostics with a nonzero exit.
+
+## 2026-12-08 — Recheck partial Source archives before resuming a close
+
+- Run 47997963594/1 stopped at a Drive create HTTP 500. The terminal journal
+  held no prices, while 131 verified original groups already covered 524 names.
+  Replay and bind the verified groups before the next collection, and reserve
+  the failed allowance in full. The failed final meter has an explicit null
+  `checkpoint_sha256`; verify the new COMPLETE through the successful managed
+  meter's `managed_checkpoint_sha256` and private readback.
+- Preserve the original asset observation clocks and Drive raw archive time
+  when the failed terminal lacks exact collection intervals. Recheck the mixed
+  receipt against both producers before using it as a subsequent session's
+  parent. Validate that session's own official nontrading evidence.
+
+### 2026-12-08 — Bind a scheduled refusal before carrying a Source reservation
+
+- The scheduled managed job can refuse a manual recovery control before
+  credentials, metering and reservation. Verify the historical producer,
+  hosted job and artifact, and the unchanged private journal before binding
+  that refusal. Preserve both runs in the history and the successful slot's
+  full reservation. A generic BLOCKED result alone leaves accounting unresolved.
+
+### 2026-12-08 — Count repeated private archive reads in Source preflight
+
+- A managed continuation replayed 152 parent groups and then tried to read
+  the same 456 objects while bootstrapping. The repeat costs 912 Drive requests.
+  Bind the coverage and distinct provider IDs from the verified replay in the
+  same execution. Verify the bootstrap and lifecycle before using the result,
+  and preserve current-session asset checks, writes and readback.
