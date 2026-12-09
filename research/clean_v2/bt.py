@@ -201,6 +201,29 @@ class Regime:
         raise ValueError(self.mode)
 
 # ---------------------------------------------------------------- simulation
+def defer_unquoted(tgt: pd.Series, w: pd.Series, quoted: set) -> tuple[pd.Series, list]:
+    """Hold back trades in names with no quote on the execution day.
+
+    A name whose target differs from its weight but has no quote waits (the rebalance is
+    retried next session). When anything waits, EVERY unquoted holding is frozen at its
+    current weight, so scaling the rest can never trade a name without a price; the quoted
+    names are scaled down if needed so gross stays <= 1.
+    """
+    allk = tgt.index.union(w.index)
+    cur = w.reindex(allk).fillna(0.0)
+    new = tgt.reindex(allk).fillna(0.0)
+    wait = [tk for tk in allk if abs(new[tk] - cur[tk]) > 1e-6 and tk not in quoted]
+    if not wait:
+        return tgt, []
+    frozen = [tk for tk in allk if tk not in quoted and (tk in wait or abs(cur[tk]) > 1e-12)]
+    kept = cur[frozen]
+    rest_t = tgt.drop(frozen, errors="ignore")
+    room = max(1.0 - kept.sum(), 0.0)
+    if rest_t.sum() > room and rest_t.sum() > 0:
+        rest_t = rest_t * (room / rest_t.sum())
+    return pd.concat([rest_t, kept[kept.abs() > 1e-12]]), wait
+
+
 def run(h, A, C, V, dgs10, *, n=20, keep=40, regime="none", vol_target=None, lev_attack=1.0, stop=None, sector_cap=None,
         weight="equal", start="2019-12-31", cost_stock=0.0010, cost_etf=0.0003, margin_spread=0.01,
         min_change=0.2, name="main"):
@@ -239,15 +262,9 @@ def run(h, A, C, V, dgs10, *, n=20, keep=40, regime="none", vol_target=None, lev
             tgt = tgt.groupby(level=0).sum()
             allk = tgt.index.union(w.index)
             dw = (tgt.reindex(allk).fillna(0) - w.reindex(allk).fillna(0)).abs()
-            # No quote on the execution day: that name's trade waits (weight unchanged) and the
-            # whole rebalance is retried next session. Other names are scaled so gross <= 1.
-            wait = [tk for tk in allk if dw[tk] > 1e-6 and not np.isfinite(A[tk].iloc[i])]
+            quoted = {tk for tk in allk if np.isfinite(A[tk].iloc[i])}
+            tgt, wait = defer_unquoted(tgt, w, quoted)
             if wait:
-                kept = pd.Series({tk: float(w.get(tk, 0.0)) for tk in wait})
-                rest_t = tgt.drop(wait, errors="ignore")
-                room = max(1.0 - kept.sum(), 0.0)
-                if rest_t.sum() > room and rest_t.sum() > 0: rest_t = rest_t * (room / rest_t.sum())
-                tgt = pd.concat([rest_t, kept[kept > 1e-12]])
                 deferred.extend((d, tk) for tk in wait)
                 dw = (tgt.reindex(allk).fillna(0) - w.reindex(allk).fillna(0)).abs()
             is_etf = dw.index.isin(ETFS)

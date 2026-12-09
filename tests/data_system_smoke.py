@@ -223,6 +223,20 @@ def test_backtest_waits_for_an_execution_quote() -> None:
     assert (exe, "X") in lg.attrs["deferred"]
 
 
+def test_backtest_defer_freezes_every_unquoted_holding() -> None:
+    bt = _backtest_module()
+    w = pd.Series({"X": 0.5, "Y": 0.5})
+    tgt = pd.Series({"X": 0.5, "Z": 0.5})              # X unchanged, Y -> Z
+    out, wait = bt.defer_unquoted(tgt, w, quoted={"Z"})  # X and Y have no quote today
+    assert wait == ["Y"]
+    assert out["X"] == 0.5 and out["Y"] == 0.5, out      # X is not sold without a price
+    assert out.get("Z", 0.0) == 0.0 and out.sum() <= 1.0 + 1e-12
+    out2, wait2 = bt.defer_unquoted(tgt, w, quoted={"X", "Y", "Z"})
+    assert wait2 == [] and out2.equals(tgt)
+    out3, _ = bt.defer_unquoted(pd.Series({"X": 0.3, "Z": 0.7}), pd.Series({"X": 0.5, "Y": 0.5}), quoted={"Y", "Z"})
+    assert out3["X"] == 0.5 and "Y" not in out3 and abs(out3["Z"] - 0.5) < 1e-12   # X waits; Z fills the rest
+
+
 def test_public_files_are_small_and_documented() -> None:
     catalog = json.loads((DS / "catalog.json").read_text(encoding="utf-8"))
     ids = {d["id"] for d in catalog["datasets"]}
