@@ -12498,6 +12498,13 @@ The early-cycle gate gave identical positive credit to missing and observed-flat
   boundaries. Put the dated profile in the existing pinned backfill file and
   preserve the checkout lists byte for byte.
 
+### 2026-12-08 — Keep synthetic RTDSM workbook hashes independent of ZIP clocks
+
+- PR validation reached the source membership refusal before the expected
+  edited-vintage refusal when identical XML was zipped across a two-second
+  boundary. Explicit ZIP entry metadata keeps the fixture's original hash
+  stable. Reproduce with two fixed clocks and retain the raw-byte hash check.
+
 ### 2026-11-26 — Replay identical primary ZIP fixture bytes
 
 - PR validation 45788144094/job139800066102 failed while comparing two
