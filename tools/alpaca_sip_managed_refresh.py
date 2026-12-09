@@ -146,16 +146,27 @@ def budget_renewal(control):
     value = control["budget_renewal"]
     fields = {"schema", "parent_control_sha256", "parent_checkpoint_sha256",
               "parent_reservations_sha256", "carried_opening_usage", "additional_allowance"}
-    require(isinstance(value, dict) and set(value) == fields
+    require(isinstance(value, dict) and set(value) - {"post_parent_refusal"} == fields
             and value["schema"] == "a1-managed-single-slot-budget-renewal-v1",
             "MANAGED_BUDGET_RENEWAL")
     for key in ("parent_control_sha256", "parent_checkpoint_sha256", "parent_reservations_sha256"):
         require(isinstance(value[key], str) and managed.SHA.fullmatch(value[key]),
                 "MANAGED_BUDGET_RENEWAL")
     spec = control.get("reviewed_close_continuation")
-    from tools.reconcile_a1_managed_close import continuation_spec
+    from tools.reconcile_a1_managed_close import continuation_spec, same_session_spec
     continuation_spec(spec)
-    require("parent_control" in spec and value["parent_checkpoint_sha256"] == spec["parent_checkpoint"]["sha256"]
+    require("parent_control" in spec, "MANAGED_BUDGET_RENEWAL_SCOPE")
+    recovery = same_session_spec(control)
+    if "post_parent_refusal" in value:
+        refusal = value["post_parent_refusal"]
+        ids = ("run_id", "job_id", "artifact_id")
+        require(recovery is None and isinstance(refusal, dict) and set(refusal) == {*ids, "artifact_sha256"}
+                and isinstance(refusal["artifact_sha256"], str) and managed.SHA.fullmatch(refusal["artifact_sha256"]),
+                "MANAGED_BUDGET_RENEWAL_REFUSAL")
+        for key in ids:
+            integer(refusal[key], 1, 2**53 - 1, "MANAGED_BUDGET_RENEWAL_REFUSAL")
+    parent_checkpoint = spec["parent_checkpoint"] if recovery is None else recovery["failed_checkpoint"]
+    require(value["parent_checkpoint_sha256"] == parent_checkpoint["sha256"]
             and type(control.get("max_runs")) is int and control["max_runs"] == 1
             and timedelta(0) < campaign.utc(control["expires_at"]) - campaign.utc(control["not_before"])
                 <= timedelta(hours=24), "MANAGED_BUDGET_RENEWAL_SCOPE")
@@ -373,6 +384,9 @@ def validate_control(control, inventory_sha, policy_sha, now):
             and set(control.get("code_pins", {})) == set(required_code_pins(control))
             and all(isinstance(h, str) and managed.SHA.fullmatch(h)
                     for h in control["code_pins"].values()), "MANAGED_DEPLOYMENT")
+    if "same_session_recovery" in control:
+        from tools.reconcile_a1_managed_close import same_session_spec
+        same_session_spec(control)
     budget_renewal(control)
     # The actual comment ID is returned by GitHub after posting. Excluding only
     # that locator avoids predicting an ID or editing an immutable approval.
@@ -402,6 +416,8 @@ def owner_grant(control, control_sha, gh, now):
     renewal = budget_renewal(control)
     if renewal is not None:
         expected["budget_renewal_sha256"] = sha(renewal)
+    if "same_session_recovery" in control:
+        expected["same_session_recovery_sha256"] = sha(control["same_session_recovery"])
     require(record == expected, "MANAGED_OWNER_SCOPE")
     return created
 
@@ -848,7 +864,7 @@ def select_candidates(tracked, coverage, held, session, limit, scheduling=None):
 
 def collect_groups(drive, meter, control, bootstrap, tracked, prior_coverage,
                    prior_held, session, key, secret, clock=campaign.utc, *, scheduling=None,
-                   identity_evidence=None):
+                   identity_evidence=None, verified_baseline=None):
     first = first_capture_profile(control, clock())
     if first is not None:
         require(isinstance(identity_evidence, list) and not identity_evidence,
@@ -863,12 +879,17 @@ def collect_groups(drive, meter, control, bootstrap, tracked, prior_coverage,
     needs = set(candidates) - set(prior_coverage)
     held = {t: prior_held[t] for t in set(tracked) & set(prior_held)}
     identities = {}
-    try:
-        coverage = bootstrap_coverage(drive, control, bootstrap, needs,
-            asset_identities=identities, identity_targets=set(candidates))
-    except IncompleteBootstrapCoverage as incomplete:
-        coverage = incomplete.coverage
-        held.update(incomplete.held)
+    if verified_baseline is None:
+        try:
+            coverage = bootstrap_coverage(drive, control, bootstrap, needs,
+                asset_identities=identities, identity_targets=set(candidates))
+        except IncompleteBootstrapCoverage as incomplete:
+            coverage = incomplete.coverage
+            held.update(incomplete.held)
+    else:
+        baseline, asset_ids = verified_baseline
+        coverage = {ticker: baseline[ticker] for ticker in needs}
+        identities = {ticker: asset_ids[ticker] for ticker in candidates}
     coverage.update(prior_coverage)
     candidates = [t for t in candidates if t not in held]
     monitor_sessions = benchmark_sessions(control)
@@ -1077,11 +1098,25 @@ def execute(control, control_sha, policy, bootstrap, history, drive, meter, cont
             previous = next(row for sha256, row in prior if sha256 == parent)
             require(previous["session"] < target, "MANAGED_RETAINED_QQQ_SESSION_REPLAY")
     reviewed_close = None
+    recovery = None
+    parent_baseline = {}
     collectible = tracked
-    if "reviewed_close_continuation" in control:
+    if "same_session_recovery" in control:
+        from tools.reconcile_a1_managed_close import (
+            managed_recovery_run, prepare_same_session_recovery,
+        )
+        require(context.get("event") == "workflow_dispatch" and not prior and len(history) == 1,
+                "MANAGED_SAME_SESSION_NEW_SLOT")
+        _, review_run = managed_recovery_run(gh, context["run_id"], context["head"], "in_progress")
+        recovery = prepare_same_session_recovery(
+            drive, gh, control, bootstrap, market_preflight["session_date"], clock)
+        recovery["binding"]["recovery_run"] = review_run
+        reviewed_close = recovery["reviewed_close"]
+        collectible = recovery["missing"]
+    elif "reviewed_close_continuation" in control:
         from tools.reconcile_a1_managed_close import reviewed_continuation
         reviewed_close = reviewed_continuation(
-            drive, gh, control, bootstrap, market_preflight["session_date"], clock)
+            drive, gh, control, bootstrap, market_preflight["session_date"], clock, verified_baseline=parent_baseline)
         collectible = tracked - reviewed_close["nontrading"].keys()
     slot = len(history)
     base = dict(schema="a1-managed-run-checkpoint-v1", control_sha256=control_sha,
@@ -1120,6 +1155,10 @@ def execute(control, control_sha, policy, bootstrap, history, drive, meter, cont
             require(observed < campaign.utc(reviewed_close["expires_at"]),
                     "MANAGED_REVIEWED_CLOSE_EXPIRY")
         scheduling = managed.tier_schedule(roster, tracked, gate["session_date"]) if roster is not None else None
+        if recovery is not None:
+            identity_kwargs["verified_baseline"] = recovery["baseline"]
+        elif parent_baseline:
+            identity_kwargs["verified_baseline"] = (parent_baseline["coverage"], parent_baseline["identities"])
         if scheduling is None:
             values = collect_groups(drive, meter, control, bootstrap, collectible, coverage, old_held,
                                     gate["session_date"], key, secret, clock, **identity_kwargs)
@@ -1130,6 +1169,10 @@ def execute(control, control_sha, policy, bootstrap, history, drive, meter, cont
         terminal.update(coverage_updates=updates, held=held,
                         reused=reused, receipts=receipts, rows=rows,
                         session=gate["session_date"], completed_at=clock().isoformat())
+        if recovery is not None:
+            from tools.reconcile_a1_managed_close import finish_same_session_recovery
+            finish_same_session_recovery(drive, control, terminal, recovery)
+            collectible = tracked - reviewed_close["nontrading"].keys()
         if scheduling is not None:
             terminal["tier_progress"] = managed.tier_progress(
                 scheduling, tracked, dict(coverage, **updates), held, gate["session_date"])
@@ -1138,8 +1181,8 @@ def execute(control, control_sha, policy, bootstrap, history, drive, meter, cont
                 terminal["reason"] = "MANAGED_BENCHMARK_GAP_INCOMPLETE"
                 raise Refused(terminal["reason"])
         elif retained_start is not None:
-            if (held or updates != dict.fromkeys(collectible, gate["session_date"])
-                    or (reviewed_close is not None and rows != 2 * len(collectible))):
+            if (terminal["held"] or terminal["coverage_updates"] != dict.fromkeys(collectible, gate["session_date"])
+                    or (reviewed_close is not None and terminal["rows"] != 2 * len(collectible))):
                 terminal["reason"] = "MANAGED_RETAINED_QQQ_INCOMPLETE"
                 raise Refused(terminal["reason"])
         elif not updates and (scheduling is None or any(
@@ -1177,7 +1220,7 @@ def execute(control, control_sha, policy, bootstrap, history, drive, meter, cont
                 budget_basis="all slots fully reserved; no automatic refund",
                 supplier_expiry_inferred=False, source_admission=False, pit_verified=False,
                 economic_authority=False)
-    if identity_kwargs:
+    if "first_capture_identity" in control:
         result["first_capture_identity_evidence"] = terminal["first_capture_identity_evidence"]
     if scheduling is not None:
         result.update(cadence_binding_sha256=binding, tier_progress=terminal["tier_progress"],
@@ -1189,6 +1232,8 @@ def execute(control, control_sha, policy, bootstrap, history, drive, meter, cont
                       automatic_roster_updates=False,
                       next_roster_packet="EXISTING_A0_OWNER_REBIND_PROPOSAL",
                       control_changed_action="STOP_PRESERVE_JOURNAL_AND_USAGE")
+    if recovery is not None:
+        result["same_session_recovery"] = recovery["binding"]
     return result
 
 
@@ -1229,6 +1274,8 @@ def run(args, *, gh=campaign.gh_json, drive_factory=OwnerDrive, clock=campaign.u
     gh = MetadataReader(gh, deadline, clock)
     ctx = context_from_env()
     require(not gap or ctx["event"] == "workflow_dispatch", "MANAGED_BENCHMARK_GAP_ROUTE")
+    require("same_session_recovery" not in control or ctx["event"] == "workflow_dispatch",
+            "MANAGED_SAME_SESSION_NEW_SLOT")
     deployed_at = deployed_source(control, gh, ctx)
     require(owner_grant(control, control_sha, gh, now) >= deployed_at, "MANAGED_GRANT_PREDATES_DEPLOYMENT")
     history = benchmark_gap_history(control, gh, ctx) if gap else run_history(control, gh, ctx)

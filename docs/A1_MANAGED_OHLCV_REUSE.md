@@ -707,6 +707,12 @@ blocks. Validate a separate official witness for the next date. The A4 proof
 keeps its existing fields. In this branch `completion_sha256` is the hash of
 the accepted prior COMPLETE checkpoint.
 
+For a mixed same-session parent, the collector can use the closing-session
+coverage and provider IDs from the parent replay in the same execution. This
+requires an exact match with the child's bootstrap groups, distinct IDs and a
+valid target lifecycle. Current-session asset checks, price capture, storage
+readback and the final meter follow the existing collection path.
+
 ### Explicit one-slot budget renewal after an exhausted COMPLETE
 
 This is a new OWNER decision for one adjacent session, not a refund or an
@@ -725,13 +731,13 @@ The object's exact fields are:
 | `schema` | `a1-managed-single-slot-budget-renewal-v1` |
 | `parent_control_sha256` | Canonical verified parent control hash, excluding only its approval locator |
 | `parent_checkpoint_sha256` | Exact COMPLETE checkpoint reference in the existing continuation specification |
-| `parent_reservations_sha256` | Canonical list of all prior workflow records since the parent's opening, sorted by ID; each retains `id`, `run_attempt`, `head_sha`, `status`, `conclusion`, `created_at`, `updated_at` |
+| `parent_reservations_sha256` | Canonical list of all prior workflow records since the parent's opening, sorted by ID; each retains `id`, `run_attempt`, `head_sha`, `status`, `conclusion`, `created_at`, `updated_at`, including the scheduled refusal when bound below |
 | `carried_opening_usage` | The full original opening plus every prior slot reservation, exactly equal to the exhausted parent ceiling and the child's opening |
 | `additional_allowance` | Exactly the unchanged parent per-run allowance plus one 5,400-second job reservation and one dispatch |
 
-The parent must be the last completed run in its full bounded history, with
-all its slots consumed. Added, active, rerun or incompletely enumerated records
-remain blocking. The child starts after every carried run has finished, has
+The standard renewal requires the parent to be the last completed run in its
+full bounded history, with all its slots consumed. Active, rerun or incompletely
+enumerated records block renewal. The child starts after every carried run has finished, has
 one run in a window no longer than 24 hours, uses a distinct journal and grant,
 and retains the 608-member scope, account, rights and adjacent-session contract.
 Its ceiling is exactly its carried opening plus that one reservation. Neither
@@ -739,9 +745,75 @@ the per-run allowance nor the worker duration may increase. The old parent,
 reservations and actual final meter remain unchanged. Missing provenance,
 lifecycle evidence, deployment pins or source-history verification still block.
 
+An OWNER may add `post_parent_refusal` to this renewal for the historical
+scheduled rejection produced by the audited `31bd5caf38f78ac2421f89e39ebcb3b8e26acc7b`
+worker. Its fields are `run_id`, `job_id`, `artifact_id` and `artifact_sha256`.
+The entire renewal, including this object, is covered by `budget_renewal_sha256`.
+Require exactly two completed attempt-1 records in order within the parent's
+original window: the one-slot same-session recovery COMPLETE and the scheduled
+failure at the same producer SHA. Verify the scheduled run, managed job,
+checkout and refusal steps, and the hosted single-member `managed_result.json`
+artifact. The specific `MANAGED_SAME_SESSION_NEW_SLOT` schedule refusal occurs
+before credentials, metering, or reservation in this producer. The parent's
+private journal must still contain exactly its original RESERVED and COMPLETE.
+Both runs remain in the history digest. The complete reservation is carried
+forward in full. The child starts after both runs finish and may reserve only
+its one newly approved slot. Treat all other follow-up failures as blocking.
+This verification covers the managed job's accounting boundary.
+
 The existing 18-hour market freshness gate, close buffer, provider endpoint
 delay and chronological session rules are unchanged. `force_run` affects only
 the older daily job; it cannot open the private managed job's stale market
 window. A weekend preparation is therefore not evidence that collection can
 run immediately. A later eligible run may recover the explicitly bound older
 adjacent session, while A4's current expected session remains a separate check.
+
+### Recover the 82 missing prices from the 12/04 interrupted publication
+
+Use the existing manual `managed_refresh=true` route and a fresh single-slot
+control. The 608-member profile must retain the same approved account, rights,
+scope, and exact adjacent 12/03 COMPLETE. The 12/04 witness must cover the
+entire new control window and verify official AES and TECH nontrading for that
+session. The existing deployment, market-clock, and provider-delay checks apply.
+
+The optional `same_session_recovery` object uses
+`a1-managed-same-session-recovery-v1`. Bind `failed_control`,
+`failed_reservation`, `failed_checkpoint`, and `retained_manifest` as owner-only
+references with byte lengths and SHA-256 digests. Bind `failed_artifact_id`,
+`failed_artifact_sha256`, and the exact member-byte `failed_meter_sha256`.
+The retained manifest uses `a1-managed-same-session-retained-groups-v1` with
+`run_id`, `session`, and `groups`. In original symbol order it contains 131
+triples of RAW ZIP, normalized gzip, and capture receipt references. Each
+original must replay to both bases for its four named securities, with stable
+asset IDs matching the accepted baseline.
+
+In this mode the renewal's parent is the failed control. Use its BLOCKED
+checkpoint digest for `budget_renewal.parent_checkpoint_sha256` and carry the
+full failed reservation on top of the earlier opening usage. Read and validate
+the failure's actual meter independently. The failed meter has an explicit
+`checkpoint_sha256` of JSON null. The new successful run's final meter uses
+`managed_checkpoint_sha256` for its verified COMPLETE. The new immutable
+OWNER grant binds the exact control, `budget_renewal_sha256`, and
+`same_session_recovery_sha256`. Each digest is for the corresponding canonical
+JSON object. The existing allowance covers one manual attempt in a fresh journal.
+
+The collector receives only the 82 missing symbols. The private COMPLETE
+contains 606 prices, 1,212 paired RAW/SPLIT rows, SPY and QQQ for the common
+session, and two official nontrading dispositions. Its `reused` list contains
+the 524 replayed symbols. The first 131 entries in `receipts` preserve the
+failed producer's original references, asset precheck times, and Drive
+`raw_archived_by_utc` upper bound. Their exact collection start and finish
+fields are null. The remaining receipts preserve the new producer's actual
+collection intervals. The `same_session_recovery` result binds both producer
+SHAs and run, attempt, and job identifiers, plus the failed reservation,
+checkpoint, artifact and meter digests.
+
+Consumers verify the owner-only COMPLETE bytes and the new run's final meter,
+then call `verify_same_session_recovery_receipt(drive, gh, control, bootstrap,
+terminal, read_artifact=...)` in `tools.reconcile_a1_managed_close` with the
+verified control and bootstrap. It checks the succeeded job and independently
+replays both partitions and the lifecycle chain. The next managed session uses
+this same verifier before accepting the mixed COMPLETE as its parent and
+requires its own target-date witness and accounting approval. Source evidence
+remains private and research-only. A4 applies its own admission, point-in-time
+and purpose-specific rights checks.
