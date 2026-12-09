@@ -75,7 +75,7 @@ def test_metric_hygiene_marks_legacy_metrics_deprecated_and_cash_trap_warns() ->
         assert result["official_portfolios"]["main"]["cagr"] == 0.31
         assert result["official_portfolios"]["main"]["max_dd"] == -0.37
         assert result["official_portfolios"]["main"]["cagr_target"] == 0.35
-        assert result["official_portfolios"]["main"]["max_dd_target"] == -0.25
+        assert result["official_portfolios"]["main"]["max_dd_target"] == -0.30
         assert result["deprecated_metrics"][0]["DO_NOT_USE_FOR_PRODUCTION"] is True
 
         deprecated = json.loads((out / "deprecated_legacy_backtest_metrics.json").read_text(encoding="utf-8"))

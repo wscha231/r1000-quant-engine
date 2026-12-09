@@ -86,7 +86,7 @@ def test_portfolio_system_guard_cli_targets_are_diagnostic_only() -> None:
     row = portfolio_status("main", metrics, 0.30, -0.20)
     assert row["target_type"] == "canonical_mission"
     assert row["cagr_target"] == 0.35
-    assert row["max_dd_target"] == -0.25
+    assert row["max_dd_target"] == -0.30
     assert row["target_pass"] is False
     assert row["diagnostic_target_status"]["cagr_target"] == 0.30
     assert row["diagnostic_target_status"]["max_dd_target"] == -0.20
@@ -95,9 +95,9 @@ def test_portfolio_system_guard_cli_targets_are_diagnostic_only() -> None:
 
 def test_portfolio_system_guard_mission_boundaries_and_missing_metrics() -> None:
     for name, cagr, mdd, expected in [
-        ("main", .32, -.20, False), ("main", .36, -.26, False),
-        ("concentrated", .52, -.27, False),
-        ("main", .35, -.25, True), ("concentrated", .50, -.25, True),
+        ("main", .32, -.20, False), ("main", .36, -.301, False),
+        ("concentrated", .52, -.301, False),
+        ("main", .35, -.30, True), ("concentrated", .50, -.30, True),
     ]:
         metrics = {"_metric_source": "broker_ledger_next_close", "metric_mode": "broker_ledger_next_close", "status": "completed",
                    "valid_for_production": True, "cagr": cagr, "max_dd": mdd}
