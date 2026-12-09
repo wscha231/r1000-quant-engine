@@ -12899,3 +12899,10 @@ price grid and cannot establish future suspensions.
   Bind the coverage and distinct provider IDs from the verified replay in the
   same execution. Verify the bootstrap and lifecycle before using the result,
   and preserve current-session asset checks, writes and readback.
+
+## 2026-12-08 — Preserve the next NYSE close across exchange holidays
+
+- A weekday offset treated January 1 as a fill date and dropped the preceding
+  month-end decision from a valid evaluation window. Resolve the next session
+  through the NYSE calendar and require that calendar for the bridge. Exercise
+  both the helper and the strict preflight across the year boundary.
