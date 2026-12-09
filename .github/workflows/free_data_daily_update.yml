@@ -152,7 +152,7 @@ jobs:
           retention-days: 90
 
   daily_update:
-    if: ${{ github.event_name != 'workflow_dispatch' || (!inputs.managed_refresh && !inputs.managed_benchmark_gap && !inputs.lifecycle_only) }}
+    if: ${{ github.event_name != 'workflow_dispatch' || ((!inputs.managed_refresh && !inputs.managed_benchmark_gap) && !inputs.lifecycle_only) }}
     runs-on: ubuntu-latest
     timeout-minutes: 90
 
