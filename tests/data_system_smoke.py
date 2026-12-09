@@ -125,13 +125,32 @@ def test_sortino_uses_downside_deviation() -> None:
 
 
 def test_price_refresh_splice_keeps_days_the_refresh_missed() -> None:
+    import yahoo_prices
     src = (DS / "collectors" / "yahoo_prices.py").read_text(encoding="utf-8")
-    assert "pd.concat([old[~old.index.isin(new.index)], new]).sort_index()" in src
+    assert "got[t] = splice_tail(old, new)" in src
     idx = pd.date_range("2024-01-01", periods=10, freq="D")
-    old = pd.DataFrame({"Close": range(10)}, index=idx)
+    old = pd.DataFrame({"Close": [float(v) for v in range(10)],
+                        "Adj Close": [float(v) for v in range(10)]}, index=idx)
     new = old.iloc[[5, 6, 7]].copy()                     # refresh stops before the stored end
-    out = pd.concat([old[~old.index.isin(new.index)], new]).sort_index()
+    new["Close"] = [50.0, 60.0, 70.0]
+    out = yahoo_prices.splice_tail(old, new)
     assert out.index.equals(old.index)
+    assert list(out["Close"].iloc[5:8]) == [50.0, 60.0, 70.0], "fresh quotes win on shared days"
+
+
+def test_price_refresh_splice_keeps_stored_quote_over_blank_row() -> None:
+    import yahoo_prices
+    idx = pd.date_range("2024-01-01", periods=10, freq="D")
+    old = pd.DataFrame({"Close": [float(v) for v in range(10)],
+                        "Adj Close": [float(v) for v in range(10)]}, index=idx)
+    nxt = pd.date_range("2024-01-08", periods=5, freq="D")   # 3 shared days + 2 new
+    new = pd.DataFrame({"Close": [7.0, np.nan, 9.0, 10.0, np.nan],
+                        "Adj Close": [7.0, 8.0, np.nan, 10.0, np.nan]}, index=nxt)
+    out = yahoo_prices.splice_tail(old, new)
+    assert out.loc["2024-01-09", "Close"] == 8.0 and out.loc["2024-01-10", "Adj Close"] == 9.0
+    assert out.loc["2024-01-11", "Close"] == 10.0
+    assert pd.Timestamp("2024-01-12") in out.index           # a new blank day is still recorded
+    assert len(yahoo_prices.quoted(out)) == 11
 
 
 def _backtest_module():

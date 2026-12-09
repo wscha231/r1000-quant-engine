@@ -76,6 +76,26 @@ def download(tickers: list[str], start: str, end: str) -> dict[str, pd.DataFrame
     return out
 
 
+def quoted(df: pd.DataFrame) -> pd.Index:
+    """Sessions with a usable price (Close and Adj Close both present), not just a dated row."""
+    ok = df["Close"].notna()
+    if "Adj Close" in df:
+        ok &= df["Adj Close"].notna()
+    return df.index[ok]
+
+
+def splice_tail(old: pd.DataFrame, new: pd.DataFrame) -> pd.DataFrame:
+    """Merge a recent-days refresh into the stored history.
+
+    Fresh rows win on shared days, except a fresh row without a price never
+    overwrites a stored day that has one. Stored days the refresh did not return
+    are kept.
+    """
+    blank_over_quote = new.index.difference(quoted(new)).intersection(quoted(old))
+    new = new.drop(index=blank_over_quote)
+    return pd.concat([old[~old.index.isin(new.index)], new]).sort_index()
+
+
 def needs_full_refetch(old: pd.DataFrame, new: pd.DataFrame, tol: float = 1e-5) -> bool:
     """A split or dividend in the new window re-bases Yahoo's whole adjusted history.
 
@@ -111,11 +131,6 @@ def replacement_problem(old: pd.DataFrame, new: pd.DataFrame | None) -> str:
         return f"starts_late:{new.index.min().date()}>{first.date()}"
     if new.index.max() < last:
         return f"ends_early:{new.index.max().date()}<{last.date()}"
-    def quoted(df):          # sessions with a usable price, not just a dated row
-        ok = df["Close"].notna()
-        if "Adj Close" in df:
-            ok &= df["Adj Close"].notna()
-        return df.index[ok]
     kept = quoted(new).intersection(quoted(old))
     need = len(quoted(old))
     if len(kept) < 0.98 * need:
@@ -148,8 +163,7 @@ def main() -> int:
             else:
                 got[t] = full
             continue
-        # fresh rows win on shared days; stored days the refresh did not return are kept
-        got[t] = pd.concat([old[~old.index.isin(new.index)], new]).sort_index()
+        got[t] = splice_tail(old, new)
     for t, df in got.items():
         df.to_parquet(PRICES / f"{t}.parquet")
     stored = sorted(p.stem for p in PRICES.glob("*.parquet"))
