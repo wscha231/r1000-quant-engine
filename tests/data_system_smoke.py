@@ -96,6 +96,8 @@ def test_price_refresh_keeps_history_when_replacement_is_short() -> None:
     holed = old.drop(old.index[10:20])
     assert yahoo_prices.replacement_problem(old, holed).startswith("missing_sessions")
     assert yahoo_prices.replacement_problem(old, old.iloc[:-5]).startswith("ends_early")
+    blank = old.copy(); blank.loc[blank.index[1:-1], ["Close", "Adj Close"]] = np.nan   # rows kept, quotes gone
+    assert yahoo_prices.replacement_problem(old, blank).startswith("missing_sessions")
 
 
 def test_backtest_exposure_threshold_tolerates_float_error() -> None:

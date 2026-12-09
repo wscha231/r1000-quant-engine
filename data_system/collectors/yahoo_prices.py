@@ -111,8 +111,13 @@ def replacement_problem(old: pd.DataFrame, new: pd.DataFrame | None) -> str:
         return f"starts_late:{new.index.min().date()}>{first.date()}"
     if new.index.max() < last:
         return f"ends_early:{new.index.max().date()}<{last.date()}"
-    kept = new.index.intersection(old.index[old["Close"].notna()])
-    need = int(old["Close"].notna().sum())
+    def quoted(df):          # sessions with a usable price, not just a dated row
+        ok = df["Close"].notna()
+        if "Adj Close" in df:
+            ok &= df["Adj Close"].notna()
+        return df.index[ok]
+    kept = quoted(new).intersection(quoted(old))
+    need = len(quoted(old))
     if len(kept) < 0.98 * need:
         return f"missing_sessions:{need - len(kept)}_of_{need}"
     return ""
