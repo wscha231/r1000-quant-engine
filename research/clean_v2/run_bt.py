@@ -48,6 +48,9 @@ for name in only:
     yr = nv.nav.resample("YE").last(); yr = pd.concat([pd.Series([1.0], index=[nv.index[0]]), yr]).pct_change().dropna()
     out["yearly"] = {str(k.year): round(v, 4) for k, v in yr.items()}
     out["stops"] = len(lg.attrs.get("stops", []))
+    sh = lg.attrs.get("stale_held", [])
+    out["stale_held_days"] = len(sh)                       # held-name days valued at the last price
+    out["stale_held_tickers"] = sorted({t for _, t in sh})
     out["avg_exposure"] = float(nv.exposure.mean()); out["trades"] = int(len(tr))
     out["turnover_per_year"] = float(tr.assign(dw=(tr.w_to - tr.w_from).abs()).dw.sum() / 2 / ((nv.index[-1] - nv.index[0]).days / 365.25))
     res[name] = out

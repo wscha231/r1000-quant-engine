@@ -76,6 +76,27 @@ def download(tickers: list[str], start: str, end: str) -> dict[str, pd.DataFrame
     return out
 
 
+def needs_full_refetch(old: pd.DataFrame, new: pd.DataFrame, tol: float = 1e-5) -> bool:
+    """A split or dividend in the new window re-bases Yahoo's whole adjusted history.
+
+    Compare the overlapping days: if the stored Adj Close (or Close) no longer matches
+    the fresh download, splicing would put a fictitious return at the seam.
+    """
+    if new["Stock Splits"].fillna(0).ne(0).any():
+        return True
+    overlap = old.index.intersection(new.index)
+    if len(overlap) == 0:
+        return True                      # nothing to anchor the splice on
+    for col in ("Adj Close", "Close"):
+        a, b = old.loc[overlap, col].astype(float), new.loc[overlap, col].astype(float)
+        both = a.notna() & b.notna()
+        if not both.any():
+            return True
+        if ((b[both] / a[both] - 1).abs() > tol).any():
+            return True
+    return False
+
+
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--start", default="2018-12-01")
@@ -92,8 +113,7 @@ def main() -> int:
     tail_start = (date.today() - timedelta(days=args.refresh_days)).isoformat()
     for t, new in ({} if args.new_only else download(stale, tail_start, end)).items():
         old = pd.read_parquet(PRICES / f"{t}.parquet")
-        if new["Stock Splits"].fillna(0).ne(0).any():
-            # a new split re-bases Yahoo's whole history: refetch it in full
+        if needs_full_refetch(old, new):
             got.update(download([t], args.start, end))
             continue
         got[t] = pd.concat([old[old.index < new.index.min()], new]).sort_index()

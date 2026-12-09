@@ -89,7 +89,7 @@ def main() -> int:
     m = m.merge(names, left_on="security_key", right_index=True, how="left")
     m.to_csv(OUT, index=False)
     j = h.merge(m[["security_key", "status"]], on="security_key", how="left")
-    j["ok"] = j["status"].isin(["verified", "partial"])
+    j["ok"] = j["status"] == "verified"   # partial can be another issuer (e.g. CoreSite vs Cencora as COR)
     cov = j.groupby("as_of_date").apply(lambda x: pd.Series({
         "holdings": len(x), "holdings_priced": int(x["ok"].sum()),
         "weight_pct": round(x["pct"].sum(), 3), "weight_pct_priced": round(x.loc[x["ok"], "pct"].sum(), 3)}),

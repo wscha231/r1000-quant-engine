@@ -68,6 +68,61 @@ def test_raw_close_undoes_later_splits() -> None:
     assert np.allclose(raw.values, [40.0, 40.0, 10.0, 10.0]), raw.values
 
 
+def test_price_refresh_refetches_when_history_is_rebased() -> None:
+    import yahoo_prices
+    idx = pd.date_range("2024-01-01", periods=4, freq="D")
+    old = pd.DataFrame({"Close": [100.0, 100.0, 100.0, 100.0], "Adj Close": [100.0, 100.0, 100.0, 100.0],
+                        "Stock Splits": 0.0}, index=idx)
+    same = old.iloc[2:].copy()
+    assert not yahoo_prices.needs_full_refetch(old, same)
+    # a $1 dividend after the stored window re-bases earlier Adj Close values
+    rebased = same.copy(); rebased["Adj Close"] = [99.0, 99.0]
+    assert yahoo_prices.needs_full_refetch(old, rebased)
+    split = same.copy(); split["Stock Splits"] = [0.0, 2.0]
+    assert yahoo_prices.needs_full_refetch(old, split)
+    later = pd.DataFrame({"Close": [100.0], "Adj Close": [100.0], "Stock Splits": 0.0},
+                         index=[pd.Timestamp("2024-02-01")])
+    assert yahoo_prices.needs_full_refetch(old, later), "no overlap: cannot anchor the splice"
+
+
+def _backtest_module():
+    import os
+    import tempfile
+    os.environ.setdefault("CLEAN_V2_OUT", tempfile.mkdtemp())
+    sys.path.insert(0, str(ROOT / "research" / "clean_v2"))
+    import bt
+    return bt
+
+
+def test_backtest_breadth_uses_point_in_time_membership() -> None:
+    bt = _backtest_module()
+    idx = pd.bdate_range("2020-01-01", periods=260)
+    up = pd.Series(np.linspace(100, 200, len(idx)), index=idx)
+    down = pd.Series(np.linspace(200, 100, len(idx)), index=idx)
+    h = pd.DataFrame({"ticker": ["AAA", "AAA", "BBB"],
+                      "avail": [idx[0], idx[-10], idx[-10]]})
+    mask = bt.membership_mask(h, idx, ["AAA", "BBB"])
+    assert mask.loc[idx[-11], "AAA"] and not mask.loc[idx[-11], "BBB"]
+    assert mask.loc[idx[-1], "BBB"]
+    A = pd.DataFrame({"AAA": up, "BBB": down, "SPY": up, "HYG": up, "IEF": up})
+    C = A.copy(); C["^VIX"] = 15.0; C["^VIX3M"] = 16.0
+    dgs10 = pd.Series(2.0, index=idx)
+    reg = bt.regime_table(A, C, ["AAA", "BBB"], dgs10, mask)
+    # before BBB joins, only AAA (rising) counts: breadth 100%; a future member must not lower it
+    assert reg.breadth_raw.loc[idx[-11]] == 1.0
+    assert reg.breadth_raw.loc[idx[-1]] == 0.5
+
+
+def test_backtest_keeps_the_move_across_a_missing_price() -> None:
+    A = pd.DataFrame({"X": [100.0, np.nan, 80.0]})
+    r = A.ffill().pct_change(fill_method=None)["X"].fillna(0.0)
+    assert abs((1 + r).prod() - 0.8) < 1e-12
+    src = (ROOT / "research" / "clean_v2" / "bt.py").read_text(encoding="utf-8")
+    assert "R = A.ffill().pct_change(fill_method=None)" in src
+    assert 'm = m[m.status == "verified"]' in src, "partial mappings must stay out of the universe"
+    assert "AS_TRADED.reindex(columns=cols)" in src, "$5 filter must use as-traded prices"
+
+
 def test_public_files_are_small_and_documented() -> None:
     catalog = json.loads((DS / "catalog.json").read_text(encoding="utf-8"))
     ids = {d["id"] for d in catalog["datasets"]}

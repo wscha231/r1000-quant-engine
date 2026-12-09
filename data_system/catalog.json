@@ -39,7 +39,7 @@
       "storage": "public/identifiers/cusip_ticker_map.csv, public/identifiers/quarterly_price_coverage.csv",
       "collector": "collectors/verify_identifiers.py",
       "pit_rule": "Rejects reused tickers (example: ANSS after its 2025 acquisition).",
-      "coverage": "1,186 verified, 2 partial, 39 mismatch, 358 without prices; index weight with verified prices 91.1% (2019-09) to 96.8% (2026-09)",
+      "coverage": "1,186 verified, 2 partial, 39 mismatch, 358 without prices; index weight with verified prices 91.2% (2019-09) to 96.9% (2026-09); partial mappings are excluded",
       "schedule": "after yahoo_prices on N-PORT weeks",
       "status": "active"
     },

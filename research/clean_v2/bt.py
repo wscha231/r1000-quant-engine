@@ -5,6 +5,11 @@ Rules (fixed a priori, not optimized):
   20d median dollar volume >= $20M, >= 260 trading days of history.
 - Signal at month-end close t, trade at close t+1. Regime computed at close d, applied at close d+1.
 - Costs: 10 bps per side stocks, 3 bps ETFs. Returns from Adj Close (total return).
+- Only `verified` CUSIP->ticker mappings enter the universe (`partial` ones can be another issuer).
+- The $5 filter uses the as-traded close (later splits undone), not Yahoo's split-adjusted Close.
+- Regime breadth counts only names that were index members (by filing availability) on that day.
+- A held name with no price on a day keeps its last price; the next valid quote is reconciled
+  against it (no return is dropped). Such held-days are counted and reported.
 """
 from __future__ import annotations
 import json, sys
@@ -17,31 +22,44 @@ DS = REPO / "data_system"
 PRIV = Path(os.environ.get("R1000_PRIVATE_DATA_DIR") or (DS / "private"))
 # Run outputs (NAV, trades) derive from licensed prices: keep them in the private store.
 OUT = Path(os.environ.get("CLEAN_V2_OUT") or (PRIV / "backtest_clean_v2")); OUT.mkdir(parents=True, exist_ok=True)
+AS_TRADED = None   # set by load(): close as traded that day (later splits undone)
 ETFS = ["SPY", "QQQ", "IWB", "RSP", "IEF", "GLD", "BIL", "SHY", "TLT", "HYG", "LQD", "^VIX", "^VIX3M"]
 
 # ---------------------------------------------------------------- data
 def load():
     sys.path.insert(0, str(DS / "collectors"))
     from common import security_key
+    from verify_identifiers import raw_close
     m = pd.read_csv(DS/"public/identifiers/cusip_ticker_map.csv", dtype=str)
-    m = m[m.status.isin(["verified", "partial"])][["security_key", "ticker"]]
+    m = m[m.status == "verified"][["security_key", "ticker"]]
     h = pd.read_csv(DS/"public/iwb_membership/iwb_nport_holdings.csv.gz", dtype={"cusip": str, "isin": str})
     h = h[h.asset_cat == "EC"].copy()
     h["security_key"] = [security_key(c, i) for c, i in zip(h["cusip"], h["isin"])]
     h = h.merge(m, on="security_key")
     h["avail"] = pd.to_datetime(h.available_from_et, utc=True).dt.tz_convert("America/New_York").dt.tz_localize(None).dt.normalize() + pd.Timedelta(days=1)
     tickers = sorted(set(h.ticker) | set(ETFS))
-    adj, close, vol = {}, {}, {}
+    adj, close, vol, raw = {}, {}, {}, {}
     for t in tickers:
         p = PRIV/"prices_yahoo"/f"{t}.parquet"
         if not p.exists(): continue
         df = pd.read_parquet(p)
         if len(df) < 30: continue
         adj[t], close[t], vol[t] = df["Adj Close"], df["Close"], df["Volume"]
+        raw[t] = raw_close(df)
     A = pd.DataFrame(adj).sort_index(); C = pd.DataFrame(close).reindex(A.index); V = pd.DataFrame(vol).reindex(A.index)
-    A = A[A.index >= "2018-12-01"]; C = C.loc[A.index]; V = V.loc[A.index]
+    P = pd.DataFrame(raw).reindex(A.index)
+    A = A[A.index >= "2018-12-01"]; C = C.loc[A.index]; V = V.loc[A.index]; P = P.loc[A.index]
     spy_days = A["SPY"].dropna().index
-    A, C, V = A.loc[spy_days], C.loc[spy_days], V.loc[spy_days]
+    A, C, V, P = A.loc[spy_days], C.loc[spy_days], V.loc[spy_days], P.loc[spy_days]
+    # End on the last complete session: a fresh download can hold SPY's bar before the stocks'.
+    stocks = [c for c in A.columns if c not in ETFS]
+    had = A[stocks].shift(1).notna(); has = A[stocks].notna() & had
+    share = has.sum(axis=1) / had.sum(axis=1).replace(0, np.nan)
+    while len(share) and share.iloc[-1] < 0.95:
+        share = share.iloc[:-1]
+    A, C, V, P = A.loc[share.index], C.loc[share.index], V.loc[share.index], P.loc[share.index]
+    global AS_TRADED
+    AS_TRADED = P                      # as-traded close for price-level rules
     return h, A, C, V
 
 def macro():
@@ -64,6 +82,17 @@ def capped_picks(ranked, keepers, n, sector_of, cap):
         if len(out) == n: break
     return out
 
+def membership_mask(h, index, cols):
+    """True where the column was an index member on that day, by filing availability."""
+    mask = pd.DataFrame(False, index=index, columns=cols)
+    snaps = sorted(h.avail.unique())
+    for k, a in enumerate(snaps):
+        end = snaps[k + 1] if k + 1 < len(snaps) else None
+        rows = (index >= a) & ((index < end) if end is not None else True)
+        names = [c for c in h.loc[h.avail == a, "ticker"].unique() if c in mask.columns]
+        mask.loc[rows, names] = True
+    return mask
+
 def membership_at(h, t):
     av = h[h.avail <= t]
     if av.empty: return set(), pd.Series(dtype=float)
@@ -73,9 +102,11 @@ def membership_at(h, t):
 def stock_scores(A, C, V, members, t):
     i = A.index.get_loc(t)
     if i < 260: return pd.Series(dtype=float)
-    cols = [c for c in members if c in A.columns]
+    cols = sorted(c for c in members if c in A.columns)   # set order varies by process
     a = A[cols].iloc[: i + 1]
-    px = C[cols].iloc[i]; hist = a.notna().sum()
+    if AS_TRADED is None:
+        raise RuntimeError("load() must run first: the $5 filter needs as-traded prices")
+    px = AS_TRADED.reindex(columns=cols).iloc[i]; hist = a.notna().sum()
     dv = (C[cols].iloc[i-19:i+1] * V[cols].iloc[i-19:i+1]).median()
     ok = (px >= 5) & (hist >= 260) & (dv >= 20e6) & a.iloc[-1].notna()
     a = a.loc[:, ok[ok].index]
@@ -88,14 +119,19 @@ def stock_scores(A, C, V, members, t):
     f = pd.DataFrame({"m12": m12, "m6": m6, "hi": hi, "r3": r3}).dropna()
     r = f.rank(pct=True)
     score = 0.35*r.m12 + 0.25*r.m6 + 0.25*r.hi + 0.15*r.r3
-    return score.sort_values(ascending=False)
+    order = sorted(score.index, key=lambda t: (-score[t], t))   # ties broken by ticker
+    return score.reindex(order)
 
-def regime_table(A, C, univ_cols, dgs10):
+def regime_table(A, C, univ_cols, dgs10, member_mask=None):
     spy = A["SPY"]; sma200 = spy.rolling(200).mean(); sma50 = spy.rolling(50).mean()
     s = pd.DataFrame(index=A.index)
     s["trend"] = np.where(spy > sma200, 1, -1)
     s["cross"] = np.where(sma50 > sma200, 1, -1)
-    above = (A[univ_cols] > A[univ_cols].rolling(200).mean()).sum(axis=1) / A[univ_cols].rolling(200).mean().notna().sum(axis=1)
+    if member_mask is None:
+        raise ValueError("regime breadth needs a point-in-time membership mask")
+    px = A[univ_cols]; ma = px.rolling(200).mean()
+    live = member_mask.reindex(index=A.index, columns=univ_cols).fillna(False).astype(bool) & ma.notna() & px.notna()
+    above = ((px > ma) & live).sum(axis=1) / live.sum(axis=1).replace(0, np.nan)
     s["breadth"] = np.select([above > 0.60, above < 0.40], [1, -1], 0)
     vix = C["^VIX"].ffill(); term = (C["^VIX"] / C["^VIX3M"]).ffill()
     s["vix"] = np.select([vix < 20, vix > 30], [1, -1], 0) + np.where(term > 1.0, -1, 0)
@@ -128,9 +164,9 @@ def defensive_pick(A, i):
 
 class Regime:
     """Equity exposure in [0, cap]. mode: none | score | v1 | fast."""
-    def __init__(self, mode, A, C, univ_cols, dgs10, vol_target=None, cap=1.0):
+    def __init__(self, mode, A, C, univ_cols, dgs10, vol_target=None, cap=1.0, member_mask=None):
         self.mode, self.A, self.cap, self.vol_target = mode, A, cap, vol_target
-        self.reg = regime_table(A, C, univ_cols, dgs10) if mode != "none" else None
+        self.reg = regime_table(A, C, univ_cols, dgs10, member_mask) if mode != "none" else None
         spy = A["SPY"]; self.spy = spy
         self.sma200, self.sma50, self.sma20 = spy.rolling(200).mean(), spy.rolling(50).mean(), spy.rolling(20).mean()
         self.hi20 = spy.rolling(20).max(); self.r10 = spy / spy.shift(10) - 1; self.r20 = spy / spy.shift(20) - 1
@@ -169,10 +205,13 @@ def run(h, A, C, V, dgs10, *, n=20, keep=40, regime="none", vol_target=None, lev
     days = A.index[A.index >= start]
     sector_of = sectors() if sector_cap else {}
     univ_cols = sorted(set(h.ticker) & set(A.columns))
-    RG = Regime(regime, A, C, univ_cols, dgs10, vol_target=vol_target, cap=lev_attack)
+    mask = membership_mask(h, A.index, univ_cols) if regime != "none" else None
+    RG = Regime(regime, A, C, univ_cols, dgs10, vol_target=vol_target, cap=lev_attack, member_mask=mask)
     month_end = set(pd.Series(days, index=days).groupby([days.year, days.month]).max())
     week_end = set(pd.Series(days, index=days).groupby([days.isocalendar().year, days.isocalendar().week]).max())
-    R = A.pct_change(fill_method=None)
+    # A missing bar keeps the last price, so the next valid quote carries the full move.
+    R = A.ffill().pct_change(fill_method=None)
+    stale_held = []
     bil_r = R["BIL"].fillna(0)
     w = pd.Series(dtype=float); nav = 1.0; nav_peak = 1.0; navs, logs, trades, stops = [], [], [], []
     picks_w = pd.Series(dtype=float)          # equity sleeve weights (sum 1)
@@ -181,7 +220,9 @@ def run(h, A, C, V, dgs10, *, n=20, keep=40, regime="none", vol_target=None, lev
     for k, d in enumerate(days):
         i = A.index.get_loc(d)
         if len(w):
-            r = R.iloc[i].reindex(w.index).fillna(0.0)
+            gap = [t for t in w.index if abs(w[t]) > 1e-12 and not np.isfinite(A[t].iloc[i])]
+            stale_held.extend((d, t) for t in gap)
+            r = R.iloc[i].reindex(w.index).fillna(0.0)   # NaN only before a name's first price
             v = w * (1 + r)
             debt = max(w.sum() - 1.0, 0.0) * (1 + bil_r.iloc[i] + margin_spread / 252)
             cash = max(1.0 - w.sum(), 0.0)
@@ -238,6 +279,7 @@ def run(h, A, C, V, dgs10, *, n=20, keep=40, regime="none", vol_target=None, lev
     nv = pd.DataFrame(navs, columns=["date", "nav", "gross", "exposure"]).set_index("date")
     tr = pd.DataFrame(trades, columns=["date", "ticker", "w_from", "w_to"])
     lg = pd.DataFrame(logs); lg.attrs["stops"] = stops; lg.attrs["final_w"] = w.copy()
+    lg.attrs["stale_held"] = stale_held
     return nv, tr, lg, RG.reg
 
 def metrics(nav, bench):
