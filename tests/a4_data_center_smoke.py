@@ -657,11 +657,11 @@ class A1PriceMonitorTests(unittest.TestCase):
         debit = dict(quota, active_seconds=managed.JOB_RESERVATION_SECONDS, dispatches=1)
         control["opening_usage"] = {key:original["opening_usage"][key]+debit[key] for key in debit}
 
-        def groups(day, head, stamp, index):
+        def groups(day, head, stamp, index, cohort=observed):
             cap, result = a1_prices.capture, []
             end = (datetime.fromisoformat(day)+timedelta(days=1)).date().isoformat()
-            for offset in range(0, len(observed), cap.GROUP_SIZE):
-                members = sorted(observed)[offset:offset+cap.GROUP_SIZE]
+            for offset in range(0, len(cohort), cap.GROUP_SIZE):
+                members = sorted(cohort)[offset:offset+cap.GROUP_SIZE]
                 bars = {}
                 for name in members:
                     price = f["bundle"]["prices"][name]["close"][index]
@@ -803,6 +803,7 @@ class A1PriceMonitorTests(unittest.TestCase):
             control,bootstrap,self.source["session"],lambda:a1_prices.timestamp(run["updated_at"])+timedelta(days=1),
             read_artifact=lambda _aid:reviewed_archive)
         f["put_reviewed"] = put
+        f["reviewed_groups"] = groups
         self.seal_reviewed_current_fixture(f)
         f["reads"].clear()
         f["client"].reset_mock()
@@ -840,6 +841,148 @@ class A1PriceMonitorTests(unittest.TestCase):
         public = json.dumps(result)
         for private in (*f["ids"].values(), "fixture-owner", "PRIVATE_SOURCE_MARKER", '"prices"'):
             self.assertNotIn(private,public)
+
+    def recovery_fixture(self):
+        from tools import alpaca_sip_managed_refresh as managed
+        from tools import reconcile_a1_managed_close as reconciliation
+
+        f = self.reviewed_current_fixture()
+        terminal = f["source"]
+        session = terminal["session"]
+        observed = sorted(terminal["coverage_updates"])
+        carried, fresh = observed[:524], observed[524:]
+        carried_head = "7" * 40
+        carried_at, fresh_at = "2026-11-18T00:30:00Z", "2026-11-18T01:15:00Z"
+        build_groups = f["reviewed_groups"]
+        prior_groups = build_groups(session, carried_head, carried_at, -1, carried)
+        for group in prior_groups:
+            group.update(raw_archived_by_utc=group["collection_finished_at"],
+                         collection_started_at=None, collection_finished_at=None)
+        new_groups = build_groups(session, f["source_head"], fresh_at, -1, fresh)
+        spec = dict(schema="a1-managed-same-session-recovery-v1", failed_artifact_id=91,
+                    failed_artifact_sha256="7"*64, failed_meter_sha256="8"*64,
+                    retained_manifest=f["put_reviewed"]([g["objects"] for g in prior_groups]))
+        for key in ("failed_control", "failed_reservation", "failed_checkpoint"):
+            spec[key] = f["put_reviewed"]({"fixture": key})
+        binding = dict(schema=spec["schema"], specification_sha256=managed.sha(spec),
+            retained_manifest_sha256=spec["retained_manifest"]["sha256"],
+            failed_run=dict(run_id=17, run_attempt=1, source_sha=carried_head),
+            recovery_run=dict(run_id=1, run_attempt=1, source_sha=f["source_head"]),
+            official_nontrading=2, retained_prices=524, fresh_prices=82, price_rows=1212,
+            retained_groups=len(prior_groups), benchmark_session=session)
+        terminal.update(same_session_recovery=binding, reused=carried, receipts=prior_groups + new_groups)
+        f["source_control"]["same_session_recovery"] = spec
+
+        def seal(*, hosted_binding=binding):
+            self.seal_reviewed_current_fixture(f)
+            if hasattr(reconciliation, "same_session_spec"):
+                # Match the Source OWNER packet used once the recovery verifier is integrated.
+                comment = f["observations"]["/issues/comments/20"]
+                grant = json.loads(comment["body"].removeprefix(managed.TAG))
+                grant["same_session_recovery_sha256"] = managed.sha(spec)
+                comment["body"] = managed.TAG+encoded(grant).decode()
+            self.seal_current_hosted_proof(f, result_changes={
+                "session_coverage": dict(execution_scoped=608, current=606, held=0, pending=0,
+                                         official_nontrading=2),
+                "same_session_recovery": hosted_binding})
+
+        def verify(drive, gh, control, bootstrap, checkpoint, *, read_artifact):
+            # The Source recovery entry point is supplied by its own change.
+            # Exercise the real archive verifier for both origins in this adapter test.
+            self.assertIs(drive, f["drive"])
+            self.assertTrue(bootstrap)
+            self.assertEqual(control["same_session_recovery"], spec)
+            self.assertEqual(gh("repos/"+a1_prices.REPOSITORY+"/actions/runs/1")["head_sha"], f["source_head"])
+
+            def read(ref):
+                return managed.private_bytes(drive, f["ids"]["data"], ref, 2_000_000)
+
+            boundary = f["recovery_group_count"]
+            for groups, members, head, start, end in (
+                (checkpoint["receipts"][:boundary], carried, carried_head,
+                 "2026-11-18T00:00:00Z", "2026-11-18T00:59:00Z"),
+                (checkpoint["receipts"][boundary:], fresh, f["source_head"],
+                 "2026-11-18T01:00:00Z", checkpoint["completed_at"]),
+            ):
+                for group in groups:
+                    archived = group.get("raw_archived_by_utc")
+                    first = a1_prices.timestamp(archived or group["collection_started_at"])
+                    last = a1_prices.timestamp(archived or group["collection_finished_at"])
+                    if not a1_prices.timestamp(start) <= first <= last <= a1_prices.timestamp(end):
+                        raise ValueError("SOURCE_ORIGIN_CLOCK")
+                origin = dict(session=session, source_sha=head, receipts=groups, rows=2*len(members),
+                              coverage_updates=dict.fromkeys(members, session))
+                self.assertEqual(reconciliation.replay_groups(origin, control, read), 2*len(members))
+            return checkpoint["same_session_recovery"]
+
+        f.update(recovery_seal=seal, recovery_verifier=verify, recovery_group_count=len(prior_groups),
+                 recovery_build_groups=build_groups)
+        seal()
+        return f
+
+    def test_same_session_recovery_checks_both_origins_and_publishes_bound_ack(self):
+        from tools import reconcile_a1_managed_close as reconciliation
+
+        f = self.recovery_fixture()
+        with patch.object(reconciliation, "verify_same_session_recovery_receipt",
+                          side_effect=f["recovery_verifier"], create=True) as verify:
+            result = self.consume_current_fixture(f)
+        self.assertEqual(verify.call_count, 2)
+        self.assertTrue(result["current_price_consumer_ack"])
+        self.assertEqual(set(result["breadth_symbols"].values()), {604})
+        self.assertEqual(result["relative_strength_horizons"], [1, 5, 20])
+        self.assertEqual(result["source_same_session_recovery_sha256"],
+                         digest(encoded(f["source"]["same_session_recovery"])))
+        self.assertEqual(len(f["writes"]), 1)
+
+        terminal = f["source"]
+        with self.assertRaisesRegex(ValueError, "A4_A1_CHECKPOINT_SCOPE"):
+            a1_prices.evaluate(f["bundle"], terminal, self.cutoff-timedelta(days=1), nontrading=("S0", "S1"))
+        archive = a1_prices.evaluate(f["bundle"], terminal, self.cutoff+timedelta(days=1), nontrading=("S0", "S1"))
+        self.assertEqual(archive["purpose"], "PRIVATE_RESEARCH_ONLY")
+        self.assertEqual(archive["benchmark"]["status"], "DELAYED_COMMON_SESSION")
+        self.assertNotIn("current_price_consumer_ack", archive)
+
+    def test_same_session_recovery_origin_or_completion_failures_publish_nothing(self):
+        from tools import reconcile_a1_managed_close as reconciliation
+
+        for case, reason in (("other_date", "A1_CLOSE_GROUP_SCOPE"),
+                             ("duplicate", "A1_CLOSE_GROUP_SCOPE"),
+                             ("missing", "A1_CLOSE_PRICE_COVERAGE"),
+                             ("late_group", "SOURCE_ORIGIN_CLOCK"),
+                             ("hosted_mismatch", "A4_A1_RECOVERY_BINDING"),
+                             ("hosted_changed", "A4_A1_RECOVERY_BINDING")):
+            with self.subTest(case=case):
+                f = self.recovery_fixture()
+                groups = f["source"]["receipts"]
+                split = f["recovery_group_count"]
+                if case == "other_date":
+                    members = groups[0]["capture_membership_hint"]["symbols"]
+                    stamp = groups[0]["raw_archived_by_utc"]
+                    groups[0] = f["recovery_build_groups"](
+                        "2026-11-16", "7"*40, stamp, -1, members)[0]
+                elif case == "duplicate":
+                    groups[1] = groups[0]
+                elif case == "missing":
+                    del groups[split-1]
+                    f["recovery_group_count"] -= 1
+                elif case == "late_group":
+                    groups[0]["raw_archived_by_utc"] = "2026-11-18T01:00:01Z"
+                if case == "hosted_mismatch":
+                    f["recovery_seal"](hosted_binding={"failed_run_id": 19})
+                else:
+                    f["recovery_seal"]()
+
+                def clock():
+                    if case == "hosted_changed":
+                        f["recovery_seal"](hosted_binding={"failed_run_id": 19})
+                    return self.cutoff
+
+                with patch.object(reconciliation, "verify_same_session_recovery_receipt",
+                                  side_effect=f["recovery_verifier"], create=True):
+                    with self.assertRaisesRegex(ValueError, reason):
+                        self.consume_current_fixture(f, clock=clock)
+                self.assertEqual(f["writes"], [])
 
     def test_reviewed_current_actual_helper_failures_publish_nothing(self):
         reasons = {"supplier_tamper":"MANAGED_OBJECT_HASH", "late_lifecycle":"MANAGED_REVIEWED_CLOSE_EXPIRY",
