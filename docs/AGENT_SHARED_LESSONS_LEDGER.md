@@ -9071,6 +9071,18 @@ also executed against immutable canonical1bb modules outside Source. No private
 evidence normalization or production overwrite was used for that reproduction.
 
 
+### 2026-12-06 — Classify truncated public responses within existing retry limits
+
+- IncompleteRead is an HTTPException, not an OSError. Include that specific
+  response-read failure in the existing bounded transport retry path; never
+  concatenate its partial bytes into a later successful response.
+- Preserve attempt count, response-byte ceilings, conditional requests and
+  non-retryable HTTP/contract failures. Exhaustion remains TRANSPORT_ERROR,
+  with existing BLOCKED/STALE_RETAINED and PARTIAL policy unchanged.
+- Code/test changes invalidate the external HYBRID_AUTO deployed-code pins.
+  Prepare owner rebind evidence; do not rewrite profiles, historical proofs
+  or time budgets to make old authorization fit new bytes.
+
 ## 2026-10-25 — Validate registered long-history tests in their actual sparse tree
 
 The original786 workflow offline command fails at load_tests before Source or
