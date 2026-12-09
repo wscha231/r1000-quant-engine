@@ -58,12 +58,17 @@ class LifecycleTest(unittest.TestCase):
 
     def test_resume_ignores_broken_newest_capture(self):
         import hashlib
+        import json
         digest = hashlib.sha256(b"old").hexdigest()
-        old = "2026-12-07_1-1_" + digest + ".json"
-        new = "2026-12-08_2-1_" + "0" * 64 + ".json"
-        listing = "\n".join([old, old + ".ok", new, new + ".ok"]).encode()
-        with patch.object(m, "remote", side_effect=[b"", listing, b"broken", digest.encode(), b"old"]):
-            self.assertEqual(m.committed_dates("remote", verify_latest=True), {date(2026, 12, 7)})
+        md5 = hashlib.md5(b"old").hexdigest()
+        old = f"2026-12-01_2026-12-07_1-1_{digest}_{md5}.json"
+        new = old.replace("12-07", "12-08")
+        items = {old: b"old", old + ".ok": ("nasdaq_ipo/" + old).encode(),
+                 new: b"old", new + ".ok": b"broken"}
+        listing = json.dumps([{"Name": n, "Hashes": {"md5": hashlib.md5(v).hexdigest()}}
+                              for n, v in items.items()]).encode()
+        with patch.object(m, "remote", side_effect=[b"", listing, b"old"]):
+            self.assertEqual(m.committed_dates("root/nasdaq_ipo", verify_latest=True), {date(2026, 12, 7)})
 
     def test_failed_provider_does_not_stop_healthy_history(self):
         gate = dict(ready=True, calendar="NYSE", session_date=str(self.end),

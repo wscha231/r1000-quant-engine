@@ -162,7 +162,8 @@ def archive(source, start, end, cutoff, folder, tag, work):
                "use": "retrospective_reference_only", "records": records}
     raw = json.dumps(payload, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode()
     digest = hashlib.sha256(raw).hexdigest()
-    name = f"{end.isoformat()}_{tag}_{digest}.json"
+    md5 = hashlib.md5(raw, usedforsecurity=False).hexdigest()
+    name = f"{start}_{end}_{tag}_{digest}_{md5}.json"
     path = work / name
     path.write_bytes(raw)
     target = f"{folder}/{name}"
@@ -171,27 +172,46 @@ def archive(source, start, end, cutoff, folder, tag, work):
         raise ValueError("drive_readback_mismatch")
     # A separate commit marker is written only after verifying the payload.
     marker = work / (name + ".ok")
-    marker.write_text(digest, encoding="ascii")
+    binding = f"{source}/{name}".encode("ascii")
+    marker.write_bytes(binding)
     remote("copyto", "--immutable", str(marker), target + ".ok")
-    if remote("cat", target + ".ok").decode() != digest:
+    if remote("cat", target + ".ok") != binding:
         raise ValueError("drive_marker_mismatch")
     return {"rows": len(records), "from": start.isoformat(), "through": end.isoformat(), "sha256": digest}
 
 
 def committed_dates(folder, *, verify_latest=False):
     remote("mkdir", folder)
-    names = set(remote("lsf", "--files-only", folder).decode().splitlines())
-    markers = sorted(n for n in names if n.removesuffix(".ok") in names and
-                     re.fullmatch(r"\d{4}-\d{2}-\d{2}_\d+-\d+_[0-9a-f]{64}\.json\.ok", n))
-    if verify_latest:
-        for marker in reversed(markers):
-            name = marker.removesuffix(".ok")
-            digest = name.removesuffix(".json").rsplit("_", 1)[1]
-            if (remote("cat", folder + "/" + marker) == digest.encode() and
-                    hashlib.sha256(remote("cat", folder + "/" + name)).hexdigest() == digest):
-                return {iso_day(name[:10])}
-        return set()
-    return {iso_day(name[:10]) for name in markers}
+    inventory = json.loads(remote("lsjson", "--files-only", "--hash", folder))
+    checksums = {entry["Name"]: {algo.lower(): value for algo, value in
+                 (entry.get("Hashes") or {}).items()}.get("md5") for entry in inventory}
+    source = folder.rsplit("/", 1)[-1]
+    verified = []
+    for marker in checksums:
+        name = marker.removesuffix(".ok")
+        match = re.fullmatch(r"(\d{4}-\d{2}-\d{2})_(\d{4}-\d{2}-\d{2})_\d+-\d+_([0-9a-f]{64})_([0-9a-f]{32})\.json", name)
+        if name == marker or not match:
+            continue
+        first, last, digest, md5 = match.groups()
+        binding = f"{source}/{name}".encode("ascii")
+        if (checksums.get(name) != md5 or
+                checksums[marker] != hashlib.md5(binding, usedforsecurity=False).hexdigest()):
+            continue
+        start, end = iso_day(first), iso_day(last)
+        if start > end:
+            continue
+        if not verify_latest:
+            first_day = max(date(2016, 12, 9), end.replace(day=1))
+            last_day = min(BASELINE, end.replace(day=calendar.monthrange(end.year, end.month)[1]))
+            if (start, end) != (first_day, last_day):
+                continue
+        verified.append((end, name, digest))
+    if not verify_latest:
+        return {end for end, _, _ in verified}
+    for end, name, digest in sorted(verified, reverse=True):
+        if hashlib.sha256(remote("cat", folder + "/" + name)).hexdigest() == digest:
+            return {end}
+    return set()
 
 
 def next_historical_month(done):

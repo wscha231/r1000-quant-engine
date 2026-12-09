@@ -100,7 +100,7 @@ jobs:
   managed_a1_refresh:
     name: Managed A1 private OHLCV refresh
     if: >-
-      github.ref == 'refs/heads/master' &&
+      github.ref == 'refs/heads/master' && !inputs.lifecycle_only &&
       ((github.event_name == 'workflow_dispatch' && inputs.managed_benchmark_gap && !inputs.managed_refresh) ||
        (vars.A1_MANAGED_OHLCV_ENABLED == 'true' &&
         (github.event_name == 'schedule' ||
