@@ -237,6 +237,27 @@ def test_backtest_defer_freezes_every_unquoted_holding() -> None:
     assert out3["X"] == 0.5 and "Y" not in out3 and abs(out3["Z"] - 0.5) < 1e-12   # X waits; Z fills the rest
 
 
+def test_backtest_month_end_stop_still_sells() -> None:
+    bt = _backtest_module()
+    idx = pd.bdate_range("2020-01-01", periods=320)
+    A = pd.DataFrame({t: np.linspace(50, 100, len(idx)) for t in ["SPY", "BIL", "IEF", "GLD", "HYG", "X", "Y"]},
+                     index=idx)
+    A["X"] = np.linspace(50, 400, len(idx))             # X ranks first by a wide margin
+    ends = [d for d in idx[262:] if d.month != (d + pd.offsets.BDay(1)).month]
+    sig = ends[1]                                       # X is held since the first signal
+    exe = idx[idx.get_loc(sig) + 1]
+    A.loc[sig:, "X"] = A.loc[idx[idx.get_loc(sig) - 1], "X"] * 0.7   # -30% at the month-end close
+    C = A.copy(); C["^VIX"] = 15.0; C["^VIX3M"] = 16.0
+    V = pd.DataFrame(1e7, index=idx, columns=A.columns)
+    bt.AS_TRADED = C
+    h = pd.DataFrame({"ticker": ["X", "Y"], "avail": [idx[0], idx[0]], "pct": [1.0, 1.0]})
+    nv, tr, lg, _ = bt.run(h, A, C, V, pd.Series(2.0, index=idx), n=1, keep=2, stop=0.2,
+                           start=str(idx[255].date()))
+    assert (sig, "X") in lg.attrs["stops"], lg.attrs["stops"]
+    sold = tr[(tr.date == exe) & (tr.ticker == "X") & (tr.w_to < tr.w_from)]
+    assert len(sold) and sold.w_to.iloc[0] == 0.0, tr[tr.date == exe]
+
+
 def test_public_files_are_small_and_documented() -> None:
     catalog = json.loads((DS / "catalog.json").read_text(encoding="utf-8"))
     ids = {d["id"] for d in catalog["datasets"]}

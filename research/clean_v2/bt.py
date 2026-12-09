@@ -291,15 +291,18 @@ def run(h, A, C, V, dgs10, *, n=20, keep=40, regime="none", vol_target=None, lev
             members, _ = membership_at(h, d)
             sc = stock_scores(A, C, V, members, d)
             if len(sc):
+                # a stop fired at today's close still sells tomorrow: that name sits out this
+                # month's selection; stops from earlier in the month expire here as before
+                fresh = {t for t in stopped if (d, t) in stops}
                 held = [t for t in picks_w.index if t in sc.index and t not in stopped]
                 rank = {t: r for r, t in enumerate(sc.index)}
                 keepers = sorted([t for t in held if rank[t] < keep], key=rank.get)
-                picks = capped_picks(list(sc.index), keepers, n, sector_of, sector_cap)
+                picks = capped_picks([t for t in sc.index if t not in fresh], keepers, n, sector_of, sector_cap)
                 if weight == "score":
                     s_ = sc.reindex(picks); s_ = s_ - s_.min() + 0.05; picks_w = s_ / s_.sum()
                 else:
                     picks_w = pd.Series(1.0 / len(picks), index=picks)
-                stopped = set(); pend = True
+                stopped = fresh; pend = True
                 logs.append({"date": d, "universe": len(sc), "picks": ",".join(picks)})
         e_new = RG.exposure(d, i, R, picks_w.index, nav / nav_peak - 1, d in week_end)
         da = defensive_pick(A, i) if e_new < 1 else def_asset
