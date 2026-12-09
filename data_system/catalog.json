@@ -1,0 +1,178 @@
+{
+  "schema": "r1000-data-system-catalog-v1",
+  "updated": "2026-12-09",
+  "storage_rule": {
+    "public": "Committed under data_system/public/. Only public-domain or openly licensed data: SEC filings, U.S. government statistics, OpenFIGI identifiers, and identifiers derived from them.",
+    "private": "Licensed or terms-restricted data (Yahoo prices, Cboe VIX, ICE BofA spreads, Chicago Fed indexes). Never committed to this public repository. Location: R1000_PRIVATE_DATA_DIR (default data_system/private/, git-ignored). Shared copy: private store chosen by the owner (see README).",
+    "receipts": "Every collector writes counts, dates and hashes to data_system/public/status.json, including for private datasets (no values)."
+  },
+  "datasets": [
+    {
+      "id": "sec_iwb_nport_membership",
+      "what": "Russell 1000 membership and weights: every iShares IWB holding per quarter (CUSIP, ISIN, name, value, shares, weight).",
+      "source": "SEC EDGAR NPORT-P filings, iShares Trust series S000004347",
+      "license": "public (SEC filing)",
+      "storage": "public/iwb_membership/iwb_nport_holdings.csv.gz",
+      "collector": "collectors/sec_iwb_membership.py",
+      "pit_rule": "Usable from available_from_et (EDGAR acceptance time), about 55-60 days after as_of_date. Never use as_of_date as the availability time.",
+      "coverage": "29 quarters, as_of 2019-09-30 .. 2026-09-30; about 1,000 equity holdings per quarter; 1,585 distinct equity securities (CUSIP, or ISIN for foreign issuers reported with CUSIP 000000000)",
+      "schedule": "weekly check, Monday 09:00 KST; new filing expected around late Feb, May, Aug, Nov",
+      "status": "active"
+    },
+    {
+      "id": "openfigi_cusip_candidates",
+      "what": "Candidate tickers per security_key (CUSIP, or ISIN:<isin> for foreign issuers). U.S. listing first; for delisted issuers the U.S. root recovered from foreign listings.",
+      "source": "OpenFIGI mapping API",
+      "license": "public (open symbology)",
+      "storage": "public/identifiers/openfigi_cusip_raw.json, public/identifiers/cusip_candidates.csv",
+      "collector": "collectors/openfigi_cusip_map.py",
+      "pit_rule": "Identifiers only. A candidate is not trusted until verified by price.",
+      "coverage": "1,585 securities: 1,156 U.S. listing, 276 foreign-root, 153 unmapped",
+      "schedule": "after each new N-PORT quarter (new CUSIPs only)",
+      "status": "active"
+    },
+    {
+      "id": "cusip_ticker_map",
+      "what": "Price-verified CUSIP -> ticker map and quarterly share of index weight that has verified prices.",
+      "source": "derived: N-PORT implied price (value/shares) vs Yahoo unadjusted close, +-5% in >= 80% of quarters",
+      "license": "public (derived identifiers, no prices)",
+      "storage": "public/identifiers/cusip_ticker_map.csv, public/identifiers/quarterly_price_coverage.csv",
+      "collector": "collectors/verify_identifiers.py",
+      "pit_rule": "Rejects reused tickers (example: ANSS after its 2025 acquisition).",
+      "coverage": "1,186 verified, 2 partial, 39 mismatch, 358 without prices; index weight with verified prices 91.2% (2019-09) to 96.9% (2026-09); partial mappings are excluded",
+      "schedule": "after yahoo_prices on N-PORT weeks",
+      "status": "active"
+    },
+    {
+      "id": "sec_company_profile",
+      "what": "Ticker -> SEC CIK, SIC code and description, Fama-French 12 sector.",
+      "source": "SEC company_tickers.json and data.sec.gov submissions",
+      "license": "public (SEC)",
+      "storage": "public/identifiers/sec_company_profile.csv",
+      "collector": "collectors/sec_company_profile.py",
+      "pit_rule": "Current SIC treated as a static label (codes rarely change).",
+      "coverage": "1,161 tickers, 1,157 with SIC",
+      "schedule": "after verify_identifiers on N-PORT weeks",
+      "status": "active"
+    },
+    {
+      "id": "yahoo_prices_private",
+      "what": "Daily OHLCV, dividends and splits for the R1000 universe (2018-12 onward) plus benchmarks: SPY, QQQ, RSP, IWB, sector ETFs, factor ETFs, HYG/LQD/IEF/TLT/SHY/BIL/TIP, GLD, UUP, ^VIX, ^VIX3M.",
+      "source": "Yahoo Finance via yfinance",
+      "license": "private research use only; not redistributable",
+      "storage": "PRIVATE/prices_yahoo/<ticker>.parquet",
+      "collector": "collectors/yahoo_prices.py",
+      "pit_rule": "Bar t is known at 16:00 ET on t. Close is split-adjusted by Yahoo: undo later splits for the price traded on t. Decisions on close t execute at close t+1.",
+      "coverage": "about 1,230 tickers with history; issuers delisted before the download are missing (about 9% of index weight in 2019, about 3% in 2026). Covered-universe return exceeds IWB by about 0.6 pp a year (survivorship).",
+      "known_gaps": "Delisted names (SIVB, FRC, ATVI, ABMD, ...). Yahoo keeps only 1-2 rows for some 2026 delistings (AES, EA, AVB, LEG).",
+      "schedule": "every U.S. trading day, 07:30 KST (Tue-Sat), re-fetching the last 7 days",
+      "status": "active"
+    },
+    {
+      "id": "fred_macro",
+      "what": "Rates, curve, breakevens, Fed balance sheet, TGA, reserves, M2, dollar, claims, payrolls, CPI, PCE, industrial production, retail sales; private: RRP, Sahm, NFCI, STLFSI, HY/IG OAS, VIXCLS.",
+      "source": "FRED fredgraph.csv (current vintage)",
+      "license": "per series: public (U.S. government) or private (third party)",
+      "storage": "public/macro_fred/<id>.csv for public series; PRIVATE/macro_fred/<id>.csv otherwise",
+      "collector": "collectors/fred_macro.py",
+      "pit_rule": "Daily market series: date + 1 business day. Weekly claims: Thursday release for the prior week. Monthly CPI/payrolls: about 2-6 weeks after the month and revised: use with lag or ALFRED vintages. ICE spreads on FRED only cover the last 3 years: use HYG/IEF and LQD/IEF price ratios for history.",
+      "coverage": "33 series",
+      "schedule": "daily 08:00 KST; weekly series Friday; monthly series after release",
+      "status": "active"
+    }
+  ],
+  "existing_system_datasets": [
+    {
+      "id": "sec_companyfacts_bulk",
+      "where": "Drive data_raw/free/sec/companyfacts.zip",
+      "collector": "free_data_daily_update workflow (sec_companyfacts=true)",
+      "status": "stale: 2026-06-16 snapshot (DATA_AUDIT_20261206)",
+      "pit_rule": "use the filed date of each fact"
+    },
+    {
+      "id": "sec_fsds_quarterly",
+      "where": "Drive cache_fsds",
+      "status": "through 2026q1"
+    },
+    {
+      "id": "sec_form4_insider",
+      "where": "Drive",
+      "collector": "sec_form4_daily_refresh workflow",
+      "status": "current (12/05)"
+    },
+    {
+      "id": "sec_13f",
+      "where": "Drive",
+      "status": "partial; 2026Q3 parse coverage 14.7%"
+    },
+    {
+      "id": "etf_nport_holdings_multi",
+      "where": "Drive",
+      "collector": "tools/build_etf_nport_history.py (PR #876 fixes)",
+      "status": "current (12/02)"
+    },
+    {
+      "id": "earnings_estimates",
+      "where": "Drive",
+      "status": "broken since 10/29; no point-in-time history before collection began"
+    },
+    {
+      "id": "a4_primary_macro",
+      "where": "Drive research/macro_technical_evidence/v1",
+      "status": "daily to 12/05; hash blobs, not engine tables"
+    },
+    {
+      "id": "alfred_long_history",
+      "where": "Drive long-history-v1",
+      "status": "partial"
+    },
+    {
+      "id": "alpaca_sip_managed_ohlcv",
+      "where": "Drive",
+      "status": "80 ledger names; gated by Source approval"
+    },
+    {
+      "id": "legacy_price_cache",
+      "where": "Drive cache_prices",
+      "status": "993 tickers from 2016, common end 2026-07-02, no delisted names"
+    }
+  ],
+  "wanted_next": [
+    {
+      "id": "sec_8k_earnings_dates",
+      "what": "Point-in-time earnings release dates from 8-K Item 2.02 in data.sec.gov submissions JSON",
+      "cost": "free",
+      "priority": 1
+    },
+    {
+      "id": "sec_companyfacts_pit_panel",
+      "what": "Quarterly fundamentals keyed by filed date (refresh companyfacts first)",
+      "cost": "free",
+      "priority": 1
+    },
+    {
+      "id": "finra_short_interest",
+      "what": "Bi-monthly short interest",
+      "cost": "free",
+      "priority": 2
+    },
+    {
+      "id": "cftc_cot",
+      "what": "Futures positioning (S&P, Nasdaq, Treasuries)",
+      "cost": "free",
+      "priority": 3
+    },
+    {
+      "id": "delisted_prices",
+      "what": "Survivorship-free daily prices for delisted issuers",
+      "cost": "paid (about USD 20-50 per month: EODHD, Norgate, Nasdaq Data Link/Sharadar)",
+      "priority": 1
+    },
+    {
+      "id": "pit_estimates",
+      "what": "Historical consensus EPS/revenue estimates as of each date",
+      "cost": "paid; free path is forward collection only",
+      "priority": 2
+    }
+  ]
+}

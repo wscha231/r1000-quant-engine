@@ -1,9 +1,35 @@
 # Agent Shared Lessons Ledger
 
-### 2026-12-09 — Previous-close listing evidence
+### 2026-12-07 — Resolve ETFs as trust series before reading N-PORT holdings
 
-- SEC Form 25 filing dates include after-close acceptances. Check the acceptance clock for the cutoff session and revisit that date on the next overlapping pass.
-- A private source watermark advances only after reading back the uploaded payload. IPO pricing, trading suspension and corporate-action process dates remain separate from executable prices and settlements.
+- The scheduled ETF holdings refresh concluded `success` while its N-PORT
+  history step wrote 0 rows: all 16 thematic ETFs printed `no CIK` because the
+  lookup used SEC's operating-company ticker file, which lists no fund series.
+  A green conclusion is not evidence that a producer wrote eligible rows.
+- Resolving the symbol alone would still be wrong: one trust CIK files N-PORT
+  for every series, so a trust-level filing list attributes other funds'
+  holdings to the ETF. Resolve symbol -> (trust CIK, series id) from the fund
+  ticker file, list filings per series, and keep a document only when every
+  `seriesId` copy in it (headerData and genInfo) names that series and its SEC
+  header has an acceptance clock.
+- N-PORT `pctVal` is a percent at every magnitude. A `> 1` heuristic turned
+  every sub-1% holding into a 100x larger fraction; tests that only used
+  weights above 1% could not see it.
+- A producer that has never written a row hides defects in every step after
+  it. The first live run on the fixed branch (47734428315, 2,782 rows) exposed
+  three latent defects that offline review had missed:
+  - `as_of_date` read `repPdEnd`, the fund's fiscal year end, which is often a
+    future date. The report date is `repPdDate`.
+  - The only ticker-bearing rows of five ETFs were futures, money-market funds
+    and repo counterparties. Keep equity positions (`assetCat` EC/EP) only, and
+    skip filings whose top equity weight is mostly identified by CUSIP/ISIN.
+  - The merge returned only its own columns, so writing back to the shared
+    holdings file silently stripped `coverage_kind` and `source_weight_unit`
+    from every snapshot row.
+- Before the first write into a shared store, run the merge against a copy of
+  the real target file and compare its columns and row sources.
+- A monthly snapshot workflow dispatched mid-month also adds a snapshot, which
+  shortens the window of the next change signal.
 
 ### 2026-12-06 — Separate weekly artifact publication from data freshness
 
@@ -12873,3 +12899,8 @@ price grid and cannot establish future suspensions.
   Bind the coverage and distinct provider IDs from the verified replay in the
   same execution. Verify the bootstrap and lifecycle before using the result,
   and preserve current-session asset checks, writes and readback.
+
+### 2026-12-09 — Previous-close listing evidence
+
+- SEC Form 25 filing dates include after-close acceptances. Check the acceptance clock for the cutoff session and revisit that date on the next overlapping pass.
+- A private source watermark advances only after reading back the uploaded payload. IPO pricing, trading suspension and corporate-action process dates remain separate from executable prices and settlements.

@@ -1,0 +1,352 @@
+{
+  "cusip_ticker_verification": {
+    "by_status": {
+      "mismatch": 39,
+      "no_price": 358,
+      "partial": 2,
+      "verified": 1186
+    },
+    "collected_at_utc": "2026-12-09T03:19:52+00:00",
+    "weight_coverage_first": 0.9122,
+    "weight_coverage_last": 0.9694
+  },
+  "fred_macro": {
+    "collected_at_utc": "2026-12-09T01:55:06+00:00",
+    "failures": [],
+    "series": {
+      "ANFCI": {
+        "class": "private",
+        "first": "1971-01-08",
+        "group": "financial_conditions",
+        "last": "2026-11-27",
+        "rows": 2917
+      },
+      "BAMLC0A0CM": {
+        "class": "private",
+        "first": "2023-12-11",
+        "group": "credit",
+        "last": "2026-12-07",
+        "rows": 783
+      },
+      "BAMLH0A0HYM2": {
+        "class": "private",
+        "first": "2023-12-11",
+        "group": "credit",
+        "last": "2026-12-07",
+        "rows": 784
+      },
+      "CCSA": {
+        "class": "public",
+        "first": "1967-01-07",
+        "group": "labor",
+        "last": "2026-11-21",
+        "rows": 3125
+      },
+      "CPIAUCSL": {
+        "class": "public",
+        "first": "1947-01-01",
+        "group": "inflation",
+        "last": "2026-10-01",
+        "rows": 957
+      },
+      "CPILFESL": {
+        "class": "public",
+        "first": "1957-01-01",
+        "group": "inflation",
+        "last": "2026-10-01",
+        "rows": 837
+      },
+      "DFF": {
+        "class": "public",
+        "first": "1954-07-01",
+        "group": "rates",
+        "last": "2026-12-07",
+        "rows": 26458
+      },
+      "DFII10": {
+        "class": "public",
+        "first": "2003-01-02",
+        "group": "rates",
+        "last": "2026-12-07",
+        "rows": 5986
+      },
+      "DGS10": {
+        "class": "public",
+        "first": "1962-01-02",
+        "group": "rates",
+        "last": "2026-12-07",
+        "rows": 16217
+      },
+      "DGS2": {
+        "class": "public",
+        "first": "1976-06-01",
+        "group": "rates",
+        "last": "2026-12-07",
+        "rows": 12625
+      },
+      "DGS3MO": {
+        "class": "public",
+        "first": "1981-09-01",
+        "group": "rates",
+        "last": "2026-12-07",
+        "rows": 11315
+      },
+      "DTB3": {
+        "class": "public",
+        "first": "1954-01-04",
+        "group": "rates",
+        "last": "2026-12-07",
+        "rows": 18223
+      },
+      "DTWEXBGS": {
+        "class": "public",
+        "first": "2006-01-02",
+        "group": "dollar",
+        "last": "2026-12-04",
+        "rows": 5245
+      },
+      "ICSA": {
+        "class": "public",
+        "first": "1967-01-07",
+        "group": "labor",
+        "last": "2026-11-28",
+        "rows": 3126
+      },
+      "INDPRO": {
+        "class": "public",
+        "first": "1919-01-01",
+        "group": "activity",
+        "last": "2026-10-01",
+        "rows": 1294
+      },
+      "M2SL": {
+        "class": "public",
+        "first": "1959-01-01",
+        "group": "liquidity",
+        "last": "2026-10-01",
+        "rows": 814
+      },
+      "NFCI": {
+        "class": "private",
+        "first": "1971-01-08",
+        "group": "financial_conditions",
+        "last": "2026-11-27",
+        "rows": 2917
+      },
+      "NFCICREDIT": {
+        "class": "private",
+        "first": "1971-01-08",
+        "group": "financial_conditions",
+        "last": "2026-11-27",
+        "rows": 2917
+      },
+      "PAYEMS": {
+        "class": "public",
+        "first": "1939-01-01",
+        "group": "labor",
+        "last": "2026-11-01",
+        "rows": 1055
+      },
+      "PCEPILFE": {
+        "class": "public",
+        "first": "1959-01-01",
+        "group": "inflation",
+        "last": "2026-10-01",
+        "rows": 814
+      },
+      "RRPONTSYD": {
+        "class": "private",
+        "first": "2003-02-07",
+        "group": "liquidity",
+        "last": "2026-12-08",
+        "rows": 3383
+      },
+      "RSAFS": {
+        "class": "public",
+        "first": "1992-01-01",
+        "group": "activity",
+        "last": "2026-10-01",
+        "rows": 418
+      },
+      "SAHMREALTIME": {
+        "class": "private",
+        "first": "1959-12-01",
+        "group": "labor",
+        "last": "2026-11-01",
+        "rows": 803
+      },
+      "STLFSI4": {
+        "class": "private",
+        "first": "1993-12-31",
+        "group": "financial_conditions",
+        "last": "2026-11-27",
+        "rows": 1718
+      },
+      "T10Y2Y": {
+        "class": "public",
+        "first": "1976-06-01",
+        "group": "rates",
+        "last": "2026-12-08",
+        "rows": 12626
+      },
+      "T10Y3M": {
+        "class": "public",
+        "first": "1982-01-04",
+        "group": "rates",
+        "last": "2026-12-08",
+        "rows": 11235
+      },
+      "T10YIE": {
+        "class": "public",
+        "first": "2003-01-02",
+        "group": "inflation_expectations",
+        "last": "2026-12-08",
+        "rows": 5987
+      },
+      "T5YIE": {
+        "class": "public",
+        "first": "2003-01-02",
+        "group": "inflation_expectations",
+        "last": "2026-12-08",
+        "rows": 5987
+      },
+      "UNRATE": {
+        "class": "public",
+        "first": "1948-01-01",
+        "group": "labor",
+        "last": "2026-11-01",
+        "rows": 946
+      },
+      "VIXCLS": {
+        "class": "private",
+        "first": "1990-01-02",
+        "group": "volatility",
+        "last": "2026-12-07",
+        "rows": 9333
+      },
+      "WALCL": {
+        "class": "public",
+        "first": "2002-12-18",
+        "group": "liquidity",
+        "last": "2026-12-02",
+        "rows": 1251
+      },
+      "WRESBAL": {
+        "class": "public",
+        "first": "2002-12-18",
+        "group": "liquidity",
+        "last": "2026-12-02",
+        "rows": 1251
+      },
+      "WTREGEN": {
+        "class": "public",
+        "first": "2002-12-18",
+        "group": "liquidity",
+        "last": "2026-12-02",
+        "rows": 1251
+      }
+    }
+  },
+  "openfigi_cusip_candidates": {
+    "by_source": {
+      "figi_foreign_root": 276,
+      "figi_us": 1156,
+      "unmapped": 153
+    },
+    "collected_at_utc": "2026-12-09T02:02:50+00:00",
+    "securities": 1585
+  },
+  "sec_company_profile": {
+    "by_ff12": {
+      "": 4,
+      "BusEq": 220,
+      "Chems": 32,
+      "Durbl": 20,
+      "Enrgy": 30,
+      "Hlth": 100,
+      "Manuf": 115,
+      "Money": 237,
+      "NoDur": 59,
+      "Other": 166,
+      "Shops": 102,
+      "Telcm": 27,
+      "Utils": 49
+    },
+    "collected_at_utc": "2026-12-09T02:12:16+00:00",
+    "failures": [],
+    "tickers": 1161,
+    "with_sic": 1157
+  },
+  "sec_iwb_nport_membership": {
+    "collected_at_utc": "2026-12-09T01:54:32+00:00",
+    "equity_cusips": 1514,
+    "failures": [],
+    "filings": 29,
+    "first_as_of": "2019-09-30",
+    "last_as_of": "2026-09-30",
+    "last_available_from_et": "2026-11-23T08:31:13-05:00",
+    "new_filings": 0,
+    "rows": 29480,
+    "sha256": "091d36108039514fbc42f181693b8f67779a1e43408186ab430e255d3a23c2e7"
+  },
+  "yahoo_prices_private": {
+    "collected_at_utc": "2026-12-09T02:03:39+00:00",
+    "missing_count": 247,
+    "missing_sample": [
+      "07WA",
+      "0LW",
+      "0OIA",
+      "0VV",
+      "0VVB",
+      "1JK",
+      "22941",
+      "2362120D",
+      "2655957D",
+      "28T",
+      "5CV",
+      "6PM",
+      "8IN",
+      "8L8C",
+      "96610",
+      "9666678D",
+      "96Z",
+      "9980328D",
+      "9990302D",
+      "99911",
+      "99952",
+      "99988",
+      "9999401D",
+      "99996",
+      "9999610D",
+      "ABMD",
+      "ACC",
+      "ADY",
+      "AGR",
+      "AHC",
+      "AIRC",
+      "AIY",
+      "AKX",
+      "AL",
+      "ALXN",
+      "AMED",
+      "ANAT",
+      "APLS",
+      "APY",
+      "ARNC",
+      "ATH",
+      "ATVI",
+      "AVLR",
+      "AYX",
+      "AZEK",
+      "AZPN",
+      "BERY",
+      "BGCP",
+      "BKI",
+      "BLD"
+    ],
+    "storage": "private (not in git)",
+    "tickers_requested": 1478,
+    "tickers_stored": 1231,
+    "updated_now": 53
+  }
+}
