@@ -12919,3 +12919,6 @@ price grid and cannot establish future suspensions.
 - Equal policy identities can cover different replay bytes. Compare the broker
   digest with the account row in each consumer. Carry producer identity
   through candidate normalization so a valid current replay can be reviewed.
+- Historical catalog tests use the exact pre-R2 broker and configuration
+  bytes in their disposable roots. The sealed live catalog still rejects
+  changed inputs until they have reviewed provenance.
