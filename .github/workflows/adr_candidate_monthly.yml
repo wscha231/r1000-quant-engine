@@ -38,9 +38,10 @@ jobs:
           pip install -r requirements_github.txt
 
       - name: Run ADR candidate scanner
+        env:
+          CANDIDATE_CSV: ${{ github.event.inputs.candidate_csv || '' }}
         run: |
-          CANDIDATE_CSV="${{ github.event.inputs.candidate_csv || '' }}"
-          if [ -n "$CANDIDATE_CSV" ] && [ -s "$CANDIDATE_CSV" ]; then
+          if [ -n "$CANDIDATE_CSV" ]; then
             python tools/run_adr_candidate_scanner.py \
               --adr-universe adr_universe.yaml \
               --candidate-csv "$CANDIDATE_CSV" \
@@ -60,3 +61,4 @@ jobs:
           name: adr-candidate-review-${{ github.run_id }}
           path: outputs/adr_candidates/
           retention-days: 60
+          if-no-files-found: error
