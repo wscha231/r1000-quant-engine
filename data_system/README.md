@@ -69,7 +69,10 @@ pip install pandas pyarrow requests yfinance
 export R1000_PRIVATE_DATA_DIR=/path/to/private   # 선택
 python data_system/collectors/refresh_all.py            # 전부
 python data_system/collectors/refresh_all.py --public   # 공개 자료만 (가격 제외)
+python tests/data_system_smoke.py                       # 수집 코드 점검 (네트워크 없이 몇 초)
 ```
+
+`tests/data_system_smoke.py`는 수집 코드를 고친 뒤 직접 돌린다. PR CI 목록(`tools/run_pr_validation.py`의 `DEFAULT_TESTS`)에는 넣지 않았다. 그 목록에 들어가면 A6 검토 묶음의 고정 증명 프로그램이 되어 개수·해시 고정을 함께 바꿔야 하기 때문이다. CI에 붙일지는 따로 정한다.
 
 백테스트에서 지킬 시점 규칙:
 1. 편입 종목: 날짜 t에는 `available_from_et <= t`인 가장 최근 분기를 쓴다. `as_of_date` 기준으로 쓰면 약 2개월 미래 정보를 쓰게 된다.

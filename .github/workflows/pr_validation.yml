@@ -62,7 +62,6 @@ jobs:
             auto_learning_v2
             backtest_results
             data_static
-            data_system
             docs
             outputs
             outputs_advisor
