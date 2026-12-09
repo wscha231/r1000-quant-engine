@@ -3,14 +3,6 @@
 This file is the primary handoff document for coding agents resuming work on this repo.
 All entries must be written in English. Entries must be predictable and machine-scannable.
 
-## 2026-12-10
-
-### Validate executable prices and fresh history in clean_v2 research
-
-- Require finite positive prices and volume for fills and report stale marks and missing breadth.
-- Conserve frozen positions through trading costs and verify full refetches against the fresh tail.
-- Keep the published research metrics as dated observations pending a frozen-input replay.
-
 ## 2026-08-03
 
 ### P1 review hardening - portable source identity and post-mutation gates
