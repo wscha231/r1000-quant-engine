@@ -12904,3 +12904,14 @@ price grid and cannot establish future suspensions.
 
 - SEC Form 25 filing dates include after-close acceptances. Check the acceptance clock for the cutoff session and revisit that date on the next overlapping pass.
 - A private source watermark advances only after reading back the uploaded payload. IPO pricing, trading suspension and corporate-action process dates remain separate from executable prices and settlements.
+
+### 2026-12-10 — Keep non-collecting workflow runs in Source renewal history
+
+- The exhausted December 4 parent had three later records in the same workflow.
+  Preserve every record in the renewal digest. Prove the pre-reservation
+  refusals through their producer, hosted steps and ZIP bytes, and prove that
+  both price jobs were skipped in the lifecycle-only run. Its ZIP held only
+  the stale market gate because the lifecycle capture step was skipped.
+- Carry the complete parent reservation. A successful workflow with a skipped
+  Source job needs explicit evidence before it can be classified as having no
+  Source reservation. An unknown, missing or duplicated record still blocks.

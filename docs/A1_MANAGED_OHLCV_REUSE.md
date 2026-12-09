@@ -758,8 +758,24 @@ before credentials, metering, or reservation in this producer. The parent's
 private journal must still contain exactly its original RESERVED and COMPLETE.
 Both runs remain in the history digest. The complete reservation is carried
 forward in full. The child starts after both runs finish and may reserve only
-its one newly approved slot. Treat all other follow-up failures as blocking.
-This verification covers the managed job's accounting boundary.
+its one newly approved slot.
+
+For the December 7 continuation, the OWNER may also bind both named entries
+in `post_parent_followups`: `window_refusal` and `lifecycle_only`. Each uses the
+same `run_id`, `job_id`, `artifact_id` and `artifact_sha256` fields. For
+`lifecycle_only`, `job_id` is the successful lifecycle job that uploaded the
+artifact. The original `post_parent_refusal` is still required. Require four
+distinct completed attempt-1 runs in order. After the parent's original
+expiry, verify the scheduled `MANAGED_WINDOW` denial from producer
+`4c2de76f7790199be2844c93507e8f9167a399f4`, then the lifecycle-only manual run
+from `6196d90bdd0576ad629a9cca78d6c350986b0edb`. In the latter, both price jobs
+must have been skipped with empty step lists, and the lifecycle job must have
+published only its reproducible stale-session gate. Verify each hosted job and
+artifact digest. The managed window denial must contain only its refusal
+result. Include all four runs in `parent_reservations_sha256` and all proofs
+in `budget_renewal_sha256`. Carry the full parent reservation. Any other
+follow-up, missing record, unverified artifact or duplicate proof blocks this
+renewal.
 
 The existing 18-hour market freshness gate, close buffer, provider endpoint
 delay and chronological session rules are unchanged. `force_run` affects only
