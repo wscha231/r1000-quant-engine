@@ -87,13 +87,13 @@ def rel(path: Path) -> str:
 
 def safe_float(value: Any, default: float | None = None) -> float | None:
     try:
-        if value is None or value == "":
+        if value is None or isinstance(value, bool) or value == "":
             return default
         out = float(value)
         if math.isnan(out):
             return default
         return out
-    except (TypeError, ValueError):
+    except (OverflowError, TypeError, ValueError):
         return default
 
 
@@ -253,9 +253,13 @@ def candidate_from_json_metric_validity(
     metrics = read_json(path)
     if not metrics:
         return []
+    headline = (metrics.get("cagr"), metrics.get("max_dd"))
+    numbers = tuple(safe_float(value) for value in headline)
     valid_for_production = (metrics.get("valid_for_production") is True
                             and metrics.get("status") == "completed"
-                            and metrics.get("metric_mode") == OFFICIAL_METRIC_MODE)
+                            and metrics.get("metric_mode") == OFFICIAL_METRIC_MODE
+                            and all(type(value) in (int, float) for value in headline)
+                            and all(value is not None and math.isfinite(value) for value in numbers))
     return [
         normalize_candidate(
             portfolio=portfolio,

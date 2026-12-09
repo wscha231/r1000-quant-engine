@@ -242,13 +242,13 @@ def write_text(path: Path, text: str) -> None:
 
 def safe_float(value: Any, default: float | None = None) -> float | None:
     try:
-        if value is None or value == "":
+        if value is None or isinstance(value, bool) or value == "":
             return default
         out = float(value)
         if math.isnan(out):
             return default
         return out
-    except (TypeError, ValueError):
+    except (OverflowError, TypeError, ValueError):
         return default
 
 

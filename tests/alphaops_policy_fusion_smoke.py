@@ -172,7 +172,9 @@ def test_execution_candidate_keeps_the_original_producer_mission() -> None:
         cases = (({}, True), (mission_identity(original), False),
                  ({"status": "blocked", "reason": "synthetic broker unavailable"}, False),
                  ({"metric_mode": "weight_only"}, False), ({"valid_for_production": "false"}, False),
-                 ({"cagr": None}, False))
+                 ({"cagr": None}, False), ({"cagr": True}, False),
+                 ({"max_dd": False}, False), ({"cagr": "0.55"}, False),
+                 ({"cagr": float("inf")}, False))
         for overrides, expected in cases:
             for name in PORTFOLIO_MISSION_TARGETS:
                 producer = latest / "broker_execution_policy_replay" / name / "metrics.json"
