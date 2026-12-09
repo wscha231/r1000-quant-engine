@@ -97,6 +97,27 @@ def needs_full_refetch(old: pd.DataFrame, new: pd.DataFrame, tol: float = 1e-5) 
     return False
 
 
+def replacement_problem(old: pd.DataFrame, new: pd.DataFrame | None) -> str:
+    """Why a full-history download must not overwrite the stored file ('' if it may).
+
+    Yahoo sometimes returns only a row or two for a ticker (delisted issuers). A
+    replacement must reach back to the stored start, run at least to the stored end
+    and keep nearly every stored session; otherwise the old file stays.
+    """
+    if new is None or new.empty or "Close" not in new or new["Close"].notna().sum() == 0:
+        return "empty_replacement"
+    first, last = old.index.min(), old.index.max()
+    if new.index.min() > first + pd.Timedelta(days=7):
+        return f"starts_late:{new.index.min().date()}>{first.date()}"
+    if new.index.max() < last:
+        return f"ends_early:{new.index.max().date()}<{last.date()}"
+    kept = new.index.intersection(old.index[old["Close"].notna()])
+    need = int(old["Close"].notna().sum())
+    if len(kept) < 0.98 * need:
+        return f"missing_sessions:{need - len(kept)}_of_{need}"
+    return ""
+
+
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--start", default="2018-12-01")
@@ -111,10 +132,16 @@ def main() -> int:
     stale = [t for t in tickers if t not in fresh]
     got = download(fresh, args.start, end)
     tail_start = (date.today() - timedelta(days=args.refresh_days)).isoformat()
+    rejected = {}
     for t, new in ({} if args.new_only else download(stale, tail_start, end)).items():
         old = pd.read_parquet(PRICES / f"{t}.parquet")
         if needs_full_refetch(old, new):
-            got.update(download([t], args.start, end))
+            full = download([t], args.start, end).get(t)
+            problem = replacement_problem(old, full)
+            if problem:
+                rejected[t] = problem        # keep the stored history; report the ticker
+            else:
+                got[t] = full
             continue
         got[t] = pd.concat([old[old.index < new.index.min()], new]).sort_index()
     for t, df in got.items():
@@ -123,9 +150,13 @@ def main() -> int:
     missing = sorted(set(tickers) - set(stored))
     record_status("yahoo_prices_private", tickers_requested=len(tickers), tickers_stored=len(stored),
                   updated_now=len(got), missing_count=len(missing), missing_sample=missing[:50],
+                  refetch_rejected_count=len(rejected), refetch_rejected=dict(sorted(rejected.items())[:50]),
                   storage="private (not in git)")
-    print(f"requested={len(tickers)} stored={len(stored)} updated={len(got)} missing={len(missing)}")
-    return 0
+    print(f"requested={len(tickers)} stored={len(stored)} updated={len(got)} missing={len(missing)} "
+          f"refetch_rejected={len(rejected)}")
+    for t, why in sorted(rejected.items()):
+        print(f"  kept stored history for {t}: {why}", file=sys.stderr)
+    return 1 if rejected else 0
 
 
 if __name__ == "__main__":

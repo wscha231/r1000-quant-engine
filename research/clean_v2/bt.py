@@ -274,7 +274,7 @@ def run(h, A, C, V, dgs10, *, n=20, keep=40, regime="none", vol_target=None, lev
         da = defensive_pick(A, i) if e_new < 1 else def_asset
         if regime == "fast" and d not in week_end and not RG.crash and e_new > exp_cur:
             e_new = exp_cur                      # re-risking waits for the weekly check
-        if abs(e_new - exp_cur) >= min_change or (pend and True) or (e_new < 1 and da != def_asset):
+        if abs(e_new - exp_cur) >= min_change - 1e-9 or pend or (e_new < 1 and da != def_asset):
             exp_cur, def_asset = e_new, da; pend = True
     nv = pd.DataFrame(navs, columns=["date", "nav", "gross", "exposure"]).set_index("date")
     tr = pd.DataFrame(trades, columns=["date", "ticker", "w_from", "w_to"])

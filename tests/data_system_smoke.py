@@ -85,6 +85,26 @@ def test_price_refresh_refetches_when_history_is_rebased() -> None:
     assert yahoo_prices.needs_full_refetch(old, later), "no overlap: cannot anchor the splice"
 
 
+def test_price_refresh_keeps_history_when_replacement_is_short() -> None:
+    import yahoo_prices
+    idx = pd.bdate_range("2019-01-01", periods=100)
+    old = pd.DataFrame({"Close": 10.0, "Adj Close": 10.0, "Stock Splits": 0.0}, index=idx)
+    assert yahoo_prices.replacement_problem(old, old.copy()) == ""
+    assert yahoo_prices.replacement_problem(old, None) == "empty_replacement"
+    two_rows = old.iloc[-2:].copy()                      # what Yahoo returns for some delisted names
+    assert yahoo_prices.replacement_problem(old, two_rows).startswith("starts_late")
+    holed = old.drop(old.index[10:20])
+    assert yahoo_prices.replacement_problem(old, holed).startswith("missing_sessions")
+    assert yahoo_prices.replacement_problem(old, old.iloc[:-5]).startswith("ends_early")
+
+
+def test_backtest_exposure_threshold_tolerates_float_error() -> None:
+    assert abs(0.8 - 1.0) < 0.2, "the float error this guards against"
+    src = (ROOT / "research" / "clean_v2" / "bt.py").read_text(encoding="utf-8")
+    assert "abs(e_new - exp_cur) >= min_change - 1e-9" in src
+    assert abs(0.8 - 1.0) >= 0.2 - 1e-9
+
+
 def _backtest_module():
     import os
     import tempfile
