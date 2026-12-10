@@ -81,7 +81,7 @@ def test_identity_requires_history_and_a_unique_passing_candidate() -> None:
     ambiguous = assess({"A": prices, "B": prices * 1.02})
     assert (ambiguous["status"], ambiguous["ticker"]) == ("CLASS_REVIEW", "")
     assert assess({"STUB": prices.iloc[:2]})["status"] == "NO_HISTORY"
-    assert assess({"REUSED": prices.shift(10, freq="YE")})["status"] == "NO_HISTORY"
+    assert assess({"REUSED": prices.shift(3650, freq="D")})["status"] == "NO_HISTORY"
     assert assess({"MISSING": None})["status"] == "no_price"
     assert assess({"WRONG": prices * 2})["status"] == "mismatch"
     assert assess({"A": prices.shift(-5, freq="D")})["status"] == "verified"
@@ -103,7 +103,7 @@ def test_documented_identity_conflicts_override_perfect_price_matches() -> None:
         result = verify.assess_candidates(key, reports, [symbol.lower()], lambda _: quotes)
         assert (result["status"], result["ticker"]) == ("IDENTITY_CONFLICT", ""), (key, symbol)
     reused = verify.assess_candidates("ISIN:BMG475671050", reports, ["INFO"],
-                                      lambda _: quotes.shift(10, freq="YE"))
+                                      lambda _: quotes.shift(3650, freq="D"))
     assert (reused["status"], reused["ticker"]) == ("NO_HISTORY", "")
     valid_class = verify.assess_candidates("530307107", reports, ["LBRDA", "LBRDK"], lambda _: quotes)
     assert (valid_class["status"], valid_class["ticker"]) == ("verified", "LBRDA")
@@ -123,6 +123,14 @@ def test_duplicate_price_dates_cannot_double_a_split_or_stop_other_keys() -> Non
     held = verify.assess_candidates("KEY", reports, ["NORMAL", "CONFLICT"], load)
     assert (held["status"], held["ticker"]) == ("PRICE_HISTORY_CONFLICT", "")
     assert verify.assess_candidates("OTHER", reports, ["NORMAL"], load)["status"] == "verified"
+    for years in (-10, 10):
+        shifted = conflict.shift(365 * years, freq="D")
+        result = verify.assess_candidates("ISIN:BMG475671050", reports, ["INFO"],
+                                          lambda _: verify.identifier_closes(shifted))
+        assert (result["status"], result["ticker"]) == ("NO_HISTORY", "")
+    excluded = verify.assess_candidates("ISIN:BMG475671050", reports, ["INFO"],
+                                        lambda _: verify.identifier_closes(conflict))
+    assert (excluded["status"], excluded["ticker"]) == ("IDENTITY_CONFLICT", "")
 
 
 def test_price_refresh_refetches_when_history_is_rebased() -> None:

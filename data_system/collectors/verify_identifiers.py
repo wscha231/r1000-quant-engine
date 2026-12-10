@@ -56,6 +56,10 @@ def raw_close(df: pd.DataFrame) -> pd.Series:
 class ConflictingPriceHistory(ValueError):
     """A quote date has multiple closes or split factors."""
 
+    def __init__(self, dates):
+        super().__init__("conflicting observations on the same date")
+        self.dates = dates.unique().sort_values()
+
 
 def unique_price_dates(values):
     if not values.index.has_duplicates:
@@ -63,7 +67,8 @@ def unique_price_dates(values):
     duplicates = values[values.index.duplicated(keep=False)]
     counts = duplicates.groupby(level=0).nunique(dropna=False)
     if (counts.to_numpy() > 1).any():
-        raise ConflictingPriceHistory("conflicting observations on the same date")
+        closes = values["Close"] if isinstance(values, pd.DataFrame) else values
+        raise ConflictingPriceHistory(closes.index[np.isfinite(closes) & (closes > 0)])
     return values[~values.index.duplicated()]
 
 
@@ -88,9 +93,16 @@ def assess_candidates(key, reports, candidates, series):
             prices = series(symbol)
             if prices is not None:
                 prices = unique_price_dates(prices)
-        except ConflictingPriceHistory:
-            if symbol not in excluded:
-                conflicting_dates = True
+        except ConflictingPriceHistory as error:
+            has_file = True
+            if len(error.dates) > 2:
+                observed = error.dates.get_indexer(reports["as_of"], method="ffill",
+                                                   tolerance=pd.Timedelta(days=MAX_STALE_DAYS))
+                if (observed >= 0).any():
+                    if symbol in excluded:
+                        conflicting_history = True
+                    else:
+                        conflicting_dates = True
             continue
         if prices is None:
             continue
