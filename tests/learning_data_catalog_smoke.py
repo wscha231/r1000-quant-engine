@@ -1,0 +1,70 @@
+"""Offline integrity checks for the M0 draft. No private storage or network required."""
+import hashlib
+import json
+import unittest
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+def normalized_sha(path):
+    return hashlib.sha256(path.read_bytes().replace(b"\r\n", b"\n")).hexdigest()
+
+
+class LearningCatalogTest(unittest.TestCase):
+    def test_evidence(self):
+        catalog = json.loads((ROOT / "data_system/catalog.json").read_bytes())
+        self.assertEqual(catalog["schema"], "r1000-data-system-catalog-v2")
+        path = ROOT / catalog["coverage_evidence"]
+        report = json.loads(path.read_bytes())
+        for obj in (catalog, report):
+            self.assertIs(obj["eligible_for_training"], False)
+            self.assertEqual(obj["purpose"], "INVENTORY_ONLY")
+        self.assertEqual(report["script_sha256"], normalized_sha(ROOT / "tools/measure_learning_coverage.py"))
+        for digest in report["input_sha256"].values():
+            self.assertRegex(digest, r"^[a-f0-9]{64}$")
+        groups = {
+            "datasets": "sec_iwb_nport_membership openfigi_cusip_candidates cusip_ticker_map sec_company_profile yahoo_prices_private fred_macro",
+            "existing_system_datasets": "sec_companyfacts_bulk sec_fsds_quarterly sec_form4_insider sec_13f etf_nport_holdings_multi earnings_estimates a4_primary_macro alfred_long_history alpaca_sip_managed_ohlcv legacy_price_cache",
+            "wanted_next": "sec_8k_earnings_dates sec_companyfacts_pit_panel finra_short_interest cftc_cot delisted_prices pit_estimates",
+            "learning_requirements": " ".join(f"D{i}" for i in range(1, 15)),
+        }
+        for group, required in groups.items():
+            self.assertCountEqual([e["id"] for e in catalog[group]], required.split())
+            for e in catalog[group]:
+                self.assertTrue(e["layer"] and set(e["layer"]) <= {f"L{i}" for i in range(7)})
+                self.assertTrue(e["pit_rule"] and e["coverage_gate"])
+                self.assertIn(e["status"], {"BLOCKED", "PARTIAL"})
+                self.assertIn("history_from", e)
+                self.assertEqual(e["coverage_evidence_sha256"], normalized_sha(path))
+                if e["coverage_measured"] is None:
+                    self.assertEqual(e["status"], "BLOCKED")
+                elif group == "learning_requirements":
+                    self.assertIn(e["coverage_measured"], report)
+                if group != "learning_requirements":
+                    self.assertIn(e["requirement"], groups["learning_requirements"].split())
+
+    def test_quarters(self):
+        r = json.loads((ROOT / "docs/learning_coverage_20261210.json").read_bytes())
+        early = r["legacy_rows_candidate_pct_quote_proxy_pct"]
+        late = r["nport_rows_legacy_map_pct"]
+        paired = r["nport_session_compatible_n_pct"]
+        self.assertEqual((len(early), len(late)), (14, 29))
+        self.assertEqual(sum(row[0] for row in early.values()), 13900)
+        self.assertEqual(sum(row[2] is None for row in early.values()), 12)
+        self.assertNotIn("2019-06-30", set(early) | set(late))
+        self.assertEqual(set(late), set(paired))
+        for day, (session, n, pct) in paired.items():
+            self.assertLessEqual(session, day)
+            self.assertTrue(0 <= n <= late[day][0])
+            self.assertTrue(0 <= pct <= late[day][1] <= 100)
+        self.assertEqual(r["gap_overlap"], 179)
+        self.assertEqual(sum(r["gap_status"].values()), 243)
+        self.assertEqual(r["gap_union"], 463)
+        self.assertEqual(r["lake"][2], 0)
+        self.assertEqual(r["13f"]["required_period_parsed_manager_count"], 5)
+        self.assertEqual(r["13f"]["selected_manager_count"], 34)
+
+
+if __name__ == "__main__":
+    unittest.main()

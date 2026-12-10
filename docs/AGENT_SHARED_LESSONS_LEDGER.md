@@ -1,5 +1,14 @@
 # Agent Shared Lessons Ledger
 
+### 2026-12-10 — Separate disclosure counts from usable manager coverage
+
+- Thirty of 34 selected managers filed for 2026 Q3. Only five passed both
+  existing row and value mapping thresholds. Recompute the filing gate on
+  the selected universe before treating 13F positions as features.
+- A stored catalog can survive a cancelled run without a linked execution.
+  Keep its measurements diagnostic. A later skipped workflow cannot attest it.
+  [M0 input inventory](LEARNING_DATA_REQUIREMENTS_V1.md)
+
 ### 2026-12-07 — Resolve ETFs as trust series before reading N-PORT holdings
 
 - The scheduled ETF holdings refresh concluded `success` while its N-PORT

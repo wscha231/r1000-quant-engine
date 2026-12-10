@@ -3,6 +3,41 @@
 This file is the primary handoff document for coding agents resuming work on this repo.
 All entries must be written in English. Entries must be predictable and machine-scannable.
 
+## 2026-12-10
+
+### 23:48 KST - learning-input-inventory-v2
+
+- scope: Measure archived research inputs and define M0 eligibility without running a model.
+- files:
+  - `data_system/catalog.json` ->preserve dataset IDs and add evidence metadata
+  - `docs/LEARNING_DATA_REQUIREMENTS_V1.md` ->define D1 through D14 and temporal rejection cases
+  - `docs/learning_coverage_20261210.json` ->freeze aggregate evidence
+  - `tools/measure_learning_coverage.py` ->read existing archives without provider calls
+  - `tools/run_pr_validation.py` ->register the smoke check
+  - `tests/learning_data_catalog_smoke.py` ->verify hashes and quarter integrity
+  - `docs/AGENT_SHARED_LESSONS_LEDGER.md` ->distinguish filings from usable holdings
+  - `CHANGELOG.md` ->record the draft contract
+- symbols_added:
+  - `measure(drive, prices, manifest)`, `digest(data)`, `read(label, path)`, `table(label, path, **kwargs)`, `parquet(label, path, columns=None)`, `checked(label, path, expected)`, `pack(label, filename, expected, member)` ->measure the inventory
+  - `normalized_sha(path)`, `LearningCatalogTest`, `test_evidence(self)`, `test_quarters(self)` ->validate the snapshot
+- symbols_changed:
+  - none
+- config_fields_added:
+  - `layer: list[str] = []`, `pit_rule: str = required`, `history_from: date | null = null` ->scope and clocks
+  - `coverage_gate: str = required`, `coverage_measured: str | null = null`, `coverage_evidence_sha256: str = required`, `status: str = BLOCKED` ->inventory diagnostics
+  - `purpose: str = INVENTORY_ONLY`, `eligible_for_training: bool = false`, `coverage_evidence: str = required`, `learning_requirements: list = []` ->scope the evidence
+  - `requirement: str = required`, `legacy_status: str | null = null`, `legacy_pit_rule: str | null = null` ->retain source history
+- breaking_changes:
+  - Consumers pinned to catalog v1 must migrate. Prior descriptions are in legacy fields.
+- outputs:
+  - `docs/learning_coverage_20261210.json` ->aggregate measurements and evidence digests only
+- validation:
+  - python tests/learning_data_catalog_smoke.py passed
+  - python tests/data_catalog_smoke.py passed
+  - python tests/data_coverage_gate_smoke.py passed
+- risks_or_notes:
+  - Retrospective identity diagnostics have no training or portfolio authority.
+
 ## 2026-08-03
 
 ### P1 review hardening - portable source identity and post-mutation gates
