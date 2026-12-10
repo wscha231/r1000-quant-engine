@@ -74,7 +74,7 @@ def test_identity_requires_history_and_a_unique_passing_candidate() -> None:
     prices = pd.Series(100.0, index=quarters)
 
     def assess(candidates):
-        return verify.assess_candidates(reports, candidates, candidates.get)
+        return verify.assess_candidates("SYNTHETIC", reports, candidates, candidates.get)
 
     assert assess({"A": prices.iloc[:4]})["status"] == "verified"
     assert assess({"A": prices.iloc[:3]})["status"] == "partial"
@@ -86,6 +86,24 @@ def test_identity_requires_history_and_a_unique_passing_candidate() -> None:
     assert assess({"WRONG": prices * 2})["status"] == "mismatch"
     assert assess({"A": prices.shift(-5, freq="D")})["status"] == "verified"
     assert assess({"A": prices.shift(-6, freq="D")})["status"] == "NO_HISTORY"
+
+
+def test_documented_identity_conflicts_override_perfect_price_matches() -> None:
+    dates = pd.date_range("2020-03-31", periods=5, freq="QE")
+    reports = pd.DataFrame({"as_of": dates, "implied": 100.0})
+    quotes = pd.Series(100.0, index=dates)
+    cases = [
+        ("165167107", "EXE"), ("194014106", "ENOV"),
+        ("530307305", "LBRDA"), ("530307107", "LBRDK"),
+        ("531229409", "LSXMK"), ("531229607", "LSXMA"),
+        ("36164V305", "GLIBA"), ("30063P105", "EXK"),
+        ("09073M104", "TE"), ("74051N102", "PM"), ("ISIN:BMG475671050", "INFO"),
+    ]
+    for key, symbol in cases:
+        result = verify.assess_candidates(key, reports, [symbol.lower()], lambda _: quotes)
+        assert (result["status"], result["ticker"]) == ("IDENTITY_CONFLICT", ""), (key, symbol)
+    valid_class = verify.assess_candidates("530307107", reports, ["LBRDA", "LBRDK"], lambda _: quotes)
+    assert (valid_class["status"], valid_class["ticker"]) == ("verified", "LBRDA")
 
 
 def test_price_refresh_refetches_when_history_is_rebased() -> None:

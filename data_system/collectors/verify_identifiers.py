@@ -29,6 +29,22 @@ COVERAGE = PUBLIC / "identifiers" / "quarterly_price_coverage.csv"
 PRICES = PRIVATE / "prices_yahoo"
 TOLERANCE, MIN_MATCH_SHARE, MAX_STALE_DAYS = 0.05, 0.8, 5
 
+# Security keys already present in the public N-PORT holdings. A price match
+# cannot transfer equity through bankruptcy, a separation, or a class change.
+EXCLUDED_TICKERS = {
+    "165167107": {"CHK", "EXE"},     # Chesapeake before emergence
+    "194014106": {"ENOV"},           # Colfax before separation
+    "530307305": {"LBRDA"},          # Liberty Broadband C vs A
+    "530307107": {"LBRDK"},          # Liberty Broadband A vs C
+    "531229409": {"LSXMK", "LSXMB"}, # Liberty SiriusXM A
+    "531229607": {"LSXMA", "LSXMB"}, # Liberty SiriusXM C
+    "36164V305": {"GLIBA"},          # earlier GCI Liberty
+    "30063P105": {"EXK"},            # Exact Sciences
+    "09073M104": {"TE"},             # Bio-Techne
+    "74051N102": {"PM"},             # Premier
+    "ISIN:BMG475671050": {"INFO"},   # IHS Markit vs later symbol owner
+}
+
 
 def raw_close(df: pd.DataFrame) -> pd.Series:
     """Close as traded on each day: undo the split adjustment of later splits."""
@@ -37,14 +53,17 @@ def raw_close(df: pd.DataFrame) -> pd.Series:
     return (df["Close"] * later).dropna()
 
 
-def assess_candidates(reports, candidates, series):
+def assess_candidates(key, reports, candidates, series):
     """Return the existing map fields for one security's reported quarters."""
     best = (0, 0)
     ticker = ""
     median_ratio = np.nan
     passing = []
     has_file = False
-    for symbol in dict.fromkeys(filter(None, candidates)):
+    symbols = dict.fromkeys(symbol.strip().upper() for symbol in candidates if symbol.strip())
+    excluded = EXCLUDED_TICKERS.get(key, ())
+    allowed = [symbol for symbol in symbols if symbol not in excluded]
+    for symbol in allowed:
         prices = series(symbol)
         if prices is None:
             continue
@@ -73,6 +92,8 @@ def assess_candidates(reports, candidates, series):
         status = "partial"
     elif priced:
         status, ticker = "mismatch", ""
+    elif symbols and not allowed:
+        status = "IDENTITY_CONFLICT"
     else:
         status = "NO_HISTORY" if has_file else "no_price"
     return {"ticker": ticker, "status": status, "priced": priced, "matched": matched,
@@ -101,7 +122,7 @@ def main() -> int:
     for cusip, g in h.groupby("security_key"):
         src = cand.loc[cusip, "source"] if cusip in cand.index else "unmapped"
         candidates = cand.loc[cusip, "candidates"].split("|") if cusip in cand.index else []
-        result = assess_candidates(g, candidates, series)
+        result = assess_candidates(cusip, g, candidates, series)
         rows.append({"security_key": cusip, "ticker": result["ticker"], "status": result["status"],
                      "source": src, "quarters": len(g), "priced": result["priced"],
                      "matched": result["matched"], "median_ratio": result["median_ratio"]})
