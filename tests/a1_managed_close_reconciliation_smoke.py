@@ -1293,6 +1293,102 @@ class ManagedCloseTests(unittest.TestCase):
                         with self.assertRaisesRegex(close.Refused, f"^{refusal}$"):
                             f.verify_parent()
 
+    def test_renewal_binds_window_refusal_and_isolated_lifecycle_skip_to_all_four_runs(self):
+        runtime = close.managed
+        with patch.object(runtime, "expected_sessions", cache(runtime.expected_sessions)):
+            f = self.dec07_continuation_fixture()
+            self.add_scheduled_refusal(f)
+            child, renewal = f.next_control, f.next_control["budget_renewal"]
+
+            def add_run(rid, head, event, conclusion, start, end, jobs):
+                run = dict(f.refusal_run, id=rid, head_sha=head, event=event, conclusion=conclusion,
+                           created_at=start, updated_at=end)
+                for job in jobs:
+                    job.update(run_id=rid, head_sha=head, started_at=start, completed_at=end,
+                               status="completed", run_attempt=1)
+                f.next_history["workflow_runs"].append(run)
+                f.next_history["total_count"] += 1
+                f.objects[f"{close.REPO}/actions/runs/{rid}"] = run
+                f.objects[f"{close.REPO}/actions/runs/{rid}/jobs?per_page=100"] = dict(
+                    total_count=len(jobs), jobs=jobs)
+                return run
+
+            def archive(run, job, aid, artifact_name, member, payload):
+                with io.BytesIO() as stream:
+                    with zipfile.ZipFile(stream, "w", zipfile.ZIP_DEFLATED) as bundle:
+                        bundle.writestr(member, close.encoded(payload))
+                    raw = stream.getvalue()
+                rid = run["id"]
+                checksum = close.digest(raw)
+                item = dict(id=aid, name=artifact_name, expired=False, created_at=run["updated_at"],
+                            digest="sha256:" + checksum, size_in_bytes=len(raw), workflow_run=dict(
+                                id=rid, head_sha=run["head_sha"], head_branch="master",
+                                repository_id=1, head_repository_id=1))
+                f.objects[f"{close.REPO}/actions/runs/{rid}/artifacts?per_page=100"] = dict(
+                    total_count=1, artifacts=[item])
+                f.archives[aid] = raw
+                return dict(run_id=rid, job_id=job["id"], artifact_id=aid, artifact_sha256=checksum)
+
+            window_job = dict(f.refusal_job, id=914)
+            window = add_run(913, close.WINDOW_REFUSAL_HEAD, "schedule", "failure",
+                             "2026-12-06T16:15:00Z", "2026-12-06T16:21:00Z", [window_job])
+            lifecycle_job = dict(id=916, name=close.LIFECYCLE_JOB, conclusion="success", steps=[
+                dict(number=i, name=name, status="completed", conclusion=conclusion)
+                for i, (name, conclusion) in enumerate((
+                    ("Run actions/checkout@v4", "success"), ("Resolve the previous NYSE close", "success"),
+                    ("Set up private Drive transport", "skipped"),
+                    ("Capture and verify private lifecycle changes", "skipped"),
+                    ("Retain session and aggregate receipt", "success")), 1)])
+            managed_skip = dict(id=917, name=runtime.JOB, conclusion="skipped", steps=[])
+            daily_skip = dict(id=918, name="daily_update", conclusion="skipped", steps=[])
+            lifecycle = add_run(915, close.LIFECYCLE_ONLY_HEAD, "workflow_dispatch", "success",
+                                "2026-12-07T16:15:00Z", "2026-12-07T16:21:00Z",
+                                [lifecycle_job, managed_skip, daily_skip])
+            gate = close.evaluate_market_session(now_utc="2026-12-07T16:20:00Z")
+            followups = dict(window_refusal=archive(window, window_job, 933, "a1-managed-ohlcv-913",
+                             "managed_result.json", dict(f.refusal_result, reason="MANAGED_WINDOW")),
+                             lifecycle_only=archive(lifecycle, lifecycle_job, 934, "us-lifecycle-status-915-1",
+                                                    "lifecycle_gate.json", gate))
+            renewal["post_parent_followups"] = followups
+            renewal["parent_reservations_sha256"] = runtime.sha([
+                {key: run[key] for key in close.RUN_ACCOUNTING_FIELDS}
+                for run in sorted(f.next_history["workflow_runs"], key=lambda run: run["id"])])
+            now = close.utc("2026-12-08T01:00:00Z")
+
+            def replay():
+                f.grant(child, 22, "2026-12-08T00:01:00Z")
+                return close.continuation_accounting(child, f.child, f.gh, f.current_run["id"], now=now,
+                                                     read_artifact=f.archives.__getitem__)
+
+            with patch.object(close, "SCHEDULE_REFUSAL_HEAD", f.current_run["head_sha"]):
+                replay()
+                self.assertEqual(f.verify_parent()["target_session"], "2026-12-07")
+                self.assertEqual(child["opening_usage"], f.child["cumulative_ceiling"])
+                for data, change, reason in (
+                    (f.next_history, {"total_count": 5}, "MANAGED_REVIEWED_CLOSE_ACCOUNTING"),
+                    (window, {"run_attempt": 2}, "MANAGED_REVIEWED_CLOSE_ACCOUNTING"),
+                    (lifecycle, {"id": window["id"]}, "MANAGED_REVIEWED_CLOSE_ACCOUNTING"),
+                    (window, {"head_sha": "e" * 40}, "MANAGED_BUDGET_RENEWAL_ACCOUNTING"),
+                    (renewal, {"parent_reservations_sha256": "0" * 64}, "MANAGED_BUDGET_RENEWAL_ACCOUNTING"),
+                    (followups, {"lifecycle_only": followups["window_refusal"]}, "MANAGED_BUDGET_RENEWAL_REFUSAL"),
+                    (f.archives, {933: b"changed window artifact"}, "A1_CLOSE_METER_HASH"),
+                    (f.archives, {934: b"changed lifecycle artifact"}, "A1_CLOSE_METER_HASH"),
+                    (managed_skip, {"conclusion": "success"}, "MANAGED_BUDGET_RENEWAL_LIFECYCLE_SKIP"),
+                    (daily_skip, {"steps": lifecycle_job["steps"]}, "MANAGED_BUDGET_RENEWAL_LIFECYCLE_SKIP"),
+                ):
+                    with self.subTest(change=change), patch.dict(data, change):
+                        with self.assertRaisesRegex(close.Refused, f"^{reason}$"):
+                            replay()
+                with patch.dict(followups):
+                    del followups["lifecycle_only"]
+                    with self.assertRaisesRegex(close.Refused, "^MANAGED_BUDGET_RENEWAL_REFUSAL$"):
+                        replay()
+                with patch.dict(followups):
+                    followups["lifecycle_only"] = archive(lifecycle, lifecycle_job, 934, "us-lifecycle-status-915-1",
+                                                          "lifecycle_gate.json", dict(gate, session_date="2026-12-07"))
+                    with self.assertRaisesRegex(close.Refused, "^MANAGED_BUDGET_RENEWAL_LIFECYCLE_SKIP$"):
+                        replay()
+
     def test_real_a4_consumer_reads_source_recovery_and_rejects_mutated_archive(self):
         from tools import a4_a1_price_monitor as prices
 
