@@ -12,8 +12,8 @@
   contract. Reject mixed filing clocks or accessions before equity filtering,
   including amendments whose security keys are disjoint from the original.
 - Run M0 through the registered catalog smoke. Pin its helper and both JSON
-  inputs for A6. Sparse CI may read the omitted catalog from HEAD only when
-  Git marks it skip-worktree. A normal missing file must still fail.
+  inputs for A6. A skip-worktree bit alone can hide an ordinary deletion.
+  Require active sparse rules excluding that path and an unchanged index.
 
 ### 2026-12-07 — Resolve ETFs as trust series before reading N-PORT holdings
 

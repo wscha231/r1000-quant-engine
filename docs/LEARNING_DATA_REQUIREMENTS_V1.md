@@ -150,3 +150,23 @@ Both tables use a versioned security key, a UTC signal timestamp, a universe sna
   - python tests/data_coverage_gate_smoke.py passed
 - risks_or_notes:
   - Keep the original 247 runner entries. Missing local files in ordinary checkouts must fail.
+
+### 00:22 KST - verify-effective-sparse-rules
+
+- scope: Reject stale skip-worktree flags outside genuine sparse omissions.
+- files:
+  - `tests/learning_data_catalog_smoke.py`, `docs/AGENT_SHARED_LESSONS_LEDGER.md`, `docs/LEARNING_DATA_REQUIREMENTS_V1.md` ->guard the catalog fallback
+- symbols_added:
+  - `LearningCatalogTest.test_skip_flag_alone_does_not_authorize_fallback(self)` ->cover inactive rules, included paths, changed index and genuine omission
+- symbols_changed:
+  - `read_catalog(root=ROOT)` ->require active sparse exclusion and an index matching HEAD
+- config_fields_added:
+  - none
+- breaking_changes:
+  - Omitted catalogs need Git with sparse-checkout check-rules support.
+- outputs:
+  - none
+- validation:
+  - python tests/data_catalog_smoke.py
+- risks_or_notes:
+  - Unsupported Git versions must fail closed or use a complete checkout.

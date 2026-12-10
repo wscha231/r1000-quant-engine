@@ -6,6 +6,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
@@ -16,21 +17,52 @@ def normalized_sha(path):
     return hashlib.sha256(path.read_bytes().replace(b"\r\n", b"\n")).hexdigest()
 
 
-def read_catalog():
+def read_catalog(root=ROOT):
     name = "data_system/catalog.json"
-    path = ROOT / name
+    path = root / name
     if path.is_symlink():
         raise ValueError("Refuse a linked catalog")
     if path.is_file():
         return json.loads(path.read_bytes())
     # CI intentionally excludes data_system. Never mask a normal deletion.
-    flag = subprocess.check_output(["git", "ls-files", "-t", "--", name], cwd=ROOT)
-    if flag.strip() != b"S data_system/catalog.json":
+    flag = subprocess.check_output(["git", "ls-files", "-t", "--", name], cwd=root)
+    if flag.strip() != b"S data_system/catalog.json" or path.parent.is_symlink():
         raise FileNotFoundError(name)
-    return json.loads(subprocess.check_output(["git", "show", "HEAD:" + name], cwd=ROOT))
+    enabled = subprocess.run(["git", "config", "--bool", "--get", "core.sparseCheckout"],
+                             cwd=root, capture_output=True)
+    if enabled.returncode != 0 or enabled.stdout.strip() != b"true":
+        raise FileNotFoundError(name)
+    included = subprocess.check_output(["git", "sparse-checkout", "check-rules", "-z"],
+                                       cwd=root, input=name.encode() + b"\0")
+    if included:
+        raise FileNotFoundError(name)
+    if subprocess.run(["git", "diff", "--cached", "--quiet", "HEAD", "--", name],
+                      cwd=root).returncode != 0:
+        raise ValueError("Omitted catalog differs from HEAD")
+    return json.loads(subprocess.check_output(["git", "show", "HEAD:" + name], cwd=root))
 
 
 class LearningCatalogTest(unittest.TestCase):
+    def test_skip_flag_alone_does_not_authorize_fallback(self):
+        flag = b"S data_system/catalog.json\n"
+        for enabled, included, staged, expected in (
+            (False, b"", 0, FileNotFoundError),
+            (True, b"data_system/catalog.json\0", 0, FileNotFoundError),
+            (True, b"", 1, ValueError),
+            (True, b"", 0, None),
+        ):
+            with self.subTest(enabled=enabled, included=included, staged=staged), \
+                    tempfile.TemporaryDirectory() as directory, \
+                    patch.object(subprocess, "check_output", side_effect=[flag, included, b"{}"]), \
+                    patch.object(subprocess, "run", side_effect=[
+                        subprocess.CompletedProcess([], 0, b"true" if enabled else b"false"),
+                        subprocess.CompletedProcess([], staged)]):
+                if expected:
+                    with self.assertRaises(expected):
+                        read_catalog(Path(directory))
+                else:
+                    self.assertEqual(read_catalog(Path(directory)), {})
+
     def test_unrecognized_inventory(self):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "changed"
