@@ -1,5 +1,16 @@
 # Agent Shared Lessons Ledger
 
+### 2026-12-10 — Verify historical identifier coverage across all reported quarters
+
+- A candidate can match every quoted quarter while lacking quotes for most
+  reports. Count all reported quarters, keep only positive finite observations,
+  and hold competing passing share classes for review.
+  A duplicate outside the candidate’s reporting period still proves the file exists.
+  Keep that case distinct from a missing file when the ticker is excluded.
+- The December evidence replay reproduced the retrospective coverage tables.
+  Historical decisions additionally require the evidence available at the
+  decision time. A terminal-event match supplies no pre-delisting price series.
+
 ### 2026-12-07 — Resolve ETFs as trust series before reading N-PORT holdings
 
 - The scheduled ETF holdings refresh concluded `success` while its N-PORT

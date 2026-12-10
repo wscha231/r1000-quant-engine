@@ -2,9 +2,9 @@
 
 For every quarterly IWB holding, implied price = market value / shares. A
 candidate ticker is accepted for a CUSIP when its unadjusted close on the
-report date is within +-5% of the implied price in at least 80% of the
-quarters it has prices for. This rejects reused tickers (a new issuer that took
-an old symbol) and wrong OpenFIGI guesses without any licensed reference data.
+report date is within +-5% of the implied price in at least 80% of all
+reported quarters and 80% of priced quarters. Multiple passing candidates
+require share-class review. This retrospective check uses the supplied history.
 
 Outputs (public, derived identifiers only, no prices):
 - public/identifiers/cusip_ticker_map.csv        one row per security_key (CUSIP or ISIN:...)
@@ -27,7 +27,23 @@ CANDIDATES = PUBLIC / "identifiers" / "cusip_candidates.csv"
 OUT = PUBLIC / "identifiers" / "cusip_ticker_map.csv"
 COVERAGE = PUBLIC / "identifiers" / "quarterly_price_coverage.csv"
 PRICES = PRIVATE / "prices_yahoo"
-TOLERANCE, MIN_MATCH_SHARE, MAX_STALE_DAYS = 0.05, 0.8, 6
+TOLERANCE, MIN_MATCH_SHARE, MAX_STALE_DAYS = 0.05, 0.8, 5
+
+# Security keys already present in the public N-PORT holdings. A price match
+# cannot transfer equity through bankruptcy, a separation, or a class change.
+EXCLUDED_TICKERS = {
+    "165167107": {"CHK", "EXE"},     # Chesapeake before emergence
+    "194014106": {"ENOV"},           # Colfax before separation
+    "530307305": {"LBRDA"},          # Liberty Broadband C vs A
+    "530307107": {"LBRDK"},          # Liberty Broadband A vs C
+    "531229409": {"LSXMK", "LSXMB"}, # Liberty SiriusXM A
+    "531229607": {"LSXMA", "LSXMB"}, # Liberty SiriusXM C
+    "36164V305": {"GLIBA"},          # earlier GCI Liberty
+    "30063P105": {"EXK"},            # Exact Sciences
+    "09073M104": {"TE"},             # Bio-Techne
+    "74051N102": {"PM"},             # Premier
+    "ISIN:BMG475671050": {"INFO"},   # IHS Markit vs later symbol owner
+}
 
 
 def raw_close(df: pd.DataFrame) -> pd.Series:
@@ -35,6 +51,97 @@ def raw_close(df: pd.DataFrame) -> pd.Series:
     splits = df.get("Stock Splits", pd.Series(0.0, index=df.index)).replace(0, np.nan).fillna(1.0)
     later = splits[::-1].cumprod()[::-1].shift(-1).fillna(1.0)
     return (df["Close"] * later).dropna()
+
+
+class ConflictingPriceHistory(ValueError):
+    """A quote date has multiple closes or split factors."""
+
+    def __init__(self, dates):
+        super().__init__("conflicting observations on the same date")
+        self.dates = dates.unique().sort_values()
+
+
+def unique_price_dates(values):
+    if not values.index.has_duplicates:
+        return values
+    duplicates = values[values.index.duplicated(keep=False)]
+    counts = duplicates.groupby(level=0).nunique(dropna=False)
+    if (counts.to_numpy() > 1).any():
+        closes = values["Close"] if isinstance(values, pd.DataFrame) else values
+        raise ConflictingPriceHistory(closes.index[np.isfinite(closes) & (closes > 0)])
+    return values[~values.index.duplicated()]
+
+
+def identifier_closes(frame):
+    inputs = frame.filter(items=["Close", "Stock Splits"])
+    return raw_close(unique_price_dates(inputs).sort_index())
+
+
+def assess_candidates(key, reports, candidates, series):
+    """Return the existing map fields for one security's reported quarters."""
+    best = (0, 0)
+    ticker = ""
+    median_ratio = np.nan
+    passing = []
+    has_file = False
+    conflicting_history = False
+    conflicting_dates = False
+    symbols = dict.fromkeys(symbol.strip().upper() for symbol in candidates if symbol.strip())
+    excluded = EXCLUDED_TICKERS.get(key, ())
+    for symbol in symbols:
+        try:
+            prices = series(symbol)
+            if prices is not None:
+                prices = unique_price_dates(prices)
+        except ConflictingPriceHistory as error:
+            has_file = True
+            if len(error.dates) > 2:
+                observed = error.dates.get_indexer(reports["as_of"], method="ffill",
+                                                   tolerance=pd.Timedelta(days=MAX_STALE_DAYS))
+                if (observed >= 0).any():
+                    if symbol in excluded:
+                        conflicting_history = True
+                    else:
+                        conflicting_dates = True
+            continue
+        if prices is None:
+            continue
+        has_file = True
+        prices = prices[np.isfinite(prices) & (prices > 0)].sort_index()
+        if prices.index.nunique() <= 2:
+            continue
+        quotes = prices.reindex(reports["as_of"], method="ffill",
+                                tolerance=pd.Timedelta(days=MAX_STALE_DAYS))
+        implied = reports["implied"].to_numpy(dtype=float)
+        valid = np.isfinite(implied) & (implied > 0) & quotes.notna().to_numpy()
+        if symbol in excluded:
+            conflicting_history |= bool(valid.any())
+            continue
+        ratios = quotes.to_numpy()[valid] / implied[valid]
+        matched = int(np.count_nonzero(np.isclose(ratios, 1, rtol=TOLERANCE, atol=1e-12)))
+        priced = len(ratios)
+        if priced and matched >= MIN_MATCH_SHARE * len(reports) and matched >= MIN_MATCH_SHARE * priced:
+            passing.append(symbol)
+        if (matched, priced) > best:
+            ticker, best, median_ratio = symbol, (matched, priced), round(float(np.median(ratios)), 4)
+
+    matched, priced = best
+    if conflicting_dates:
+        status, ticker = "PRICE_HISTORY_CONFLICT", ""
+    elif len(passing) > 1:
+        status, ticker = "CLASS_REVIEW", ""
+    elif passing:
+        status = "verified"
+    elif matched:
+        status = "partial"
+    elif priced:
+        status, ticker = "mismatch", ""
+    elif conflicting_history:
+        status = "IDENTITY_CONFLICT"
+    else:
+        status = "NO_HISTORY" if has_file else "no_price"
+    return {"ticker": ticker, "status": status, "priced": priced, "matched": matched,
+            "median_ratio": median_ratio}
 
 
 def main() -> int:
@@ -52,36 +159,17 @@ def main() -> int:
     def series(t: str) -> pd.Series | None:
         if t not in cache:
             p = PRICES / f"{t}.parquet"
-            cache[t] = raw_close(pd.read_parquet(p)) if p.exists() else None
+            cache[t] = identifier_closes(pd.read_parquet(p)) if p.exists() else None
         return cache[t]
 
     rows = []
     for cusip, g in h.groupby("security_key"):
         src = cand.loc[cusip, "source"] if cusip in cand.index else "unmapped"
-        best = None
-        for t in (cand.loc[cusip, "candidates"].split("|") if cusip in cand.index else []):
-            s = series(t) if t else None
-            if s is None or s.empty:
-                continue
-            ratios = []
-            for as_of, implied in zip(g["as_of"], g["implied"]):
-                px = s[:as_of]
-                ok = not px.empty and (as_of - px.index[-1]).days <= MAX_STALE_DAYS
-                ratios.append(px.iloc[-1] / implied if ok else np.nan)
-            r = np.array(ratios, dtype=float)
-            score = (int((np.abs(r - 1) <= TOLERANCE).sum()), int(np.isfinite(r).sum()))
-            if best is None or score > best[1]:
-                best = (t, score, float(np.nanmedian(r)) if score[1] else np.nan)
-        if best is None:
-            rows.append({"security_key": cusip, "ticker": "", "status": "no_price", "source": src,
-                         "quarters": len(g), "priced": 0, "matched": 0, "median_ratio": np.nan})
-            continue
-        t, (matched, priced), med = best
-        status = ("verified" if priced and matched / priced >= MIN_MATCH_SHARE
-                  else "partial" if matched else "mismatch")
-        rows.append({"security_key": cusip, "ticker": t if status != "mismatch" else "", "status": status,
-                     "source": src, "quarters": len(g), "priced": priced, "matched": matched,
-                     "median_ratio": round(med, 4) if np.isfinite(med) else np.nan})
+        candidates = cand.loc[cusip, "candidates"].split("|") if cusip in cand.index else []
+        result = assess_candidates(cusip, g, candidates, series)
+        rows.append({"security_key": cusip, "ticker": result["ticker"], "status": result["status"],
+                     "source": src, "quarters": len(g), "priced": result["priced"],
+                     "matched": result["matched"], "median_ratio": result["median_ratio"]})
     m = pd.DataFrame(rows)
     names = h.sort_values("as_of").groupby("security_key").agg(last_name=("name", "last"),
                                                          first_as_of=("as_of_date", "min"),

@@ -68,6 +68,71 @@ def test_raw_close_undoes_later_splits() -> None:
     assert np.allclose(raw.values, [40.0, 40.0, 10.0, 10.0]), raw.values
 
 
+def test_identity_requires_history_and_a_unique_passing_candidate() -> None:
+    quarters = pd.date_range("2020-03-31", periods=5, freq="QE")
+    reports = pd.DataFrame({"as_of": quarters, "implied": 100.0})
+    prices = pd.Series(100.0, index=quarters)
+
+    def assess(candidates):
+        return verify.assess_candidates("SYNTHETIC", reports, candidates, candidates.get)
+
+    assert assess({"A": prices.iloc[:4]})["status"] == "verified"
+    assert assess({"A": prices.iloc[:3]})["status"] == "partial"
+    ambiguous = assess({"A": prices, "B": prices * 1.02})
+    assert (ambiguous["status"], ambiguous["ticker"]) == ("CLASS_REVIEW", "")
+    assert assess({"STUB": prices.iloc[:2]})["status"] == "NO_HISTORY"
+    assert assess({"REUSED": prices.shift(3650, freq="D")})["status"] == "NO_HISTORY"
+    assert assess({"MISSING": None})["status"] == "no_price"
+    assert assess({"WRONG": prices * 2})["status"] == "mismatch"
+    assert assess({"A": prices.shift(-5, freq="D")})["status"] == "verified"
+    assert assess({"A": prices.shift(-6, freq="D")})["status"] == "NO_HISTORY"
+
+
+def test_documented_identity_conflicts_override_perfect_price_matches() -> None:
+    dates = pd.date_range("2020-03-31", periods=5, freq="QE")
+    reports = pd.DataFrame({"as_of": dates, "implied": 100.0})
+    quotes = pd.Series(100.0, index=dates)
+    cases = [
+        ("165167107", "EXE"), ("194014106", "ENOV"),
+        ("530307305", "LBRDA"), ("530307107", "LBRDK"),
+        ("531229409", "LSXMK"), ("531229607", "LSXMA"),
+        ("36164V305", "GLIBA"), ("30063P105", "EXK"),
+        ("09073M104", "TE"), ("74051N102", "PM"), ("ISIN:BMG475671050", "INFO"),
+    ]
+    for key, symbol in cases:
+        result = verify.assess_candidates(key, reports, [symbol.lower()], lambda _: quotes)
+        assert (result["status"], result["ticker"]) == ("IDENTITY_CONFLICT", ""), (key, symbol)
+    reused = verify.assess_candidates("ISIN:BMG475671050", reports, ["INFO"],
+                                      lambda _: quotes.shift(3650, freq="D"))
+    assert (reused["status"], reused["ticker"]) == ("NO_HISTORY", "")
+    valid_class = verify.assess_candidates("530307107", reports, ["LBRDA", "LBRDK"], lambda _: quotes)
+    assert (valid_class["status"], valid_class["ticker"]) == ("verified", "LBRDA")
+
+
+def test_duplicate_price_dates_cannot_double_a_split_or_stop_other_keys() -> None:
+    dates = pd.date_range("2020-03-31", periods=5, freq="QE")
+    reports = pd.DataFrame({"as_of": dates, "implied": 100.0})
+    frame = pd.DataFrame({"Close": [50., 50., 100., 100., 100.], "Stock Splits": [0., 0., 2., 0., 0.]},
+                         index=dates)
+    repeated = pd.concat([frame, frame.iloc[[2]]])
+    conflict = repeated.copy()
+    conflict.iloc[-1, 1] = 4.
+    frames = {"NORMAL": frame, "REPEAT": repeated, "CONFLICT": conflict}
+    load = lambda symbol: verify.identifier_closes(frames[symbol])
+    assert load("REPEAT").equals(load("NORMAL"))
+    held = verify.assess_candidates("KEY", reports, ["NORMAL", "CONFLICT"], load)
+    assert (held["status"], held["ticker"]) == ("PRICE_HISTORY_CONFLICT", "")
+    assert verify.assess_candidates("OTHER", reports, ["NORMAL"], load)["status"] == "verified"
+    for years in (-10, 10):
+        shifted = conflict.shift(365 * years, freq="D")
+        result = verify.assess_candidates("ISIN:BMG475671050", reports, ["INFO"],
+                                          lambda _: verify.identifier_closes(shifted))
+        assert (result["status"], result["ticker"]) == ("NO_HISTORY", "")
+    excluded = verify.assess_candidates("ISIN:BMG475671050", reports, ["INFO"],
+                                        lambda _: verify.identifier_closes(conflict))
+    assert (excluded["status"], excluded["ticker"]) == ("IDENTITY_CONFLICT", "")
+
+
 def test_price_refresh_refetches_when_history_is_rebased() -> None:
     import yahoo_prices
     idx = pd.date_range("2024-01-01", periods=4, freq="D")
