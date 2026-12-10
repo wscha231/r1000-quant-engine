@@ -7,6 +7,7 @@ Absent evidence returns WAIT_OWNER_EVIDENCE before credentials or remote I/O.
 from __future__ import annotations
 
 import argparse
+from contextlib import contextmanager
 from datetime import date, timedelta
 import gzip
 import io
@@ -40,6 +41,7 @@ ROOT = Path(__file__).resolve().parents[1]
 MAX_STATE = 2_000_000
 JOB = "Managed A1 private OHLCV refresh"
 JOB_RESERVATION_SECONDS = 5400  # job timeout, including setup/final artifact
+PREFLIGHT_METER_SCHEMA = "a1-managed-preflight-meter-v1"
 PROVIDER_END_DELAY_MINUTES = 15  # conservative historical SIP, no real-time assumption
 MONITOR_BENCHMARK_SESSIONS = 22  # current and prior 20-session relative strength
 BENCHMARK_GAP_TASK = "R1000-A1-SPY-QQQ-GAP-20261126"
@@ -147,7 +149,8 @@ def budget_renewal(control):
     fields = {"schema", "parent_control_sha256", "parent_checkpoint_sha256",
               "parent_reservations_sha256", "carried_opening_usage", "additional_allowance"}
     require(isinstance(value, dict) and set(value) - {"post_parent_refusal", "post_parent_followups"} == fields
-            and value["schema"] == "a1-managed-single-slot-budget-renewal-v1",
+            and value["schema"] in {"a1-managed-single-slot-budget-renewal-v1",
+                                    "a1-managed-single-slot-budget-renewal-v2"},
             "MANAGED_BUDGET_RENEWAL")
     for key in ("parent_control_sha256", "parent_checkpoint_sha256", "parent_reservations_sha256"):
         require(isinstance(value[key], str) and managed.SHA.fullmatch(value[key]),
@@ -157,6 +160,8 @@ def budget_renewal(control):
     continuation_spec(spec)
     require("parent_control" in spec, "MANAGED_BUDGET_RENEWAL_SCOPE")
     recovery = same_session_spec(control)
+    require(recovery is None or value["schema"] == "a1-managed-single-slot-budget-renewal-v1",
+            "MANAGED_BUDGET_RENEWAL_SCOPE")
     proofs = [value["post_parent_refusal"]] if "post_parent_refusal" in value else []
     if "post_parent_followups" in value:
         followups = value["post_parent_followups"]
@@ -455,11 +460,11 @@ def deployed_source(control, gh, context, root=ROOT):
     return campaign.utc(pr.get("merged_at"))
 
 
-def run_history(control, gh, context):
+def run_history(control, gh, context, *, read_artifact=None):
     query = urlencode(dict(created=">=" + control["not_before"], per_page=100))
     payload = gh(f"repos/{REPO}/actions/workflows/{WORKFLOW}/runs?" + query)
     rows = payload.get("workflow_runs")
-    require(isinstance(rows, list) and payload.get("total_count") == len(rows) <= control["max_runs"],
+    require(isinstance(rows, list) and payload.get("total_count") == len(rows) <= 100,
             "MANAGED_HISTORY_INCOMPLETE_OR_BUDGET")
     require(all(isinstance(r, dict) and type(r.get("id")) is int and r["id"] > 0
                 and r.get("run_attempt") == 1 and r.get("head_branch") == "master"
@@ -470,14 +475,21 @@ def run_history(control, gh, context):
     rows.sort(key=lambda r: (r["created_at"], r["id"]))
     require(rows and rows[-1]["id"] == context["run_id"], "MANAGED_RUN_ORDER")
     require(all(r.get("status") == "completed" for r in rows[:-1]), "MANAGED_PRIOR_RUN_ACTIVE")
+    from tools.reconcile_a1_managed_close import verified_preflight_zero
+    accountable = []
     for run in rows[:-1]:
+        if read_artifact is not None and verified_preflight_zero(gh, run, read_artifact):
+            continue
         jobs = gh(f"repos/{REPO}/actions/runs/{run['id']}/jobs?per_page=100")
         require(isinstance(jobs.get("jobs"), list)
                 and jobs.get("total_count") == len(jobs["jobs"]) <= 100, "MANAGED_JOBS_INCOMPLETE")
         found = [j for j in jobs["jobs"] if j.get("name") == JOB]
         require(len(found) == 1 and found[0].get("status") == "completed", "MANAGED_JOB_UNCONFIRMED")
         run["managed_skipped"] = found[0].get("conclusion") == "skipped"
-    return rows
+        accountable.append(run)
+    accountable.append(rows[-1])
+    require(len(accountable) <= control["max_runs"], "MANAGED_HISTORY_INCOMPLETE_OR_BUDGET")
+    return accountable
 
 
 def benchmark_gap_history(control, gh, context):
@@ -1251,64 +1263,94 @@ def context_from_env():
                 run_id=int(os.getenv("GITHUB_RUN_ID", "0")))
 
 
+def blocked_result(reason):
+    return dict(status="BLOCKED", reason=reason if re.fullmatch(r"[A-Z_]{1,100}", reason) else "MANAGED_INTERNAL",
+                collection_enabled=False, source_admission=False, pit_verified=False, economic_authority=False)
+
+
+def preflight_meter(run_id, source_sha, observed_at, reason):
+    return dict(schema=PREFLIGHT_METER_SCHEMA, status="BLOCKED", reason=reason, phase="BEFORE_PROVIDER_AND_DRIVE",
+                run_id=run_id, run_attempt=1, source_sha=source_sha, observed_at_utc=observed_at,
+                provider_requests=0, drive_requests=0, drive_writes=0, reservation_created=False)
+
+
+@contextmanager
+def record_preflight_refusal(args, clock):
+    try:
+        yield
+    except Refused as error:
+        try:
+            ctx = context_from_env()
+        except ValueError:
+            raise error from None
+        if (ctx["repository"] == REPO and ctx["ref"] == "refs/heads/master"
+                and ctx["event"] in {"schedule", "workflow_dispatch"} and ctx["attempt"] == 1 and ctx["run_id"] > 0
+                and re.fullmatch(r"[0-9a-f]{40}", ctx["head"] or "") and not Path(args.meter).exists()):
+            meter = preflight_meter(ctx["run_id"], ctx["head"], clock().isoformat(), blocked_result(str(error))["reason"])
+            managed.write_report(args.meter, meter, [args.policy, args.inventory, args.output])
+        raise
+
+
 def run(args, *, gh=campaign.gh_json, drive_factory=OwnerDrive, clock=campaign.utc):
     for path, other in ((args.meter, args.output), (args.output, args.meter)):
         managed.protect_output(path, [args.policy, args.inventory, other])
-    policy, policy_sha = managed.load(args.policy)
-    inventory, inventory_sha = managed.load(args.inventory)
-    retained = managed.inventory_rows(inventory)
-    active = managed.policy_rows(policy, inventory_sha)
-    previous = previous_sha = None
-    if policy.get("previous_policy_sha256") is not None:
-        h = policy["previous_policy_sha256"]
-        require(isinstance(h, str) and managed.SHA.fullmatch(h), "MANAGED_PREVIOUS_POLICY")
-        previous, previous_sha = managed.load(Path(args.policy).parent / "a1_ohlcv_managed_history" / (h + ".json"))
-    managed.transition(policy, previous, previous_sha, retained, active, inventory_sha)
-    if policy.get("automatic_capture_enabled") is not True:
-        return dict(status="WAIT_OWNER_EVIDENCE", provider_requests=0, dispatches=0,
-                    collection_enabled=False, source_admission=False, pit_verified=False)
-    gap_requested = os.environ.get("A1_MANAGED_BENCHMARK_GAP", "") == "true"
-    control_name = "A1_MANAGED_BENCHMARK_GAP_CONTROL" if gap_requested else "A1_MANAGED_OHLCV_CONTROL"
-    raw = os.environ.get(control_name, "")
-    require(0 < len(raw.encode()) <= 16384, "MANAGED_CONTROL_REQUIRED")
-    control = decode(raw.encode())
-    now = clock()
-    control_sha = validate_control(control, inventory_sha, policy_sha, now)
-    gap = control.get("benchmark_gap_recovery") is True
-    require(gap == gap_requested, "MANAGED_BENCHMARK_GAP_ROUTE")
-    deadline = min(campaign.utc(control["expires_at"]),
-                   now + timedelta(seconds=control["max_active_seconds_per_run"]))
-    gh = MetadataReader(gh, deadline, clock)
-    ctx = context_from_env()
-    require(not gap or ctx["event"] == "workflow_dispatch", "MANAGED_BENCHMARK_GAP_ROUTE")
-    require("same_session_recovery" not in control or ctx["event"] == "workflow_dispatch",
-            "MANAGED_SAME_SESSION_NEW_SLOT")
-    deployed_at = deployed_source(control, gh, ctx)
-    require(owner_grant(control, control_sha, gh, now) >= deployed_at, "MANAGED_GRANT_PREDATES_DEPLOYMENT")
-    history = benchmark_gap_history(control, gh, ctx) if gap else run_history(control, gh, ctx)
-    source_history_fence(control, gh)
-    observed = clock()  # metadata validation must not freeze the provider clock
-    require(observed >= now, "MANAGED_MARKET_CLOCK_REGRESSION")
-    gate = capture_market_gate(control, observed)
-    target_sessions = benchmark_sessions(control)
-    if target_sessions:
-        require(gate.get("session_date") == target_sessions[-1], "MANAGED_BENCHMARK_SESSION_CHANGED")
-    endpoint = provider_endpoint_gate(gate["session_date"], observed) if gate["ready"] else None
-    if not gate["ready"] or not endpoint["ready"]:
-        marker = dict(schema="a1-managed-no-capture-v1",
-                      status="SKIP_MARKET_WINDOW" if not gate["ready"] else "SKIP_PROVIDER_ENDPOINT_WINDOW",
-                      managed_control_sha256=control_sha,run_id=ctx["run_id"],run_attempt=ctx["attempt"],
-                      source_sha=ctx["head"],observed_at_utc=observed.isoformat(),market_gate=gate,
-                      phase="BEFORE_CREDENTIALS",provider_requests=0,drive_requests=0,dispatches=0,
-                      collection_enabled=False,source_admission=False,pit_verified=False,
-                      economic_authority=False)
-        if endpoint is not None:
-            marker["provider_endpoint_gate"] = endpoint
-        managed.write_report(args.meter, marker, [args.policy,args.inventory,args.output])
-        return marker
-    key, secret = os.getenv("ALPACA_API_KEY", ""), os.getenv("ALPACA_API_SECRET", "")
-    require(key and secret and digest((key + "\0" + secret).encode()) == control["credential_binding"],
-            "MANAGED_CREDENTIAL_BINDING")
+    with record_preflight_refusal(args, clock):
+        policy, policy_sha = managed.load(args.policy)
+        inventory, inventory_sha = managed.load(args.inventory)
+        retained = managed.inventory_rows(inventory)
+        active = managed.policy_rows(policy, inventory_sha)
+        previous = previous_sha = None
+        if policy.get("previous_policy_sha256") is not None:
+            h = policy["previous_policy_sha256"]
+            require(isinstance(h, str) and managed.SHA.fullmatch(h), "MANAGED_PREVIOUS_POLICY")
+            previous, previous_sha = managed.load(Path(args.policy).parent / "a1_ohlcv_managed_history" / (h + ".json"))
+        managed.transition(policy, previous, previous_sha, retained, active, inventory_sha)
+        if policy.get("automatic_capture_enabled") is not True:
+            return dict(status="WAIT_OWNER_EVIDENCE", provider_requests=0, dispatches=0,
+                        collection_enabled=False, source_admission=False, pit_verified=False)
+        gap_requested = os.environ.get("A1_MANAGED_BENCHMARK_GAP", "") == "true"
+        control_name = "A1_MANAGED_BENCHMARK_GAP_CONTROL" if gap_requested else "A1_MANAGED_OHLCV_CONTROL"
+        raw = os.environ.get(control_name, "")
+        require(0 < len(raw.encode()) <= 16384, "MANAGED_CONTROL_REQUIRED")
+        control = decode(raw.encode())
+        now = clock()
+        control_sha = validate_control(control, inventory_sha, policy_sha, now)
+        gap = control.get("benchmark_gap_recovery") is True
+        require(gap == gap_requested, "MANAGED_BENCHMARK_GAP_ROUTE")
+        deadline = min(campaign.utc(control["expires_at"]),
+                       now + timedelta(seconds=control["max_active_seconds_per_run"]))
+        gh = MetadataReader(gh, deadline, clock)
+        ctx = context_from_env()
+        require(not gap or ctx["event"] == "workflow_dispatch", "MANAGED_BENCHMARK_GAP_ROUTE")
+        require("same_session_recovery" not in control or ctx["event"] == "workflow_dispatch",
+                "MANAGED_SAME_SESSION_NEW_SLOT")
+        deployed_at = deployed_source(control, gh, ctx)
+        require(owner_grant(control, control_sha, gh, now) >= deployed_at, "MANAGED_GRANT_PREDATES_DEPLOYMENT")
+        from tools.reconcile_a1_managed_close import fetch_artifact
+        history = benchmark_gap_history(control, gh, ctx) if gap else run_history(control, gh, ctx, read_artifact=fetch_artifact)
+        source_history_fence(control, gh)
+        observed = clock()  # metadata validation must not freeze the provider clock
+        require(observed >= now, "MANAGED_MARKET_CLOCK_REGRESSION")
+        gate = capture_market_gate(control, observed)
+        target_sessions = benchmark_sessions(control)
+        if target_sessions:
+            require(gate.get("session_date") == target_sessions[-1], "MANAGED_BENCHMARK_SESSION_CHANGED")
+        endpoint = provider_endpoint_gate(gate["session_date"], observed) if gate["ready"] else None
+        if not gate["ready"] or not endpoint["ready"]:
+            marker = dict(schema="a1-managed-no-capture-v1",
+                          status="SKIP_MARKET_WINDOW" if not gate["ready"] else "SKIP_PROVIDER_ENDPOINT_WINDOW",
+                          managed_control_sha256=control_sha,run_id=ctx["run_id"],run_attempt=ctx["attempt"],
+                          source_sha=ctx["head"],observed_at_utc=observed.isoformat(),market_gate=gate,
+                          phase="BEFORE_CREDENTIALS",provider_requests=0,drive_requests=0,dispatches=0,
+                          collection_enabled=False,source_admission=False,pit_verified=False,
+                          economic_authority=False)
+            if endpoint is not None:
+                marker["provider_endpoint_gate"] = endpoint
+            managed.write_report(args.meter, marker, [args.policy,args.inventory,args.output])
+            return marker
+        key, secret = os.getenv("ALPACA_API_KEY", ""), os.getenv("ALPACA_API_SECRET", "")
+        require(key and secret and digest((key + "\0" + secret).encode()) == control["credential_binding"],
+                "MANAGED_CREDENTIAL_BINDING")
     identity = dict(managed_control_sha256=control_sha, run_id=ctx["run_id"],
                     run_attempt=ctx["attempt"], source_sha=ctx["head"],
                     parent_checkpoint_sha256=None, examined_before=0,
@@ -1351,10 +1393,7 @@ def main():
     try:
         result = run(args)
     except Exception as exc:
-        reason = str(exc)
-        result = dict(status="BLOCKED", reason=reason if re.fullmatch(r"[A-Z_]{1,100}", reason)
-                      else "MANAGED_INTERNAL", collection_enabled=False, source_admission=False,
-                      pit_verified=False, economic_authority=False)
+        result = blocked_result(str(exc))
         code = 2
     managed.write_report(args.output, result, [args.policy, args.inventory, args.meter])
     print(json.dumps(result, sort_keys=True))
