@@ -68,6 +68,26 @@ def test_raw_close_undoes_later_splits() -> None:
     assert np.allclose(raw.values, [40.0, 40.0, 10.0, 10.0]), raw.values
 
 
+def test_identity_requires_history_and_a_unique_passing_candidate() -> None:
+    quarters = pd.date_range("2020-03-31", periods=5, freq="QE")
+    reports = pd.DataFrame({"as_of": quarters, "implied": 100.0})
+    prices = pd.Series(100.0, index=quarters)
+
+    def assess(candidates):
+        return verify.assess_candidates(reports, candidates, candidates.get)
+
+    assert assess({"A": prices.iloc[:4]})["status"] == "verified"
+    assert assess({"A": prices.iloc[:3]})["status"] == "partial"
+    ambiguous = assess({"A": prices, "B": prices * 1.02})
+    assert (ambiguous["status"], ambiguous["ticker"]) == ("CLASS_REVIEW", "")
+    assert assess({"STUB": prices.iloc[:2]})["status"] == "NO_HISTORY"
+    assert assess({"REUSED": prices.shift(10, freq="YE")})["status"] == "NO_HISTORY"
+    assert assess({"MISSING": None})["status"] == "no_price"
+    assert assess({"WRONG": prices * 2})["status"] == "mismatch"
+    assert assess({"A": prices.shift(-5, freq="D")})["status"] == "verified"
+    assert assess({"A": prices.shift(-6, freq="D")})["status"] == "NO_HISTORY"
+
+
 def test_price_refresh_refetches_when_history_is_rebased() -> None:
     import yahoo_prices
     idx = pd.date_range("2024-01-01", periods=4, freq="D")

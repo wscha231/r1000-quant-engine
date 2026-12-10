@@ -2,9 +2,9 @@
 
 For every quarterly IWB holding, implied price = market value / shares. A
 candidate ticker is accepted for a CUSIP when its unadjusted close on the
-report date is within +-5% of the implied price in at least 80% of the
-quarters it has prices for. This rejects reused tickers (a new issuer that took
-an old symbol) and wrong OpenFIGI guesses without any licensed reference data.
+report date is within +-5% of the implied price in at least 80% of all
+reported quarters and 80% of priced quarters. Multiple passing candidates
+require share-class review. This retrospective check uses the supplied history.
 
 Outputs (public, derived identifiers only, no prices):
 - public/identifiers/cusip_ticker_map.csv        one row per security_key (CUSIP or ISIN:...)
@@ -27,7 +27,7 @@ CANDIDATES = PUBLIC / "identifiers" / "cusip_candidates.csv"
 OUT = PUBLIC / "identifiers" / "cusip_ticker_map.csv"
 COVERAGE = PUBLIC / "identifiers" / "quarterly_price_coverage.csv"
 PRICES = PRIVATE / "prices_yahoo"
-TOLERANCE, MIN_MATCH_SHARE, MAX_STALE_DAYS = 0.05, 0.8, 6
+TOLERANCE, MIN_MATCH_SHARE, MAX_STALE_DAYS = 0.05, 0.8, 5
 
 
 def raw_close(df: pd.DataFrame) -> pd.Series:
@@ -35,6 +35,48 @@ def raw_close(df: pd.DataFrame) -> pd.Series:
     splits = df.get("Stock Splits", pd.Series(0.0, index=df.index)).replace(0, np.nan).fillna(1.0)
     later = splits[::-1].cumprod()[::-1].shift(-1).fillna(1.0)
     return (df["Close"] * later).dropna()
+
+
+def assess_candidates(reports, candidates, series):
+    """Return the existing map fields for one security's reported quarters."""
+    best = (0, 0)
+    ticker = ""
+    median_ratio = np.nan
+    passing = []
+    has_file = False
+    for symbol in dict.fromkeys(filter(None, candidates)):
+        prices = series(symbol)
+        if prices is None:
+            continue
+        has_file = True
+        prices = prices[np.isfinite(prices) & (prices > 0)].sort_index()
+        if prices.index.nunique() <= 2:
+            continue
+        quotes = prices.reindex(reports["as_of"], method="ffill",
+                                tolerance=pd.Timedelta(days=MAX_STALE_DAYS))
+        implied = reports["implied"].to_numpy(dtype=float)
+        valid = np.isfinite(implied) & (implied > 0) & quotes.notna().to_numpy()
+        ratios = quotes.to_numpy()[valid] / implied[valid]
+        matched = int(np.count_nonzero(np.isclose(ratios, 1, rtol=TOLERANCE, atol=1e-12)))
+        priced = len(ratios)
+        if priced and matched >= MIN_MATCH_SHARE * len(reports) and matched >= MIN_MATCH_SHARE * priced:
+            passing.append(symbol)
+        if (matched, priced) > best:
+            ticker, best, median_ratio = symbol, (matched, priced), round(float(np.median(ratios)), 4)
+
+    matched, priced = best
+    if len(passing) > 1:
+        status, ticker = "CLASS_REVIEW", ""
+    elif passing:
+        status = "verified"
+    elif matched:
+        status = "partial"
+    elif priced:
+        status, ticker = "mismatch", ""
+    else:
+        status = "NO_HISTORY" if has_file else "no_price"
+    return {"ticker": ticker, "status": status, "priced": priced, "matched": matched,
+            "median_ratio": median_ratio}
 
 
 def main() -> int:
@@ -58,30 +100,11 @@ def main() -> int:
     rows = []
     for cusip, g in h.groupby("security_key"):
         src = cand.loc[cusip, "source"] if cusip in cand.index else "unmapped"
-        best = None
-        for t in (cand.loc[cusip, "candidates"].split("|") if cusip in cand.index else []):
-            s = series(t) if t else None
-            if s is None or s.empty:
-                continue
-            ratios = []
-            for as_of, implied in zip(g["as_of"], g["implied"]):
-                px = s[:as_of]
-                ok = not px.empty and (as_of - px.index[-1]).days <= MAX_STALE_DAYS
-                ratios.append(px.iloc[-1] / implied if ok else np.nan)
-            r = np.array(ratios, dtype=float)
-            score = (int((np.abs(r - 1) <= TOLERANCE).sum()), int(np.isfinite(r).sum()))
-            if best is None or score > best[1]:
-                best = (t, score, float(np.nanmedian(r)) if score[1] else np.nan)
-        if best is None:
-            rows.append({"security_key": cusip, "ticker": "", "status": "no_price", "source": src,
-                         "quarters": len(g), "priced": 0, "matched": 0, "median_ratio": np.nan})
-            continue
-        t, (matched, priced), med = best
-        status = ("verified" if priced and matched / priced >= MIN_MATCH_SHARE
-                  else "partial" if matched else "mismatch")
-        rows.append({"security_key": cusip, "ticker": t if status != "mismatch" else "", "status": status,
-                     "source": src, "quarters": len(g), "priced": priced, "matched": matched,
-                     "median_ratio": round(med, 4) if np.isfinite(med) else np.nan})
+        candidates = cand.loc[cusip, "candidates"].split("|") if cusip in cand.index else []
+        result = assess_candidates(g, candidates, series)
+        rows.append({"security_key": cusip, "ticker": result["ticker"], "status": result["status"],
+                     "source": src, "quarters": len(g), "priced": result["priced"],
+                     "matched": result["matched"], "median_ratio": result["median_ratio"]})
     m = pd.DataFrame(rows)
     names = h.sort_values("as_of").groupby("security_key").agg(last_name=("name", "last"),
                                                          first_as_of=("as_of_date", "min"),
