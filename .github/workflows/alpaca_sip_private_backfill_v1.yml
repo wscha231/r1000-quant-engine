@@ -5,10 +5,12 @@ on:
   pull_request:
     paths:
       - 'tools/alpaca_sip_private_backfill_v1.py'
+      - 'tools/alpaca_sip_delisted_probe.py'
       - 'tools/alpaca_sip_campaign.py'
       - 'tools/alpaca_sip_source_revision.py'
       - 'tests/alpaca_sip_campaign_smoke.py'
       - 'tests/alpaca_sip_private_backfill_v1_smoke.py'
+      - 'tests/alpaca_sip_delisted_probe_smoke.py'
       - '.github/workflows/alpaca_sip_private_backfill_v1.yml'
       - 'data_static/iwb_holdings_seed.csv'
       - 'tools/twelve_private_capture.py'
@@ -18,12 +20,12 @@ on:
   workflow_dispatch:
     inputs:
       private_root_folder_id:
-        description: Existing owner-only private research root Drive folder ID
-        required: true
+        description: Owner-only research root for legacy routes (omit for the S0 probe)
+        required: false
         type: string
       private_data_folder_id:
-        description: Owner-only Alpaca subfolder directly beneath private root
-        required: true
+        description: Owner-only Alpaca subfolder for legacy routes (omit for the S0 probe)
+        required: false
         type: string
       private_research_authorized:
         description: Approve private research collection only
@@ -81,6 +83,7 @@ jobs:
           sparse-checkout: |
             /data_static/iwb_holdings_seed.csv
             /tools/alpaca_sip_private_backfill_v1.py
+            /tools/alpaca_sip_delisted_probe.py
             /tools/alpaca_sip_campaign.py
             /tools/alpaca_sip_source_revision.py
             /tests/alpaca_sip_campaign_smoke.py
@@ -89,6 +92,7 @@ jobs:
             /tools/macro_history_sources.py
             /tools/run_daily_market_session_gate.py
             /tests/alpaca_sip_private_backfill_v1_smoke.py
+            /tests/alpaca_sip_delisted_probe_smoke.py
             /tests/api_credentials_check_smoke.py
             /.github/workflows/alpaca_sip_private_backfill_v1.yml
       - uses: actions/setup-python@v5
@@ -103,6 +107,8 @@ jobs:
         run: |
           python -m unittest discover -s tests -p alpaca_sip_private_backfill_v1_smoke.py -v
           python -O -m unittest discover -s tests -p alpaca_sip_private_backfill_v1_smoke.py -v
+          python -m unittest discover -s tests -p alpaca_sip_delisted_probe_smoke.py -v
+          python -O -m unittest discover -s tests -p alpaca_sip_delisted_probe_smoke.py -v
           python -m tools.alpaca_sip_private_backfill_v1 --help > /dev/null
 
   capture:
@@ -114,13 +120,13 @@ jobs:
     env:
       A1_PRIVATE_RESEARCH_AUTHORIZED: ${{ inputs.private_research_authorized }}
       ALPACA_NONCOMMERCIAL_ACKNOWLEDGED: ${{ inputs.noncommercial_terms_acknowledged }}
-      INPUT_PRIVATE_ROOT_FOLDER_ID: ${{ !((inputs.campaign_control && (fromJSON(inputs.campaign_control).schema == 'a1-native-drive-read-39235028468-v1' || (fromJSON(inputs.campaign_control).schema == 'a1-native-drive-read-39235028468-v2' || fromJSON(inputs.campaign_control).schema == 'a1-native-drive-read-39235028468-v3' || fromJSON(inputs.campaign_control).schema == 'a1-sp500-gap174-capture-v1' || (contains(toJSON(fromJSON(inputs.campaign_control).authorization), '"allocation_profile"') || fromJSON(inputs.campaign_control).authorization.schema == 'a1-new3-one-capture-authorization-v1' || startsWith(fromJSON(inputs.campaign_control).authorization.task_key, 'R1000-A0-NEW3-') || fromJSON(inputs.campaign_control).authorization.allocation_reference == 'https://github.com/wscha231/r1000-quant-engine/issues/448#issuecomment-6474160005' || inputs.campaign_nonce == 'r1000-993-20261015-2bf95515202a2eca5a2100d5' || fromJSON(inputs.campaign_control).nonce == 'r1000-993-20261015-2bf95515202a2eca5a2100d5')))) || inputs.campaign_nonce == 'r1000-993-20261015-2bf95515202a2eca5a2100d5') && inputs.private_root_folder_id || '' }}
-      INPUT_PRIVATE_DATA_FOLDER_ID: ${{ !((inputs.campaign_control && (fromJSON(inputs.campaign_control).schema == 'a1-native-drive-read-39235028468-v1' || (fromJSON(inputs.campaign_control).schema == 'a1-native-drive-read-39235028468-v2' || fromJSON(inputs.campaign_control).schema == 'a1-native-drive-read-39235028468-v3' || fromJSON(inputs.campaign_control).schema == 'a1-sp500-gap174-capture-v1' || (contains(toJSON(fromJSON(inputs.campaign_control).authorization), '"allocation_profile"') || fromJSON(inputs.campaign_control).authorization.schema == 'a1-new3-one-capture-authorization-v1' || startsWith(fromJSON(inputs.campaign_control).authorization.task_key, 'R1000-A0-NEW3-') || fromJSON(inputs.campaign_control).authorization.allocation_reference == 'https://github.com/wscha231/r1000-quant-engine/issues/448#issuecomment-6474160005' || inputs.campaign_nonce == 'r1000-993-20261015-2bf95515202a2eca5a2100d5' || fromJSON(inputs.campaign_control).nonce == 'r1000-993-20261015-2bf95515202a2eca5a2100d5')))) || inputs.campaign_nonce == 'r1000-993-20261015-2bf95515202a2eca5a2100d5') && inputs.private_data_folder_id || '' }}
+      INPUT_PRIVATE_ROOT_FOLDER_ID: ${{ inputs.campaign_nonce != 'r1000-a1-s0-delisted-20261211' && (!((inputs.campaign_control && (fromJSON(inputs.campaign_control).schema == 'a1-native-drive-read-39235028468-v1' || (fromJSON(inputs.campaign_control).schema == 'a1-native-drive-read-39235028468-v2' || fromJSON(inputs.campaign_control).schema == 'a1-native-drive-read-39235028468-v3' || fromJSON(inputs.campaign_control).schema == 'a1-sp500-gap174-capture-v1' || (contains(toJSON(fromJSON(inputs.campaign_control).authorization), '"allocation_profile"') || fromJSON(inputs.campaign_control).authorization.schema == 'a1-new3-one-capture-authorization-v1' || startsWith(fromJSON(inputs.campaign_control).authorization.task_key, 'R1000-A0-NEW3-') || fromJSON(inputs.campaign_control).authorization.allocation_reference == 'https://github.com/wscha231/r1000-quant-engine/issues/448#issuecomment-6474160005' || inputs.campaign_nonce == 'r1000-993-20261015-2bf95515202a2eca5a2100d5' || fromJSON(inputs.campaign_control).nonce == 'r1000-993-20261015-2bf95515202a2eca5a2100d5')))) || inputs.campaign_nonce == 'r1000-993-20261015-2bf95515202a2eca5a2100d5') && inputs.private_root_folder_id || '') || '' }}
+      INPUT_PRIVATE_DATA_FOLDER_ID: ${{ inputs.campaign_nonce != 'r1000-a1-s0-delisted-20261211' && (!((inputs.campaign_control && (fromJSON(inputs.campaign_control).schema == 'a1-native-drive-read-39235028468-v1' || (fromJSON(inputs.campaign_control).schema == 'a1-native-drive-read-39235028468-v2' || fromJSON(inputs.campaign_control).schema == 'a1-native-drive-read-39235028468-v3' || fromJSON(inputs.campaign_control).schema == 'a1-sp500-gap174-capture-v1' || (contains(toJSON(fromJSON(inputs.campaign_control).authorization), '"allocation_profile"') || fromJSON(inputs.campaign_control).authorization.schema == 'a1-new3-one-capture-authorization-v1' || startsWith(fromJSON(inputs.campaign_control).authorization.task_key, 'R1000-A0-NEW3-') || fromJSON(inputs.campaign_control).authorization.allocation_reference == 'https://github.com/wscha231/r1000-quant-engine/issues/448#issuecomment-6474160005' || inputs.campaign_nonce == 'r1000-993-20261015-2bf95515202a2eca5a2100d5' || fromJSON(inputs.campaign_control).nonce == 'r1000-993-20261015-2bf95515202a2eca5a2100d5')))) || inputs.campaign_nonce == 'r1000-993-20261015-2bf95515202a2eca5a2100d5') && inputs.private_data_folder_id || '') || '' }}
       INPUT_END_DATE: ${{ inputs.end_date }}
       INPUT_MAX_NEW_SYMBOLS: ${{ inputs.max_new_symbols }}
-      INPUT_RESUME_FILE_ID: ${{ !((inputs.campaign_control && (fromJSON(inputs.campaign_control).schema == 'a1-native-drive-read-39235028468-v1' || (fromJSON(inputs.campaign_control).schema == 'a1-native-drive-read-39235028468-v2' || fromJSON(inputs.campaign_control).schema == 'a1-native-drive-read-39235028468-v3' || fromJSON(inputs.campaign_control).schema == 'a1-sp500-gap174-capture-v1' || (contains(toJSON(fromJSON(inputs.campaign_control).authorization), '"allocation_profile"') || fromJSON(inputs.campaign_control).authorization.schema == 'a1-new3-one-capture-authorization-v1' || startsWith(fromJSON(inputs.campaign_control).authorization.task_key, 'R1000-A0-NEW3-') || fromJSON(inputs.campaign_control).authorization.allocation_reference == 'https://github.com/wscha231/r1000-quant-engine/issues/448#issuecomment-6474160005' || inputs.campaign_nonce == 'r1000-993-20261015-2bf95515202a2eca5a2100d5' || fromJSON(inputs.campaign_control).nonce == 'r1000-993-20261015-2bf95515202a2eca5a2100d5')))) || inputs.campaign_nonce == 'r1000-993-20261015-2bf95515202a2eca5a2100d5') && inputs.resume_file_id || '' }}
-      INPUT_RESUME_SHA256: ${{ inputs.resume_sha256 }}
-      INPUT_CAMPAIGN_CONTROL: ${{ !((inputs.campaign_control && (fromJSON(inputs.campaign_control).schema == 'a1-native-drive-read-39235028468-v1' || (fromJSON(inputs.campaign_control).schema == 'a1-native-drive-read-39235028468-v2' || fromJSON(inputs.campaign_control).schema == 'a1-native-drive-read-39235028468-v3' || fromJSON(inputs.campaign_control).schema == 'a1-sp500-gap174-capture-v1' || (contains(toJSON(fromJSON(inputs.campaign_control).authorization), '"allocation_profile"') || fromJSON(inputs.campaign_control).authorization.schema == 'a1-new3-one-capture-authorization-v1' || startsWith(fromJSON(inputs.campaign_control).authorization.task_key, 'R1000-A0-NEW3-') || fromJSON(inputs.campaign_control).authorization.allocation_reference == 'https://github.com/wscha231/r1000-quant-engine/issues/448#issuecomment-6474160005' || inputs.campaign_nonce == 'r1000-993-20261015-2bf95515202a2eca5a2100d5' || fromJSON(inputs.campaign_control).nonce == 'r1000-993-20261015-2bf95515202a2eca5a2100d5')))) || inputs.campaign_nonce == 'r1000-993-20261015-2bf95515202a2eca5a2100d5') && inputs.campaign_control || '' }}
+      INPUT_RESUME_FILE_ID: ${{ inputs.campaign_nonce != 'r1000-a1-s0-delisted-20261211' && (!((inputs.campaign_control && (fromJSON(inputs.campaign_control).schema == 'a1-native-drive-read-39235028468-v1' || (fromJSON(inputs.campaign_control).schema == 'a1-native-drive-read-39235028468-v2' || fromJSON(inputs.campaign_control).schema == 'a1-native-drive-read-39235028468-v3' || fromJSON(inputs.campaign_control).schema == 'a1-sp500-gap174-capture-v1' || (contains(toJSON(fromJSON(inputs.campaign_control).authorization), '"allocation_profile"') || fromJSON(inputs.campaign_control).authorization.schema == 'a1-new3-one-capture-authorization-v1' || startsWith(fromJSON(inputs.campaign_control).authorization.task_key, 'R1000-A0-NEW3-') || fromJSON(inputs.campaign_control).authorization.allocation_reference == 'https://github.com/wscha231/r1000-quant-engine/issues/448#issuecomment-6474160005' || inputs.campaign_nonce == 'r1000-993-20261015-2bf95515202a2eca5a2100d5' || fromJSON(inputs.campaign_control).nonce == 'r1000-993-20261015-2bf95515202a2eca5a2100d5')))) || inputs.campaign_nonce == 'r1000-993-20261015-2bf95515202a2eca5a2100d5') && inputs.resume_file_id || '') || '' }}
+      INPUT_RESUME_SHA256: ${{ inputs.campaign_nonce != 'r1000-a1-s0-delisted-20261211' && (inputs.resume_sha256) || '' }}
+      INPUT_CAMPAIGN_CONTROL: ${{ inputs.campaign_nonce != 'r1000-a1-s0-delisted-20261211' && (!((inputs.campaign_control && (fromJSON(inputs.campaign_control).schema == 'a1-native-drive-read-39235028468-v1' || (fromJSON(inputs.campaign_control).schema == 'a1-native-drive-read-39235028468-v2' || fromJSON(inputs.campaign_control).schema == 'a1-native-drive-read-39235028468-v3' || fromJSON(inputs.campaign_control).schema == 'a1-sp500-gap174-capture-v1' || (contains(toJSON(fromJSON(inputs.campaign_control).authorization), '"allocation_profile"') || fromJSON(inputs.campaign_control).authorization.schema == 'a1-new3-one-capture-authorization-v1' || startsWith(fromJSON(inputs.campaign_control).authorization.task_key, 'R1000-A0-NEW3-') || fromJSON(inputs.campaign_control).authorization.allocation_reference == 'https://github.com/wscha231/r1000-quant-engine/issues/448#issuecomment-6474160005' || inputs.campaign_nonce == 'r1000-993-20261015-2bf95515202a2eca5a2100d5' || fromJSON(inputs.campaign_control).nonce == 'r1000-993-20261015-2bf95515202a2eca5a2100d5')))) || inputs.campaign_nonce == 'r1000-993-20261015-2bf95515202a2eca5a2100d5') && inputs.campaign_control || '') || '' }}
       INPUT_CAMPAIGN_NONCE: ${{ inputs.campaign_nonce }}
       INPUT_PRIVATE_NEW3_R2: ${{ (inputs.campaign_nonce == 'r1000-993-20261015-2bf95515202a2eca5a2100d5' || (inputs.campaign_control && (contains(toJSON(fromJSON(inputs.campaign_control).authorization), '"allocation_profile"') || fromJSON(inputs.campaign_control).authorization.schema == 'a1-new3-one-capture-authorization-v1' || startsWith(fromJSON(inputs.campaign_control).authorization.task_key, 'R1000-A0-NEW3-') || fromJSON(inputs.campaign_control).authorization.allocation_reference == 'https://github.com/wscha231/r1000-quant-engine/issues/448#issuecomment-6474160005' || inputs.campaign_nonce == 'r1000-993-20261015-2bf95515202a2eca5a2100d5' || fromJSON(inputs.campaign_control).nonce == 'r1000-993-20261015-2bf95515202a2eca5a2100d5'))) && 'true' || 'false' }}
       INPUT_PRIVATE_PRICE174: ${{ inputs.campaign_control && fromJSON(inputs.campaign_control).schema == 'a1-sp500-gap174-capture-v1' && 'true' || 'false' }}
@@ -133,6 +139,7 @@ jobs:
           sparse-checkout: |
             /data_static/iwb_holdings_seed.csv
             /tools/alpaca_sip_private_backfill_v1.py
+            /tools/alpaca_sip_delisted_probe.py
             /tools/alpaca_sip_campaign.py
             /tools/alpaca_sip_source_revision.py
             /tests/alpaca_sip_campaign_smoke.py
@@ -141,6 +148,7 @@ jobs:
             /tools/macro_history_sources.py
             /tools/run_daily_market_session_gate.py
             /tests/alpaca_sip_private_backfill_v1_smoke.py
+            /tests/alpaca_sip_delisted_probe_smoke.py
             /tests/api_credentials_check_smoke.py
             /.github/workflows/alpaca_sip_private_backfill_v1.yml
       - uses: actions/setup-python@v5
@@ -154,6 +162,7 @@ jobs:
       - name: Validate bounded collector before data capture
         run: python -m unittest discover -s tests -p alpaca_sip_private_backfill_v1_smoke.py -v
       - name: Prepare bounded control metadata before credentials
+        if: env.INPUT_CAMPAIGN_NONCE != 'r1000-a1-s0-delisted-20261211'
         run: |
           python - <<'PY'
           import os
@@ -189,7 +198,7 @@ jobs:
               native_read_route_control(value)
           PY
       - name: Reconcile exact failed Drive POST with native metered reads
-        if: env.INPUT_NATIVE_READ_ONLY == 'true'
+        if: env.INPUT_CAMPAIGN_NONCE != 'r1000-a1-s0-delisted-20261211' && env.INPUT_NATIVE_READ_ONLY == 'true'
         env:
           MACRO_DRIVE_CONFIG: ${{ secrets.RCLONE_CONFIG_GDRIVE }}
           GH_TOKEN: ${{ github.token }}
@@ -198,7 +207,7 @@ jobs:
             --native-read-control "$RUNNER_TEMP/campaign_control.json" \
             --state-dir "$RUNNER_TEMP/native-read-state"
       - name: Preserve native read meter without original bytes or private IDs
-        if: always() && env.INPUT_NATIVE_READ_ONLY == 'true'
+        if: always() && env.INPUT_CAMPAIGN_NONCE != 'r1000-a1-s0-delisted-20261211' && env.INPUT_NATIVE_READ_ONLY == 'true'
         timeout-minutes: 1
         uses: actions/upload-artifact@v4
         with:
@@ -207,7 +216,7 @@ jobs:
           if-no-files-found: warn
           retention-days: 7
       - name: Collect immutable owner-only Alpaca history
-        if: env.INPUT_NATIVE_READ_ONLY != 'true'
+        if: env.INPUT_CAMPAIGN_NONCE != 'r1000-a1-s0-delisted-20261211' && env.INPUT_NATIVE_READ_ONLY != 'true'
         env:
           ALPACA_API_KEY: ${{ secrets.ALPACA_API_KEY }}
           ALPACA_API_SECRET: ${{ secrets.ALPACA_API_SECRET }}
@@ -222,9 +231,18 @@ jobs:
             --resume-file-id "$INPUT_RESUME_FILE_ID" \
             --resume-sha256 "$INPUT_RESUME_SHA256" \
             --campaign-control-file "$RUNNER_TEMP/campaign_control.json"
+      - name: Evaluate exact S0 delisted scope
+        if: env.INPUT_CAMPAIGN_NONCE == 'r1000-a1-s0-delisted-20261211'
+        env:
+          S0_EXISTING_ROOT_CONTROL: ${{ secrets.A1_MANAGED_OHLCV_CONTROL }}
+          ALPACA_API_KEY: ${{ secrets.ALPACA_API_KEY }}
+          ALPACA_API_SECRET: ${{ secrets.ALPACA_API_SECRET }}
+          MACRO_DRIVE_CONFIG: ${{ secrets.RCLONE_CONFIG_GDRIVE }}
+          GH_TOKEN: ${{ github.token }}
+        run: python -m tools.alpaca_sip_delisted_probe
       # Only typed counters/hash bindings, never provider bytes or private refs.
       - name: Preserve conservative meter even on failure
-        if: always() && env.INPUT_NATIVE_READ_ONLY != 'true'
+        if: always() && (env.INPUT_NATIVE_READ_ONLY != 'true' || env.INPUT_CAMPAIGN_NONCE == 'r1000-a1-s0-delisted-20261211')
         uses: actions/upload-artifact@v4
         with:
           name: a1-campaign-meter
