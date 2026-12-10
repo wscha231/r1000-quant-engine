@@ -8,27 +8,63 @@ import io
 import json
 import sys
 import zipfile
-from datetime import date
+from datetime import date, datetime, timezone
 from pathlib import Path
 
-import pandas as pd
-import pandas_market_calendars as calendars
-
 ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT))
-from data_system.collectors.common import security_key
-from tools import audit_sec_13f_filing_freshness as audit
-from tools import build_sec_13f_manager_universe as managers
 
 THEMES = "XLK XLF XLE XLV XLI XLY XLP XLU XLB XLRE XLC SMH IGV XBI KRE ITB XOP XME IYT XRT".split()
 LAKE_HEAD = "af1f245078f54c4f382a973240d83ea7da6d48e284e37b8581b47efad51c9d22"
+CUTOFF = "2026-12-10T14:35:00+00:00"
 
 
 def digest(data):
     return hashlib.sha256(data).hexdigest()
 
 
-def measure(drive: Path, prices: Path, manifest: Path):
+def check_vintages(rows):
+    """Never splice amendments into the original quarter, even with disjoint keys."""
+    seen = {}
+    cutoff = datetime.fromisoformat(CUTOFF)
+    for period, accession, form, clock in rows:
+        accepted = datetime.fromisoformat(clock)
+        if (not accession.strip() or form != "NPORT-P" or accepted.utcoffset() is None
+                or accepted > cutoff or accepted.date() <= date.fromisoformat(period)):
+            raise ValueError("Missing, late or unreviewed filing version")
+        version = (accession, accepted.astimezone(timezone.utc))
+        if seen.setdefault(period, version) != version:
+            raise ValueError("Mixed filing versions in a quarter")
+    if not seen:
+        raise ValueError("Empty filing universe")
+
+
+def bulk_inventory(path, prior_report=None):
+    """Pin the same bulk generation, optionally reusing its reviewed inventory only."""
+    expected = "c72627d20d7da7e8f93ae4001a921fb93c006ae4a431e7bb3eee5dd972d43e6f"
+    if prior_report is not None:
+        data = prior_report.read_bytes().replace(b"\r\n", b"\n")
+        if digest(data) != "41a2566a710de730a0c516ce20f79be66518cc22272a92323adb4a606db2ec9f":
+            raise ValueError("Unrecognized prior M0 evidence")
+        previous = json.loads(data)
+        if previous["input_sha256"]["companyfacts"] != expected:
+            raise ValueError("Unrecognized bulk generation")
+        return expected, previous["bulk_members_latest_zip_date"]
+    with path.open("rb") as fp:
+        if hashlib.file_digest(fp, "sha256").hexdigest() != expected:
+            raise ValueError("Companyfacts inventory generation changed")
+        fp.seek(0)
+        with zipfile.ZipFile(fp) as z:
+            return expected, [len(z.infolist()), list(max(i.date_time for i in z.infolist())[:3])]
+
+
+def measure(drive: Path, prices: Path, manifest: Path, prior_report: Path | None = None):
+    import pandas as pd
+    import pandas_market_calendars as calendars
+    sys.path.insert(0, str(ROOT))
+    from data_system.collectors.common import security_key
+    from tools import audit_sec_13f_filing_freshness as audit
+    from tools import build_sec_13f_manager_universe as managers
+
     hashes = {}
     public = ROOT / "data_system/public"
     handoff = drive / "handoff/claude_20261209"
@@ -71,6 +107,8 @@ def measure(drive: Path, prices: Path, manifest: Path):
                for x in legacy}
     n = table("nport", public / "iwb_membership/iwb_nport_holdings.csv.gz",
               dtype=str, compression="gzip")
+    check_vintages(n[["as_of_date", "accession", "form", "available_from_et"]]
+                   .drop_duplicates().itertuples(index=False, name=None))
     n = n[(n.asset_cat == "EC") & (n.balance.astype(float) > 0)].copy()
     n["key"] = [security_key(c, i) for c, i in zip(n.cusip, n["isin"])]
     mapping = table("map", public / "identifiers/cusip_ticker_map.csv", dtype=str)
@@ -147,12 +185,8 @@ def measure(drive: Path, prices: Path, manifest: Path):
     events = life[["merger", "exchange_verified", "delisting_obs", "form25"]].ne("").any(axis=1)
     result["exit_leads_total"] = [int(events.sum()), len(life)]
     result["lifecycle_rows"] = len(table("lifecycle", ROOT / "data_static/run287_exact_packet/security_lifecycle_events.csv"))
-    bulk = drive / "data_raw/free/sec/companyfacts.zip"
-    with bulk.open("rb") as fp:
-        hashes["companyfacts"] = hashlib.file_digest(fp, "sha256").hexdigest()
-        fp.seek(0)
-        with zipfile.ZipFile(fp) as z:
-            result["bulk_members_latest_zip_date"] = [len(z.infolist()), list(max(i.date_time for i in z.infolist())[:3])]
+    hashes["companyfacts"], result["bulk_members_latest_zip_date"] = bulk_inventory(
+        drive / "data_raw/free/sec/companyfacts.zip", prior_report)
     fsds = sorted((drive / "cache_fsds").glob("????q?.zip"))
     checked_zip = read("latest_fsds", fsds[-1])
     with zipfile.ZipFile(io.BytesIO(checked_zip)) as z:
@@ -182,7 +216,7 @@ def measure(drive: Path, prices: Path, manifest: Path):
     report = audit.evaluate_freshness(
         schedule=audit.load_schedule(audit.DEFAULT_SCHEDULE), filings=index,
         selected_manager_ciks=audit.manager_ciks_from_text("\n".join(tokens)),
-        as_of=date(2026, 12, 10), as_of_at="2026-12-10T14:35:00Z",
+        as_of=date(2026, 12, 10), as_of_at=CUTOFF,
         holdings=holdings, require_parsed_holdings=True)
     result["13f"] = {k: report[k] for k in (
         "selected_manager_count", "covered_selected_manager_count", "required_period_parsed_manager_count",
@@ -224,6 +258,10 @@ def measure(drive: Path, prices: Path, manifest: Path):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--prior-report", type=Path, help="Reuse only the pinned Dec 10 ZIP inventory, never a fresh read")
     for opt in ("drive", "prices", "manifest"):
         parser.add_argument("--" + opt, required=True, type=Path)
-    print(json.dumps(measure(**vars(parser.parse_args())), indent=2, sort_keys=True, allow_nan=False))
+    args = parser.parse_args()
+    if args.prior_report is not None:
+        print("Reusing reviewed M0 bulk metadata only. No new companyfacts verification.", file=sys.stderr)
+    print(json.dumps(measure(**vars(args)), indent=2, sort_keys=True, allow_nan=False))

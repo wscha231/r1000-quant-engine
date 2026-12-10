@@ -32,6 +32,8 @@ python tools/measure_learning_coverage.py --drive <private-root> --prices <price
 python tests/learning_data_catalog_smoke.py
 ```
 
+The default command reopens the pinned companyfacts ZIP. The corrected revision reused only its member count and latest member date via `--prior-report <prior_m0.json>`. Export `docs/learning_coverage_20261210.json` from commit `9a6902772d6a1ef9a62fb7f273b3f8c55084f6c0` as UTF-8 without BOM. Its LF SHA-256 must be `41a2566a710de730a0c516ce20f79be66518cc22272a92323adb4a606db2ec9f`. A6 reproduced that inventory from the archive. The repeat used the previous inventory after a disk-space failure and a rate-limited copy. This option does not verify a new archive or demonstrate current freshness.
+
 The script prints only counts, dates, percentages and hashes. Compare parsed JSON with the [frozen report](learning_coverage_20261210.json). If a required file is inaccessible, stop and record BLOCKED. Never overwrite the frozen evidence on failure. Git text and the script use LF-normalized SHA-256, private and compressed inputs use exact bytes. Keep the repository outside the private mount. A new generation requires a new report. The report is the catalog's evidence target. Family measurement keys select fields in it. A null measurement means unverified, including sources outside this intake. V1 status and clock strings remain as legacy metadata only. Consumers requiring the v1 schema must explicitly migrate.
 
 - For early quarters the arrays give equity count, candidate weight percent and exact-day price-proxy percent. Null denotes no base history. For N-PORT they give count and legacy map weight, then a separate session, price-compatible count and weight. Compare reported USD value divided by shares with the as-traded price reconstructed from split factors, within ±2%. The denominator includes unmapped equity. Do not add candidate weight and price coverage. Price matches with retrospective symbols or reconstructed splits cannot authorize point-in-time use.
@@ -61,3 +63,63 @@ Both tables use a versioned security key, a UTC signal timestamp, a universe sna
 2. Reconcile dated identities, original bars, verified exits and the 20 fixed ETF histories. Resolve financial freshness and 13F security mapping before expanding model inputs. Then review event clocks, short interest and forward-only estimates.
 3. THEME uses 126 sessions, at least 120 valid ETF returns and 100 common observations, residual correlation threshold 0.30, solo fallback and registration order for ties. The caps are 6 of 20 and 3 of 8. No ETF substitution. Primary s25 applies 25 bp stocks and 3 bp ETFs per side. Keep all25 and the historical 10 bp comparison separate. No evaluation here.
 4. OWNER decisions remain separate for S0 control and window, any S3 scope expansion, new hosts, storage, entitlements, paid data and Paper inception. CIO sets Control ER v0 priority and resolves label definitions, the proposed BIL defense change versus frozen STOP, and any future promotion policy. This draft changes none of them. No live orders, training, backtest, Fullrun, automatic merge or promotion.
+
+## 2026-12-10
+
+### 23:48 KST - learning-input-inventory-v2
+
+- scope: Measure archived research inputs and define M0 eligibility without running a model.
+- files:
+  - `data_system/catalog.json` ->preserve dataset IDs and add evidence metadata
+  - `docs/LEARNING_DATA_REQUIREMENTS_V1.md` ->define D1 through D14 and temporal rejection cases
+  - `docs/learning_coverage_20261210.json` ->freeze aggregate evidence
+  - `tools/measure_learning_coverage.py` ->read existing archives without provider calls
+  - `tools/run_pr_validation.py` ->register the smoke check
+  - `tests/learning_data_catalog_smoke.py` ->verify hashes and quarter integrity
+  - `docs/AGENT_SHARED_LESSONS_LEDGER.md` ->distinguish filings from usable holdings
+- symbols_added:
+  - `measure(drive, prices, manifest)`, `digest(data)`, `read(label, path)`, `table(label, path, **kwargs)`, `parquet(label, path, columns=None)`, `checked(label, path, expected)`, `pack(label, filename, expected, member)` ->measure the inventory
+  - `normalized_sha(path)`, `LearningCatalogTest`, `test_evidence(self)`, `test_quarters(self)` ->validate the snapshot
+- symbols_changed:
+  - none
+- config_fields_added:
+  - `layer: list[str] = []`, `pit_rule: str = required`, `history_from: date | null = null` ->scope and clocks
+  - `coverage_gate: str = required`, `coverage_measured: str | null = null`, `coverage_evidence_sha256: str = required`, `status: str = BLOCKED` ->inventory diagnostics
+  - `purpose: str = INVENTORY_ONLY`, `eligible_for_training: bool = false`, `coverage_evidence: str = required`, `learning_requirements: list = []` ->scope the evidence
+  - `requirement: str = required`, `legacy_status: str | null = null`, `legacy_pit_rule: str | null = null` ->retain source history
+- breaking_changes:
+  - Consumers pinned to catalog v1 must migrate. Prior descriptions are in legacy fields.
+- outputs:
+  - `docs/learning_coverage_20261210.json` ->aggregate measurements and evidence digests only
+- validation:
+  - python tests/learning_data_catalog_smoke.py passed
+  - python tests/data_catalog_smoke.py passed
+  - python tests/data_coverage_gate_smoke.py passed
+- risks_or_notes:
+  - The U0 audit pins the root CHANGELOG blob. This dated entry lives in the owning contract.
+  - Retrospective identity diagnostics have no training or portfolio authority.
+
+### 23:56 KST - preserve-audit-inputs-and-check-filing-versions
+
+- scope: Reject multiple versions of a quarterly schedule before any row filtering.
+- files:
+  - `tools/measure_learning_coverage.py` ->require one original accession and clock per quarter
+  - `tests/learning_data_catalog_smoke.py` ->exercise mixed filings and late clocks
+  - `docs/learning_coverage_20261210.json`, `data_system/catalog.json` ->refresh evidence digests
+  - `docs/AGENT_SHARED_LESSONS_LEDGER.md`, `docs/LEARNING_DATA_REQUIREMENTS_V1.md` ->record the audit constraint
+- symbols_added:
+  - `check_vintages(rows)` ->reject empty, late and mixed filings
+  - `bulk_inventory(path, prior_report=None)`, `LearningCatalogTest.test_unrecognized_inventory(self)` ->bind the archive generation and reject changed evidence
+  - `LearningCatalogTest.test_reject_mixed_or_unavailable_filings(self)` ->exercise rejection paths
+- symbols_changed:
+  - `measure(drive, prices, manifest, prior_report=None)` ->check filing versions and allow explicit reuse of the pinned bulk inventory
+- config_fields_added:
+  - none
+- breaking_changes:
+  - none
+- outputs:
+  - `docs/learning_coverage_20261210.json` ->same measurements with updated script digest
+- validation:
+  - python tests/learning_data_catalog_smoke.py
+- risks_or_notes:
+  - Resolve amendments in a separate reviewed release. This inventory refuses to splice them.

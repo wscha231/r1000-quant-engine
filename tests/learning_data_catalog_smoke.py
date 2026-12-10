@@ -1,10 +1,14 @@
 """Offline integrity checks for the M0 draft. No private storage or network required."""
 import hashlib
 import json
+import sys
+import tempfile
 import unittest
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))
+from tools.measure_learning_coverage import bulk_inventory, check_vintages
 
 
 def normalized_sha(path):
@@ -12,6 +16,29 @@ def normalized_sha(path):
 
 
 class LearningCatalogTest(unittest.TestCase):
+    def test_unrecognized_inventory(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "changed"
+            path.write_bytes(b"{}")
+            with self.assertRaisesRegex(ValueError, "Unrecognized prior"):
+                bulk_inventory(None, path)
+            with self.assertRaisesRegex(ValueError, "generation changed"):
+                bulk_inventory(path)
+
+    def test_reject_mixed_or_unavailable_filings(self):
+        row = ("2019-09-30", "original", "NPORT-P", "2019-11-25T15:32:52-05:00")
+        check_vintages([row, row])
+        for other in [
+            (row[0], "other", *row[2:]),
+            (row[0], row[1], "NPORT-P/A", row[3]),
+            (*row[:3], "2019-11-25T15:33:00-05:00"),
+            (*row[:3], "2019-11-25T15:32:52"),
+            (*row[:3], "2026-12-10T14:35:01+00:00"),
+            (*row[:3], "2019-08-31T00:00:00+00:00"),
+        ]:
+            with self.subTest(other=other), self.assertRaises(ValueError):
+                check_vintages([row, other])
+
     def test_evidence(self):
         catalog = json.loads((ROOT / "data_system/catalog.json").read_bytes())
         self.assertEqual(catalog["schema"], "r1000-data-system-catalog-v2")

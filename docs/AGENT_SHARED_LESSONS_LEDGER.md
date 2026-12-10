@@ -8,6 +8,9 @@
 - A stored catalog can survive a cancelled run without a linked execution.
   Keep its measurements diagnostic. A later skipped workflow cannot attest it.
   [M0 input inventory](LEARNING_DATA_REQUIREMENTS_V1.md)
+- Keep the U0-pinned CHANGELOG intact and put dated notes in the owning
+  contract. Reject mixed filing clocks or accessions before equity filtering,
+  including amendments whose security keys are disjoint from the original.
 
 ### 2026-12-07 — Resolve ETFs as trust series before reading N-PORT holdings
 

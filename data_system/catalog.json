@@ -26,7 +26,7 @@
       "history_from": "2015-12-31",
       "coverage_gate": "Every quarter >=98% by equity value for dated identity and separately for prices.",
       "coverage_measured": "29 quarter ends. See nport_rows_legacy_map_pct.",
-      "coverage_evidence_sha256": "41a2566a710de730a0c516ce20f79be66518cc22272a92323adb4a606db2ec9f",
+      "coverage_evidence_sha256": "0a4688bb18e639bd785a08ef4d90c274e860a177efaa2b14a0236989767348dd",
       "status": "PARTIAL"
     },
     {
@@ -48,7 +48,7 @@
       "history_from": "2015-12-31",
       "coverage_gate": "Every quarter >=98% by equity value for dated identity and separately for prices.",
       "coverage_measured": "1585 candidate records only.",
-      "coverage_evidence_sha256": "41a2566a710de730a0c516ce20f79be66518cc22272a92323adb4a606db2ec9f",
+      "coverage_evidence_sha256": "0a4688bb18e639bd785a08ef4d90c274e860a177efaa2b14a0236989767348dd",
       "status": "PARTIAL"
     },
     {
@@ -70,7 +70,7 @@
       "history_from": "2015-12-31",
       "coverage_gate": "Every quarter >=98% by equity value for dated identity and separately for prices.",
       "coverage_measured": "See nport_session_compatible_n_pct. Mapping is retrospective.",
-      "coverage_evidence_sha256": "41a2566a710de730a0c516ce20f79be66518cc22272a92323adb4a606db2ec9f",
+      "coverage_evidence_sha256": "0a4688bb18e639bd785a08ef4d90c274e860a177efaa2b14a0236989767348dd",
       "status": "PARTIAL"
     },
     {
@@ -93,7 +93,7 @@
       "history_from": "2013-01-01",
       "coverage_gate": "Frozen 20 ETF set, >=120 returns and >=100 common observations.",
       "coverage_measured": "1157 of 1161 profiles with SIC. Static labels only.",
-      "coverage_evidence_sha256": "41a2566a710de730a0c516ce20f79be66518cc22272a92323adb4a606db2ec9f",
+      "coverage_evidence_sha256": "0a4688bb18e639bd785a08ef4d90c274e860a177efaa2b14a0236989767348dd",
       "status": "PARTIAL"
     },
     {
@@ -119,7 +119,7 @@
       "history_from": "2015-01-01",
       "coverage_gate": "At least 98% of each equity subtotal and complete required benchmark windows.",
       "coverage_measured": "1231 files. See prices and nport_session_compatible_n_pct.",
-      "coverage_evidence_sha256": "41a2566a710de730a0c516ce20f79be66518cc22272a92323adb4a606db2ec9f",
+      "coverage_evidence_sha256": "0a4688bb18e639bd785a08ef4d90c274e860a177efaa2b14a0236989767348dd",
       "status": "BLOCKED"
     },
     {
@@ -141,7 +141,7 @@
       "history_from": "2013-01-01",
       "coverage_gate": "Verified catalog, execution and reports for the exact generation.",
       "coverage_measured": "24 public CSV files. Current revisions only.",
-      "coverage_evidence_sha256": "41a2566a710de730a0c516ce20f79be66518cc22272a92323adb4a606db2ec9f",
+      "coverage_evidence_sha256": "0a4688bb18e639bd785a08ef4d90c274e860a177efaa2b14a0236989767348dd",
       "status": "BLOCKED"
     }
   ],
@@ -160,7 +160,7 @@
       "history_from": "2014-01-01",
       "coverage_gate": "Annual comparison and original accession must be available at signal.",
       "coverage_measured": "19922 ZIP members. Latest member date 2026-06-15.",
-      "coverage_evidence_sha256": "41a2566a710de730a0c516ce20f79be66518cc22272a92323adb4a606db2ec9f",
+      "coverage_evidence_sha256": "0a4688bb18e639bd785a08ef4d90c274e860a177efaa2b14a0236989767348dd",
       "status": "PARTIAL"
     },
     {
@@ -175,7 +175,7 @@
       "history_from": "2014-01-01",
       "coverage_gate": "Annual comparison and original accession must be available at signal.",
       "coverage_measured": "44 archive names, 2015Q2 to 2026Q1. Latest archive opened.",
-      "coverage_evidence_sha256": "41a2566a710de730a0c516ce20f79be66518cc22272a92323adb4a606db2ec9f",
+      "coverage_evidence_sha256": "0a4688bb18e639bd785a08ef4d90c274e860a177efaa2b14a0236989767348dd",
       "status": "PARTIAL"
     },
     {
@@ -191,7 +191,7 @@
       "history_from": "2015-01-01",
       "coverage_gate": "Verified transaction class, owner and accession per event.",
       "coverage_measured": "223116 transaction rows. See form4.",
-      "coverage_evidence_sha256": "41a2566a710de730a0c516ce20f79be66518cc22272a92323adb4a606db2ec9f",
+      "coverage_evidence_sha256": "0a4688bb18e639bd785a08ef4d90c274e860a177efaa2b14a0236989767348dd",
       "status": "PARTIAL"
     },
     {
@@ -206,7 +206,7 @@
       "history_from": "2015-01-01",
       "coverage_gate": "Selected manager coverage >=80%, per filing mapped rows >=20% and value >=50%.",
       "coverage_measured": "2026Q3 mapped manager gate 5/34. See 13f.",
-      "coverage_evidence_sha256": "41a2566a710de730a0c516ce20f79be66518cc22272a92323adb4a606db2ec9f",
+      "coverage_evidence_sha256": "0a4688bb18e639bd785a08ef4d90c274e860a177efaa2b14a0236989767348dd",
       "status": "BLOCKED"
     },
     {
@@ -223,7 +223,7 @@
       "history_from": "2013-01-01",
       "coverage_gate": "Frozen 20 ETF set, >=120 returns and >=100 common observations.",
       "coverage_measured": "2782 holdings rows. Exposure inputs still incomplete.",
-      "coverage_evidence_sha256": "41a2566a710de730a0c516ce20f79be66518cc22272a92323adb4a606db2ec9f",
+      "coverage_evidence_sha256": "0a4688bb18e639bd785a08ef4d90c274e860a177efaa2b14a0236989767348dd",
       "status": "PARTIAL"
     },
     {
@@ -238,7 +238,7 @@
       "history_from": "2015-01-01",
       "coverage_gate": "Historical training excluded pending licensed as-of vintages.",
       "coverage_measured": "698 flagged rows of 4677. Forward only.",
-      "coverage_evidence_sha256": "41a2566a710de730a0c516ce20f79be66518cc22272a92323adb4a606db2ec9f",
+      "coverage_evidence_sha256": "0a4688bb18e639bd785a08ef4d90c274e860a177efaa2b14a0236989767348dd",
       "status": "BLOCKED"
     },
     {
@@ -253,7 +253,7 @@
       "history_from": "2013-01-01",
       "coverage_gate": "Verified catalog, execution and reports for the exact generation.",
       "coverage_measured": null,
-      "coverage_evidence_sha256": "41a2566a710de730a0c516ce20f79be66518cc22272a92323adb4a606db2ec9f",
+      "coverage_evidence_sha256": "0a4688bb18e639bd785a08ef4d90c274e860a177efaa2b14a0236989767348dd",
       "status": "BLOCKED"
     },
     {
@@ -268,7 +268,7 @@
       "history_from": "2013-01-01",
       "coverage_gate": "Verified catalog, execution and reports for the exact generation.",
       "coverage_measured": "No matching execution in generation 49.",
-      "coverage_evidence_sha256": "41a2566a710de730a0c516ce20f79be66518cc22272a92323adb4a606db2ec9f",
+      "coverage_evidence_sha256": "0a4688bb18e639bd785a08ef4d90c274e860a177efaa2b14a0236989767348dd",
       "status": "BLOCKED"
     },
     {
@@ -286,7 +286,7 @@
       "history_from": "2015-01-01",
       "coverage_gate": "At least 98% of each equity subtotal and complete required benchmark windows.",
       "coverage_measured": null,
-      "coverage_evidence_sha256": "41a2566a710de730a0c516ce20f79be66518cc22272a92323adb4a606db2ec9f",
+      "coverage_evidence_sha256": "0a4688bb18e639bd785a08ef4d90c274e860a177efaa2b14a0236989767348dd",
       "status": "BLOCKED"
     },
     {
@@ -304,7 +304,7 @@
       "history_from": "2015-01-01",
       "coverage_gate": "At least 98% of each equity subtotal and complete required benchmark windows.",
       "coverage_measured": null,
-      "coverage_evidence_sha256": "41a2566a710de730a0c516ce20f79be66518cc22272a92323adb4a606db2ec9f",
+      "coverage_evidence_sha256": "0a4688bb18e639bd785a08ef4d90c274e860a177efaa2b14a0236989767348dd",
       "status": "BLOCKED"
     }
   ],
@@ -322,7 +322,7 @@
       "history_from": "2015-01-01",
       "coverage_gate": "Exact source clock and item for every included event.",
       "coverage_measured": "0 8-K forms in the inspected index.",
-      "coverage_evidence_sha256": "41a2566a710de730a0c516ce20f79be66518cc22272a92323adb4a606db2ec9f",
+      "coverage_evidence_sha256": "0a4688bb18e639bd785a08ef4d90c274e860a177efaa2b14a0236989767348dd",
       "status": "BLOCKED"
     },
     {
@@ -338,7 +338,7 @@
       "history_from": "2014-01-01",
       "coverage_gate": "Annual comparison and original accession must be available at signal.",
       "coverage_measured": null,
-      "coverage_evidence_sha256": "41a2566a710de730a0c516ce20f79be66518cc22272a92323adb4a606db2ec9f",
+      "coverage_evidence_sha256": "0a4688bb18e639bd785a08ef4d90c274e860a177efaa2b14a0236989767348dd",
       "status": "BLOCKED"
     },
     {
@@ -354,7 +354,7 @@
       "history_from": "2015-01-01",
       "coverage_gate": "Dated short interest and dated denominator.",
       "coverage_measured": null,
-      "coverage_evidence_sha256": "41a2566a710de730a0c516ce20f79be66518cc22272a92323adb4a606db2ec9f",
+      "coverage_evidence_sha256": "0a4688bb18e639bd785a08ef4d90c274e860a177efaa2b14a0236989767348dd",
       "status": "BLOCKED"
     },
     {
@@ -370,7 +370,7 @@
       "history_from": "2013-01-01",
       "coverage_gate": "Verified catalog, execution and reports for the exact generation.",
       "coverage_measured": null,
-      "coverage_evidence_sha256": "41a2566a710de730a0c516ce20f79be66518cc22272a92323adb4a606db2ec9f",
+      "coverage_evidence_sha256": "0a4688bb18e639bd785a08ef4d90c274e860a177efaa2b14a0236989767348dd",
       "status": "BLOCKED"
     },
     {
@@ -387,7 +387,7 @@
       "history_from": "2015-01-01",
       "coverage_gate": "All affected exits resolved with reviewed proceeds and original prices.",
       "coverage_measured": null,
-      "coverage_evidence_sha256": "41a2566a710de730a0c516ce20f79be66518cc22272a92323adb4a606db2ec9f",
+      "coverage_evidence_sha256": "0a4688bb18e639bd785a08ef4d90c274e860a177efaa2b14a0236989767348dd",
       "status": "BLOCKED"
     },
     {
@@ -403,7 +403,7 @@
       "history_from": "2015-01-01",
       "coverage_gate": "Historical training excluded pending licensed as-of vintages.",
       "coverage_measured": null,
-      "coverage_evidence_sha256": "41a2566a710de730a0c516ce20f79be66518cc22272a92323adb4a606db2ec9f",
+      "coverage_evidence_sha256": "0a4688bb18e639bd785a08ef4d90c274e860a177efaa2b14a0236989767348dd",
       "status": "BLOCKED"
     }
   ],
@@ -420,7 +420,7 @@
       "history_from": "2015-12-31",
       "coverage_gate": "Every quarter >=98% by equity value for dated identity and separately for prices.",
       "coverage_measured": "legacy_rows_candidate_pct_quote_proxy_pct",
-      "coverage_evidence_sha256": "41a2566a710de730a0c516ce20f79be66518cc22272a92323adb4a606db2ec9f",
+      "coverage_evidence_sha256": "0a4688bb18e639bd785a08ef4d90c274e860a177efaa2b14a0236989767348dd",
       "status": "PARTIAL"
     },
     {
@@ -435,7 +435,7 @@
       "history_from": "2015-01-01",
       "coverage_gate": "At least 98% of each equity subtotal and complete required benchmark windows.",
       "coverage_measured": "nport_session_compatible_n_pct",
-      "coverage_evidence_sha256": "41a2566a710de730a0c516ce20f79be66518cc22272a92323adb4a606db2ec9f",
+      "coverage_evidence_sha256": "0a4688bb18e639bd785a08ef4d90c274e860a177efaa2b14a0236989767348dd",
       "status": "BLOCKED"
     },
     {
@@ -448,7 +448,7 @@
       "history_from": "2015-01-01",
       "coverage_gate": "All affected exits resolved with reviewed proceeds and original prices.",
       "coverage_measured": "exit_leads_total",
-      "coverage_evidence_sha256": "41a2566a710de730a0c516ce20f79be66518cc22272a92323adb4a606db2ec9f",
+      "coverage_evidence_sha256": "0a4688bb18e639bd785a08ef4d90c274e860a177efaa2b14a0236989767348dd",
       "status": "BLOCKED"
     },
     {
@@ -460,7 +460,7 @@
       "history_from": "2014-01-01",
       "coverage_gate": "Annual comparison and original accession must be available at signal.",
       "coverage_measured": "bulk_members_latest_zip_date",
-      "coverage_evidence_sha256": "41a2566a710de730a0c516ce20f79be66518cc22272a92323adb4a606db2ec9f",
+      "coverage_evidence_sha256": "0a4688bb18e639bd785a08ef4d90c274e860a177efaa2b14a0236989767348dd",
       "status": "PARTIAL"
     },
     {
@@ -472,7 +472,7 @@
       "history_from": "2015-01-01",
       "coverage_gate": "Exact source clock and item for every included event.",
       "coverage_measured": "index_rows_8k_item202_verified",
-      "coverage_evidence_sha256": "41a2566a710de730a0c516ce20f79be66518cc22272a92323adb4a606db2ec9f",
+      "coverage_evidence_sha256": "0a4688bb18e639bd785a08ef4d90c274e860a177efaa2b14a0236989767348dd",
       "status": "BLOCKED"
     },
     {
@@ -484,7 +484,7 @@
       "history_from": "2015-01-01",
       "coverage_gate": "Verified transaction class, owner and accession per event.",
       "coverage_measured": "form4",
-      "coverage_evidence_sha256": "41a2566a710de730a0c516ce20f79be66518cc22272a92323adb4a606db2ec9f",
+      "coverage_evidence_sha256": "0a4688bb18e639bd785a08ef4d90c274e860a177efaa2b14a0236989767348dd",
       "status": "PARTIAL"
     },
     {
@@ -496,7 +496,7 @@
       "history_from": "2015-01-01",
       "coverage_gate": "Selected manager coverage >=80%, per filing mapped rows >=20% and value >=50%.",
       "coverage_measured": "13f",
-      "coverage_evidence_sha256": "41a2566a710de730a0c516ce20f79be66518cc22272a92323adb4a606db2ec9f",
+      "coverage_evidence_sha256": "0a4688bb18e639bd785a08ef4d90c274e860a177efaa2b14a0236989767348dd",
       "status": "BLOCKED"
     },
     {
@@ -508,7 +508,7 @@
       "history_from": "2015-01-01",
       "coverage_gate": "Dated short interest and dated denominator.",
       "coverage_measured": null,
-      "coverage_evidence_sha256": "41a2566a710de730a0c516ce20f79be66518cc22272a92323adb4a606db2ec9f",
+      "coverage_evidence_sha256": "0a4688bb18e639bd785a08ef4d90c274e860a177efaa2b14a0236989767348dd",
       "status": "BLOCKED"
     },
     {
@@ -520,7 +520,7 @@
       "history_from": "2015-01-01",
       "coverage_gate": "Historical training excluded pending licensed as-of vintages.",
       "coverage_measured": "estimates",
-      "coverage_evidence_sha256": "41a2566a710de730a0c516ce20f79be66518cc22272a92323adb4a606db2ec9f",
+      "coverage_evidence_sha256": "0a4688bb18e639bd785a08ef4d90c274e860a177efaa2b14a0236989767348dd",
       "status": "BLOCKED"
     },
     {
@@ -532,7 +532,7 @@
       "history_from": "2013-01-01",
       "coverage_gate": "Verified catalog, execution and reports for the exact generation.",
       "coverage_measured": "lake",
-      "coverage_evidence_sha256": "41a2566a710de730a0c516ce20f79be66518cc22272a92323adb4a606db2ec9f",
+      "coverage_evidence_sha256": "0a4688bb18e639bd785a08ef4d90c274e860a177efaa2b14a0236989767348dd",
       "status": "BLOCKED"
     },
     {
@@ -545,7 +545,7 @@
       "history_from": "2013-01-01",
       "coverage_gate": "Frozen 20 ETF set, >=120 returns and >=100 common observations.",
       "coverage_measured": "profiles_with_sic_total",
-      "coverage_evidence_sha256": "41a2566a710de730a0c516ce20f79be66518cc22272a92323adb4a606db2ec9f",
+      "coverage_evidence_sha256": "0a4688bb18e639bd785a08ef4d90c274e860a177efaa2b14a0236989767348dd",
       "status": "PARTIAL"
     },
     {
@@ -558,7 +558,7 @@
       "history_from": "2015-01-01",
       "coverage_gate": "Positive matched raw price and volume, consistent split units and frozen fees.",
       "coverage_measured": "prices",
-      "coverage_evidence_sha256": "41a2566a710de730a0c516ce20f79be66518cc22272a92323adb4a606db2ec9f",
+      "coverage_evidence_sha256": "0a4688bb18e639bd785a08ef4d90c274e860a177efaa2b14a0236989767348dd",
       "status": "PARTIAL"
     },
     {
@@ -570,7 +570,7 @@
       "history_from": null,
       "coverage_gate": "Reconciled whole shares, cash, rejects, costs and next-close fills.",
       "coverage_measured": "paper_manifest_dates",
-      "coverage_evidence_sha256": "41a2566a710de730a0c516ce20f79be66518cc22272a92323adb4a606db2ec9f",
+      "coverage_evidence_sha256": "0a4688bb18e639bd785a08ef4d90c274e860a177efaa2b14a0236989767348dd",
       "status": "BLOCKED"
     },
     {
@@ -582,7 +582,7 @@
       "history_from": null,
       "coverage_gate": "Unique experiment, source hash, commit, verdict and family trial count.",
       "coverage_measured": "inventory_and_exclusions",
-      "coverage_evidence_sha256": "41a2566a710de730a0c516ce20f79be66518cc22272a92323adb4a606db2ec9f",
+      "coverage_evidence_sha256": "0a4688bb18e639bd785a08ef4d90c274e860a177efaa2b14a0236989767348dd",
       "status": "PARTIAL"
     }
   ]
