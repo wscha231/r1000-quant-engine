@@ -12935,3 +12935,14 @@ price grid and cannot establish future suspensions.
   changed inputs until they have reviewed provenance.
 - Broker gate smoke positives bind the configured mission. An unbound replay
   remains ineligible even when the reported returns clear the thresholds.
+
+### 2026-12-10 — Keep non-collecting workflow runs in Source renewal history
+
+- The exhausted December 4 parent had three later records in the same workflow.
+  Preserve every record in the renewal digest. Prove the pre-reservation
+  refusals through their producer, hosted steps and ZIP bytes, and prove that
+  both price jobs were skipped in the lifecycle-only run. Its ZIP held only
+  the stale market gate because the lifecycle capture step was skipped.
+- Carry the complete parent reservation. A successful workflow with a skipped
+  Source job needs explicit evidence before it can be classified as having no
+  Source reservation. An unknown, missing or duplicated record still blocks.
