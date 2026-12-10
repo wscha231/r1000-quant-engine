@@ -7,6 +7,7 @@ import gzip
 import io
 from pathlib import Path
 import sys
+from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
@@ -1388,6 +1389,84 @@ class ManagedCloseTests(unittest.TestCase):
                                                           "lifecycle_gate.json", dict(gate, session_date="2026-12-07"))
                     with self.assertRaisesRegex(close.Refused, "^MANAGED_BUDGET_RENEWAL_LIFECYCLE_SKIP$"):
                         replay()
+
+    def test_preflight_refusal_publishes_a_meter_without_creating_a_runtime_meter(self):
+        runtime = close.managed
+        root = Path(__file__).resolve().parents[1] / "data_static"
+        when = close.utc("2026-12-10T00:30:01Z")
+        with TemporaryDirectory() as tmp:
+            args = SimpleNamespace(policy=root / "a1_ohlcv_managed_v1.json", inventory=root / "a1_ohlcv_inventory_v1.json",
+                                   output=Path(tmp) / "managed_result.json", meter=Path(tmp) / "managed_meter.json")
+            env = dict(GITHUB_REPOSITORY=runtime.REPO, GITHUB_REF="refs/heads/master", GITHUB_SHA=HEAD,
+                       GITHUB_EVENT_NAME="schedule", GITHUB_RUN_ATTEMPT="1", GITHUB_RUN_ID="900",
+                       A1_MANAGED_BENCHMARK_GAP="false", A1_MANAGED_OHLCV_CONTROL="")
+            with (patch.dict(runtime.os.environ, env), patch.object(runtime.campaign, "RuntimeMeter") as measured):
+                with self.assertRaisesRegex(close.Refused, "^MANAGED_CONTROL_REQUIRED$"):
+                    runtime.run(args, clock=lambda: when)
+                measured.assert_not_called()
+            self.assertEqual(close.decode(args.meter.read_bytes()),
+                             runtime.preflight_meter(900, HEAD, when.isoformat(), "MANAGED_CONTROL_REQUIRED"))
+
+    def test_preflight_zero_neither_changes_the_renewal_grant_nor_uses_a_child_slot(self):
+        runtime = close.managed
+        f = self.dec07_continuation_fixture()
+        self.add_scheduled_refusal(f)
+        child, renewal = f.next_control, f.next_control["budget_renewal"]
+        renewal["schema"] = "a1-managed-single-slot-budget-renewal-v2"
+        renewal["parent_reservations_sha256"] = runtime.sha([
+            {key: f.current_run[key] for key in close.RUN_ACCOUNTING_FIELDS}])
+        f.grant(child, 22, "2026-12-08T00:01:00Z")
+        child_time = close.utc("2026-12-08T01:00:00Z")
+        def proof():
+            close.continuation_accounting(child, f.child, f.gh, f.current_run["id"], now=child_time,
+                                          read_artifact=f.archives.__getitem__)
+
+        preflight = dict(f.refusal_run, id=929, created_at="2026-12-06T08:00:00Z", updated_at="2026-12-06T08:05:00Z")
+        job = dict(f.refusal_job, id=930, run_id=929, started_at="2026-12-06T08:01:00Z",
+                   completed_at="2026-12-06T08:04:00Z")
+        item = dict(f.refusal_item, id=931, name="a1-managed-ohlcv-929", created_at="2026-12-06T08:03:00Z",
+                    workflow_run=dict(f.refusal_item["workflow_run"], id=929))
+        run_path = f"{close.REPO}/actions/runs/929"
+        f.objects[run_path] = preflight
+        f.objects[run_path + "/jobs?per_page=100"] = dict(total_count=1, jobs=[job])
+        f.objects[run_path + "/artifacts?per_page=100"] = dict(total_count=1, artifacts=[item])
+        reason = "MANAGED_WINDOW"
+        meter = runtime.preflight_meter(929, preflight["head_sha"], "2026-12-06T08:02:00Z", reason)
+
+        def store_archive(value):
+            with io.BytesIO() as stream:
+                with zipfile.ZipFile(stream, "w", zipfile.ZIP_DEFLATED) as bundle:
+                    bundle.writestr("managed_result.json", close.encoded(runtime.blocked_result(reason)))
+                    bundle.writestr("managed_meter.json", close.encoded(value))
+                raw = stream.getvalue()
+            item.update(digest="sha256:" + close.digest(raw), size_in_bytes=len(raw))
+            f.archives[931] = raw
+
+        store_archive(meter)
+        with patch.object(close, "SCHEDULE_REFUSAL_HEAD", f.current_run["head_sha"]):
+            proof()
+            f.next_history["workflow_runs"].append(preflight)
+            f.next_history["total_count"] += 1
+            proof()  # The prepared v2 history digest and signed fixture bytes remain identical.
+            self.assertEqual(child["opening_usage"], f.child["cumulative_ceiling"])
+            slot_control = dict(child, not_before="2026-12-06T07:00:00Z")
+            current = dict(preflight, id=932, status="in_progress", conclusion=None,
+                           created_at="2026-12-06T09:00:00Z")
+            query = close.urlencode(dict(created=">=" + slot_control["not_before"], per_page=100))
+            f.objects[f"{close.REPO}/actions/workflows/{runtime.WORKFLOW}/runs?{query}"] = dict(
+                total_count=2, workflow_runs=[current, preflight])
+            self.assertEqual(runtime.run_history(slot_control, f.gh, {"run_id": 932}, read_artifact=f.archives.__getitem__),
+                             [current])
+            for change in ({"provider_requests": 1}, {"drive_writes": 1}, {"reservation_created": True}, {"run_id": 928}):
+                store_archive(dict(meter, **change))
+                with self.assertRaisesRegex(close.Refused, "^MANAGED_PREFLIGHT_ZERO_PROOF$"):
+                    proof()
+            # A real runtime meter stays accountable and must fit the existing slot reservation.
+            store_archive(dict(schema="a1-sip-campaign-meter-v1", usage={"provider_gets": 1}, status="BLOCKED"))
+            with self.assertRaisesRegex(close.Refused, "^MANAGED_BUDGET_RENEWAL_ACCOUNTING$"):
+                proof()
+            with self.assertRaisesRegex(close.Refused, "^MANAGED_HISTORY_INCOMPLETE_OR_BUDGET$"):
+                runtime.run_history(slot_control, f.gh, {"run_id": 932}, read_artifact=f.archives.__getitem__)
 
     def test_real_a4_consumer_reads_source_recovery_and_rejects_mutated_archive(self):
         from tools import a4_a1_price_monitor as prices

@@ -777,6 +777,25 @@ in `budget_renewal_sha256`. Carry the full parent reservation. Any other
 follow-up, missing record, unverified artifact or duplicate proof blocks this
 renewal.
 
+New protected workers publish a private-collection-free preflight refusal as
+the existing hosted result and an `a1-managed-preflight-meter-v1` meter. The
+meter is written on a managed refusal before the runtime meter and before any
+provider or Drive operation. It records the attempt-1 run, producer, refusal
+reason, time, zero request and write counters, and absence of a reservation.
+Before excluding a refusal from slot and renewal accounting, verify the
+hosted repository, workflow, run, managed job, checkout and upload steps,
+artifact origin, ZIP digest, clock and matching result and meter. A runtime
+meter, missing proof or a reserved run remains within the original accounting
+limits. The entire bounded hosted history is still checked for duplicates,
+reruns and incomplete records.
+
+Use `a1-managed-single-slot-budget-renewal-v2` for a new reviewed next-session
+renewal whose `parent_reservations_sha256` covers only reservation-bearing
+runs. Historical exceptions still require their explicit proof fields, covered
+by `budget_renewal_sha256`. Existing v1 digests retain the explicitly reviewed
+historical exceptions. Later proven zero preflight refusals do not increase
+the opening usage or change either version's prepared digest.
+
 The existing 18-hour market freshness gate, close buffer, provider endpoint
 delay and chronological session rules are unchanged. `force_run` affects only
 the older daily job; it cannot open the private managed job's stale market

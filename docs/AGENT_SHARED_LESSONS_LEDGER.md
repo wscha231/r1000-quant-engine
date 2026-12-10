@@ -12935,3 +12935,13 @@ price grid and cannot establish future suspensions.
 - Carry the complete parent reservation. A successful workflow with a skipped
   Source job needs explicit evidence before it can be classified as having no
   Source reservation. An unknown, missing or duplicated record still blocks.
+
+### 2026-12-10 — Settle zero preflight refusals from hosted meters
+
+- Publish a bounded zero meter on managed refusals before provider and Drive
+  I/O. Verify the exact hosted job, origin, matching result and ZIP digest
+  before ignoring its slot. Use the hosting clock's second precision for the
+  order check. Missing data and runtime meters retain the original boundary.
+- Renewal v2 binds reservation-bearing runs. Keep separately approved legacy
+  refusal proofs and the full reservation for any run that crossed the private
+  journal boundary.
