@@ -32,6 +32,10 @@ from tools.build_daily_user_current_contract import (  # noqa: E402
     load_target_weights as load_daily_target_weights,
 )
 from tools.run287_promotion_gate import gate_for_consumer  # noqa: E402
+from mission_contract import (  # noqa: E402
+    account_broker_binding_status, mission_binding_status, mission_identity, read_broker_metrics,
+)
+from r1000_config import PORTFOLIO_MISSION_TARGETS  # noqa: E402
 
 
 HORIZONS: list[tuple[str, pd.DateOffset | None, bool]] = [
@@ -478,13 +482,18 @@ def official_portfolio_metric(latest_run: Path, metrics: dict[str, Any], portfol
     item = portfolios.get(portfolio) if isinstance(portfolios, dict) else {}
     if not isinstance(item, dict) or not item:
         item = metrics.get(portfolio) if isinstance(metrics.get(portfolio), dict) else {}
-    if isinstance(item, dict) and item:
-        broker = read_json(latest_run / "broker_replay" / portfolio / "metrics.json")
-        merged = {**broker, **item} if broker else dict(item)
-        source = str(item.get("official_source") or "account_evaluation/official_metrics.json")
-        return metric_payload(merged, source=source, default_mode=official_metric_mode(metrics))
-    broker = read_json(latest_run / "broker_replay" / portfolio / "metrics.json")
-    return metric_payload(broker, source=f"broker_replay/{portfolio}/metrics.json", default_mode="broker_ledger_next_close")
+    item = item if isinstance(item, dict) else {}
+    broker_path = f"broker_replay/{portfolio}/metrics.json"
+    broker, broker_sha = read_broker_metrics(latest_run / broker_path)
+    source = str(item.get("official_source") or ("account_evaluation/official_metrics.json" if item else broker_path))
+    default_mode = official_metric_mode(metrics) if item else "broker_ledger_next_close"
+    payload = metric_payload({**broker, **item}, source=source, default_mode=default_mode)
+    mission = mission_identity(PORTFOLIO_MISSION_TARGETS)
+    bound = (mission_binding_status(metrics, mission)
+             == account_broker_binding_status(broker, broker_sha, item, mission) == "current_mission_contract")
+    payload["valid_for_production"] = bool(bound and broker.get("valid_for_production") is True
+                                           and item.get("valid_for_production") is True)
+    return payload
 
 
 def event_backtest_row(summary: dict[str, Any], portfolio: str) -> dict[str, Any]:

@@ -12905,6 +12905,26 @@ price grid and cannot establish future suspensions.
 - SEC Form 25 filing dates include after-close acceptances. Check the acceptance clock for the cutoff session and revisit that date on the next overlapping pass.
 - A private source watermark advances only after reading back the uploaded payload. IPO pricing, trading suspension and corporate-action process dates remain separate from executable prices and settlements.
 
+### 2026-12-10 — Verify the mission change through each verdict consumer
+
+- The board report and local broker verdict copied the previous MDD limit. Read
+  the configured mission directly and check the boundary at the actual
+  consumer. Recompute the semantic hash and verify that a prior policy's PASS
+  stays unbound. Keep search diagnostics separate from the current policy.
+- Rebuilding an account summary can stamp today's policy on earlier broker
+  measurements. Keep the producer's policy identity and the input byte hash
+  in the consumer chain. Re-evaluated numbers remain visible for diagnosis.
+- The U0 audit freezes the CHANGELOG and inventory blobs. Record new work in
+  the owning contract and shared ledger while preserving both audit inputs.
+- Equal policy identities can cover different replay bytes. Compare the broker
+  digest with the account row in each consumer. Carry producer identity
+  through candidate normalization so a valid current replay can be reviewed.
+- Historical catalog tests use the exact pre-R2 broker and configuration
+  bytes in their disposable roots. The sealed live catalog still rejects
+  changed inputs until they have reviewed provenance.
+- Broker gate smoke positives bind the configured mission. An unbound replay
+  remains ineligible even when the reported returns clear the thresholds.
+
 ### 2026-12-10 — Keep non-collecting workflow runs in Source renewal history
 
 - The exhausted December 4 parent had three later records in the same workflow.
