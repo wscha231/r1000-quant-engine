@@ -12905,6 +12905,14 @@ price grid and cannot establish future suspensions.
 - SEC Form 25 filing dates include after-close acceptances. Check the acceptance clock for the cutoff session and revisit that date on the next overlapping pass.
 - A private source watermark advances only after reading back the uploaded payload. IPO pricing, trading suspension and corporate-action process dates remain separate from executable prices and settlements.
 
+### 2026-12-10 — Reject an old Yahoo tail on the first download
+
+- Yahoo can return one or two old bars for a symbol with no usable history.
+  Flag a first download as DELISTED_STUB when its last usable price is more
+  than a week before the requested end. Keep this label in the existing
+  status receipt, preserve recent short histories and the replacement guard,
+  and leave empty results in the missing count.
+
 ### 2026-12-10 — Verify the mission change through each verdict consumer
 
 - The board report and local broker verdict copied the previous MDD limit. Read
