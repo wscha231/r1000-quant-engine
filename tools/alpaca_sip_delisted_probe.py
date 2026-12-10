@@ -31,7 +31,8 @@ REVIEWED_ORDERS = [
     "608575ff416b5cac321c8f9812abd9a06fc319d20ca29c5ae1bad4e67e33cf1c",
 ]
 PINS = (*campaign.PINS, "tools/alpaca_sip_delisted_probe.py")
-DENIALS = {"ASSET_NOT_FOUND", "EXTERNAL_ASSET_IDENTITY", "S0_IDENTITY", "S0_PAGE", "RAW_SPLIT_GRID_MISMATCH"}
+DENIALS = {"ASSET_NOT_FOUND", "EXTERNAL_ASSET_IDENTITY", "S0_IDENTITY_UNBOUND",
+           "S0_IDENTITY", "S0_PAGE", "RAW_SPLIT_GRID_MISMATCH"}
 CLAIM = encoded(dict(schema=SCHEMA, nonce=NONCE, dispatches=1))
 
 
@@ -223,6 +224,8 @@ def collect(drive, control, meter, key, secret, sessions, verified):
         end = (date.fromisoformat(last) + timedelta(days=1)).isoformat()
         result = dict(symbol=symbol, first=START, last=last, asof=last)
         try:
+            expected_asset = verified.get(symbol)
+            require(expected_asset is not None, "S0_IDENTITY_UNBOUND")
             meter.asset_symbols = (row["cusip"],)
             raw = meter.perform("https://paper-api.alpaca.markets/v2/assets/" + row["cusip"],
                                 headers=headers, credentials=credentials, limit=65536)
@@ -231,7 +234,7 @@ def collect(drive, control, meter, key, secret, sessions, verified):
             assets.add(asset)
             result.update(asset_id=asset, asset_observed_at_utc=campaign.utc().isoformat(),
                           asset_ref=capture.persist_object(drive, folder, raw, ".json"))
-            require(asset == verified.get(symbol), "S0_IDENTITY")
+            require(asset == expected_asset, "S0_IDENTITY")
             observed = {}
             get = guarded_prices(meter, symbol, last, credentials, observed)
             objects, _, _, count = capture.capture_one_group(drive, folder, [symbol], START, end, key, secret,

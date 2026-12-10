@@ -63,11 +63,12 @@ class FakeDrive:
 
 
 class FakeMeter:
-    def __init__(self, fixtures, sessions, *, paginate=None, no_terminal=None):
+    def __init__(self, fixtures, sessions, *, paginate=None, no_terminal=None, forbidden_assets=()):
         self.identity = dict(price_gets=0, auth_sha256=SHA, run_id=41)
         self.fixtures, self.sessions = fixtures, sessions
         self.rows, self.requests, self.states = 0, [], {}
         self.paginate, self.no_terminal = paginate, no_terminal
+        self.forbidden_assets = forbidden_assets
 
     def save(self):
         pass
@@ -80,6 +81,8 @@ class FakeMeter:
             if (cusip,) != self.asset_symbols:
                 raise AssertionError("unbound asset path")
             symbol, row = next((s, r) for s, r in self.fixtures.items() if r["cusip"] == cusip)
+            if symbol in self.forbidden_assets:
+                raise Refused("PERMISSION")  # RuntimeMeter's HTTP 403 refusal.
             return encoded(dict(id=f"00000000-0000-0000-0000-{int(cusip[4:]):012d}",
                                 exchange=row["exchange"], symbol=symbol, cusip=cusip, status="inactive",
                                 name="Synthetic company", **{"class": "us_equity"}))
@@ -145,33 +148,66 @@ class DelistedProbeTests(unittest.TestCase):
                     self.assertEqual(probe.authority(carrier, MASTER, run)[0], grant)
             self.assertEqual(owner.call_args.kwargs["window"], (WINDOW[0], run["created_at"]))
 
-    def test_inactive_identity_and_exact_terminals(self):
-        def run_case(paginate, no_terminal, missing_binding):
-            value = control()
-            sessions = {probe.START, *(r["last"] for r in value["subjects"].values())}
-            refs = {s: f"00000000-0000-0000-0000-{i:012d}" for i, s in enumerate(value["subjects"], 1)}
-            if missing_binding:
-                refs.pop(missing_binding)
-            drive = FakeDrive()
-            meter = FakeMeter(value["subjects"], sessions, paginate=paginate, no_terminal=no_terminal)
-            original_request = probe.capture.request_pages
-            with patch.object(probe.capture, "request_pages",
-                              side_effect=lambda *a, **kw: original_request(*a, pause=lambda _: None, **kw)):
-                passed = probe.collect(drive, value, meter, "test-key", "test-secret", sessions, refs)
-            self.assertEqual(meter.examined, 8)
-            self.assertTrue(any(item[1] == meter.checkpoint_sha + ".json" for item in drive.objects.values()))
-            self.assertNotIn("page_token", " ".join(meter.requests))
-            return passed, meter
+    def collection_fixture(self, *, unbound=(), **faults):
+        value = control()
+        sessions = {probe.START, *(row["last"] for row in value["subjects"].values())}
+        refs = {symbol: f"00000000-0000-0000-0000-{i:012d}"
+                for i, symbol in enumerate(value["subjects"], 1) if symbol not in unbound}
+        return FakeDrive(), value, FakeMeter(value["subjects"], sessions, **faults), refs
 
-        passed, meter = run_case(None, None, None)
+    def collect_fixture(self, drive, value, meter, refs):
+        original_request = probe.capture.request_pages
+        with patch.object(probe.capture, "request_pages",
+                          side_effect=lambda *a, **kw: original_request(*a, pause=lambda _: None, **kw)):
+            return probe.collect(drive, value, meter, "test-key", "test-secret", meter.sessions, refs)
+
+    def receipt_statuses(self, drive, meter):
+        name = meter.checkpoint_sha + ".json"
+        summaries = [json.loads(raw) for _, stored_name, raw in drive.objects.values() if stored_name == name]
+        self.assertEqual(len(summaries), 1)
+        return {row["symbol"]: row["status"] for row in summaries[0]["subjects"]}
+
+    def test_inactive_identity_and_exact_terminals(self):
+        for faults, expected in (
+                ({}, (True, 24, 16, 8)),
+                (dict(paginate="PX", no_terminal="AGN"), (True, 23, 15, 6)),
+                (dict(paginate="PX", no_terminal="AGN", unbound=("TWX",)), (False, 20, 13, 5))):
+            with self.subTest(faults=faults):
+                drive, value, meter, refs = self.collection_fixture(**faults)
+                passed = self.collect_fixture(drive, value, meter, refs)
+                self.assertEqual(meter.examined, 8)
+                self.assertEqual(len(self.receipt_statuses(drive, meter)), 8)
+                self.assertNotIn("page_token", " ".join(meter.requests))
+                self.assertEqual((passed, len(meter.requests), meter.identity["price_gets"],
+                                  meter.states["VALID_COLLECTED"]), expected)
+
+    def test_six_bound_subjects_pass_without_calls_for_unbound_subjects(self):
+        unbound = ("CELG", "ESRX")
+        drive, value, meter, refs = self.collection_fixture(unbound=unbound, forbidden_assets=unbound)
+        passed = self.collect_fixture(drive, value, meter, refs)
         self.assertTrue(passed)
-        self.assertEqual((len(meter.requests), meter.identity["price_gets"], meter.states["VALID_COLLECTED"]), (24, 16, 8))
-        passed, meter = run_case("PX", "AGN", None)
-        self.assertTrue(passed)
-        self.assertEqual((len(meter.requests), meter.identity["price_gets"], meter.states["VALID_COLLECTED"]), (23, 15, 6))
-        passed, meter = run_case("PX", "AGN", "TWX")
-        self.assertFalse(passed)
-        self.assertEqual((len(meter.requests), meter.identity["price_gets"], meter.states["VALID_COLLECTED"]), (21, 13, 5))
+        self.assertEqual((len(meter.requests), meter.identity["price_gets"], meter.states["VALID_COLLECTED"]), (18, 12, 6))
+        statuses = self.receipt_statuses(drive, meter)
+        self.assertEqual({s for s, status in statuses.items() if status == "S0_IDENTITY_UNBOUND"}, set(unbound))
+        for url in meter.requests:
+            endpoint = urlsplit(url)
+            self.assertNotIn(endpoint.path, {"/v2/assets/" + value["subjects"][s]["cusip"] for s in unbound})
+            self.assertFalse(set(parse_qs(endpoint.query).get("symbols", ())) & set(unbound))
+
+    def test_bound_subject_permission_failure_stops_collection(self):
+        drive, value, meter, refs = self.collection_fixture(unbound=("CELG", "ESRX"), forbidden_assets=("MON",))
+        with self.assertRaisesRegex(Refused, "^PERMISSION$"):
+            self.collect_fixture(drive, value, meter, refs)
+        self.assertEqual(len(meter.requests), 1)
+        self.assertEqual(meter.identity["price_gets"], 0)
+
+    def test_bound_subject_asset_id_mismatch_quarantines_and_fails_threshold(self):
+        drive, value, meter, refs = self.collection_fixture(unbound=("CELG", "ESRX"))
+        refs["MON"] = "00000000-0000-0000-0000-000000000099"
+        self.assertFalse(self.collect_fixture(drive, value, meter, refs))
+        self.assertEqual(self.receipt_statuses(drive, meter)["MON"], "S0_IDENTITY")
+        self.assertEqual((len(meter.requests), meter.identity["price_gets"], meter.states["VALID_COLLECTED"]), (16, 10, 5))
+        self.assertFalse(any(parse_qs(urlsplit(url).query).get("symbols") == ["MON"] for url in meter.requests))
 
     def test_claim_and_independent_budget_counters(self):
         drive = FakeDrive()

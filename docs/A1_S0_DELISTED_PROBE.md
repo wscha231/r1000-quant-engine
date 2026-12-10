@@ -20,8 +20,9 @@ reference and independently verifies the Drive owner and folder permissions.
    asset UUID, historical symbol, exchange, CUSIP, and the full requested
    date interval. The reviewer must establish why date-scoped ticker fallback
    cannot mix in a different security. A current asset response alone is
-   insufficient. Subjects without this proof remain unqualified. At capture,
-   each returned asset must also match the pinned historical identity.
+   insufficient. The checkpoint records `S0_IDENTITY_UNBOUND` for subjects
+   without this proof before any provider request for that subject. At
+   capture, each returned asset must also match the pinned historical identity.
 4. Set the UTC start and expiry at most 24 hours apart. The unedited #448 OWNER
    record must be created within this window and before the dispatch. Use
    whole-second UTC timestamps with the `Z` suffix.
