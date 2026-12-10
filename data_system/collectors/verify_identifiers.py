@@ -53,6 +53,25 @@ def raw_close(df: pd.DataFrame) -> pd.Series:
     return (df["Close"] * later).dropna()
 
 
+class ConflictingPriceHistory(ValueError):
+    """A quote date has multiple closes or split factors."""
+
+
+def unique_price_dates(values):
+    if not values.index.has_duplicates:
+        return values
+    duplicates = values[values.index.duplicated(keep=False)]
+    counts = duplicates.groupby(level=0).nunique(dropna=False)
+    if (counts.to_numpy() > 1).any():
+        raise ConflictingPriceHistory("conflicting observations on the same date")
+    return values[~values.index.duplicated()]
+
+
+def identifier_closes(frame):
+    inputs = frame.filter(items=["Close", "Stock Splits"])
+    return raw_close(unique_price_dates(inputs).sort_index())
+
+
 def assess_candidates(key, reports, candidates, series):
     """Return the existing map fields for one security's reported quarters."""
     best = (0, 0)
@@ -60,11 +79,19 @@ def assess_candidates(key, reports, candidates, series):
     median_ratio = np.nan
     passing = []
     has_file = False
+    conflicting_history = False
+    conflicting_dates = False
     symbols = dict.fromkeys(symbol.strip().upper() for symbol in candidates if symbol.strip())
     excluded = EXCLUDED_TICKERS.get(key, ())
-    allowed = [symbol for symbol in symbols if symbol not in excluded]
-    for symbol in allowed:
-        prices = series(symbol)
+    for symbol in symbols:
+        try:
+            prices = series(symbol)
+            if prices is not None:
+                prices = unique_price_dates(prices)
+        except ConflictingPriceHistory:
+            if symbol not in excluded:
+                conflicting_dates = True
+            continue
         if prices is None:
             continue
         has_file = True
@@ -75,6 +102,9 @@ def assess_candidates(key, reports, candidates, series):
                                 tolerance=pd.Timedelta(days=MAX_STALE_DAYS))
         implied = reports["implied"].to_numpy(dtype=float)
         valid = np.isfinite(implied) & (implied > 0) & quotes.notna().to_numpy()
+        if symbol in excluded:
+            conflicting_history |= bool(valid.any())
+            continue
         ratios = quotes.to_numpy()[valid] / implied[valid]
         matched = int(np.count_nonzero(np.isclose(ratios, 1, rtol=TOLERANCE, atol=1e-12)))
         priced = len(ratios)
@@ -84,7 +114,9 @@ def assess_candidates(key, reports, candidates, series):
             ticker, best, median_ratio = symbol, (matched, priced), round(float(np.median(ratios)), 4)
 
     matched, priced = best
-    if len(passing) > 1:
+    if conflicting_dates:
+        status, ticker = "PRICE_HISTORY_CONFLICT", ""
+    elif len(passing) > 1:
         status, ticker = "CLASS_REVIEW", ""
     elif passing:
         status = "verified"
@@ -92,7 +124,7 @@ def assess_candidates(key, reports, candidates, series):
         status = "partial"
     elif priced:
         status, ticker = "mismatch", ""
-    elif symbols and not allowed:
+    elif conflicting_history:
         status = "IDENTITY_CONFLICT"
     else:
         status = "NO_HISTORY" if has_file else "no_price"
@@ -115,7 +147,7 @@ def main() -> int:
     def series(t: str) -> pd.Series | None:
         if t not in cache:
             p = PRICES / f"{t}.parquet"
-            cache[t] = raw_close(pd.read_parquet(p)) if p.exists() else None
+            cache[t] = identifier_closes(pd.read_parquet(p)) if p.exists() else None
         return cache[t]
 
     rows = []

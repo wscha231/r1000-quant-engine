@@ -102,8 +102,27 @@ def test_documented_identity_conflicts_override_perfect_price_matches() -> None:
     for key, symbol in cases:
         result = verify.assess_candidates(key, reports, [symbol.lower()], lambda _: quotes)
         assert (result["status"], result["ticker"]) == ("IDENTITY_CONFLICT", ""), (key, symbol)
+    reused = verify.assess_candidates("ISIN:BMG475671050", reports, ["INFO"],
+                                      lambda _: quotes.shift(10, freq="YE"))
+    assert (reused["status"], reused["ticker"]) == ("NO_HISTORY", "")
     valid_class = verify.assess_candidates("530307107", reports, ["LBRDA", "LBRDK"], lambda _: quotes)
     assert (valid_class["status"], valid_class["ticker"]) == ("verified", "LBRDA")
+
+
+def test_duplicate_price_dates_cannot_double_a_split_or_stop_other_keys() -> None:
+    dates = pd.date_range("2020-03-31", periods=5, freq="QE")
+    reports = pd.DataFrame({"as_of": dates, "implied": 100.0})
+    frame = pd.DataFrame({"Close": [50., 50., 100., 100., 100.], "Stock Splits": [0., 0., 2., 0., 0.]},
+                         index=dates)
+    repeated = pd.concat([frame, frame.iloc[[2]]])
+    conflict = repeated.copy()
+    conflict.iloc[-1, 1] = 4.
+    frames = {"NORMAL": frame, "REPEAT": repeated, "CONFLICT": conflict}
+    load = lambda symbol: verify.identifier_closes(frames[symbol])
+    assert load("REPEAT").equals(load("NORMAL"))
+    held = verify.assess_candidates("KEY", reports, ["NORMAL", "CONFLICT"], load)
+    assert (held["status"], held["ticker"]) == ("PRICE_HISTORY_CONFLICT", "")
+    assert verify.assess_candidates("OTHER", reports, ["NORMAL"], load)["status"] == "verified"
 
 
 def test_price_refresh_refetches_when_history_is_rebased() -> None:
