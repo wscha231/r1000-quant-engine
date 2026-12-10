@@ -123,3 +123,30 @@ Both tables use a versioned security key, a UTC signal timestamp, a universe sna
   - python tests/learning_data_catalog_smoke.py
 - risks_or_notes:
   - Resolve amendments in a separate reviewed release. This inventory refuses to splice them.
+
+## 2026-12-11
+
+### 00:13 KST - bind-catalog-regression-to-existing-proof
+
+- scope: Run all inventory checks under the existing data catalog entrypoint.
+- files:
+  - `tests/data_catalog_smoke.py`, `tests/learning_data_catalog_smoke.py` ->run the child suite and support intentionally sparse CI
+  - `tools/manual_foundation.py`, `tests/manual_foundation_smoke.py` ->bind programs and inputs
+  - `docs/AGENT_SHARED_LESSONS_LEDGER.md`, `docs/LEARNING_DATA_REQUIREMENTS_V1.md` ->record the failure and recovery
+- symbols_added:
+  - `read_catalog()` ->read the committed catalog only for an omitted skip-worktree entry
+- symbols_changed:
+  - `main()`, `LearningCatalogTest.test_evidence(self)` ->propagate child failures and check the fixed evidence path
+  - `A6_FIXED_PROOF_INPUTS`, `A6_FIXED_PROOF_PROGRAMS` ->bind the two JSON files, child suite and helper
+  - `ManualTests.test_a6_requires_actual_registered_programs_and_combined_imports(self)`, `ManualTests.test_each_registered_a6_program_byte_change_refuses_old_packet(self)` ->verify pins and mutation rejection
+- config_fields_added:
+  - none
+- breaking_changes:
+  - Reissue A6 packets for the changed proof dependencies.
+- outputs:
+  - none
+- validation:
+  - python tests/data_catalog_smoke.py passed including the four M0 cases
+  - python tests/data_coverage_gate_smoke.py passed
+- risks_or_notes:
+  - Keep the original 247 runner entries. Missing local files in ordinary checkouts must fail.

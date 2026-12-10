@@ -11,6 +11,9 @@
 - Keep the U0-pinned CHANGELOG intact and put dated notes in the owning
   contract. Reject mixed filing clocks or accessions before equity filtering,
   including amendments whose security keys are disjoint from the original.
+- Run M0 through the registered catalog smoke. Pin its helper and both JSON
+  inputs for A6. Sparse CI may read the omitted catalog from HEAD only when
+  Git marks it skip-worktree. A normal missing file must still fail.
 
 ### 2026-12-07 — Resolve ETFs as trust series before reading N-PORT holdings
 

@@ -1,6 +1,7 @@
 """Offline integrity checks for the M0 draft. No private storage or network required."""
 import hashlib
 import json
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -13,6 +14,20 @@ from tools.measure_learning_coverage import bulk_inventory, check_vintages
 
 def normalized_sha(path):
     return hashlib.sha256(path.read_bytes().replace(b"\r\n", b"\n")).hexdigest()
+
+
+def read_catalog():
+    name = "data_system/catalog.json"
+    path = ROOT / name
+    if path.is_symlink():
+        raise ValueError("Refuse a linked catalog")
+    if path.is_file():
+        return json.loads(path.read_bytes())
+    # CI intentionally excludes data_system. Never mask a normal deletion.
+    flag = subprocess.check_output(["git", "ls-files", "-t", "--", name], cwd=ROOT)
+    if flag.strip() != b"S data_system/catalog.json":
+        raise FileNotFoundError(name)
+    return json.loads(subprocess.check_output(["git", "show", "HEAD:" + name], cwd=ROOT))
 
 
 class LearningCatalogTest(unittest.TestCase):
@@ -40,9 +55,10 @@ class LearningCatalogTest(unittest.TestCase):
                 check_vintages([row, other])
 
     def test_evidence(self):
-        catalog = json.loads((ROOT / "data_system/catalog.json").read_bytes())
+        catalog = read_catalog()
         self.assertEqual(catalog["schema"], "r1000-data-system-catalog-v2")
         path = ROOT / catalog["coverage_evidence"]
+        self.assertEqual(path, ROOT / "docs/learning_coverage_20261210.json")
         report = json.loads(path.read_bytes())
         for obj in (catalog, report):
             self.assertIs(obj["eligible_for_training"], False)

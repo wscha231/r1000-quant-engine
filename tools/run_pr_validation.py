@@ -276,7 +276,6 @@ DEFAULT_TESTS: list[tuple[str, list[str]]] = [
     # Data-first contract: visibility (catalog + coverage gate) and the feed
     # repairs (Top7 lane join, ETF N-PORT historical PIT series).
     ("tests/data_catalog_smoke.py", []),
-    ("tests/learning_data_catalog_smoke.py", []),
     ("tests/data_coverage_gate_smoke.py", []),
     ("tests/data_freshness_contract_smoke.py", []),
     ("tests/data_freshness_macro_snapshot_smoke.py", []),
