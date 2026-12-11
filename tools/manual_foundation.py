@@ -234,6 +234,7 @@ BOARD_INPUT_DEPENDENCIES = [
 # Retain canonical contract reads from the registered tests and their default
 # loaders/fingerprints, reviewed at 8f9d258. Code pins alone do not bind them.
 A6_FIXED_PROOF_INPUTS = (
+    'docs/A1_S0_DELISTED_PROBE.md',
     'docs/A4_RTDSM_EXTENSION_V1.md',
     'docs/a4_regime_hypotheses_v1.json',
     "docs/market_analysis_contract_v1.json",
@@ -540,6 +541,7 @@ A6_FIXED_PROOF_PROGRAMS = (
     'tests/alpha_selector_broker_grid_smoke.py',
     'tests/alphaops_vnext_policy_replay_smoke.py',
     'tests/alpaca_sip_campaign_smoke.py',
+    'tests/alpaca_sip_delisted_probe_smoke.py',
     'tests/alpaca_sip_managed_refresh_smoke.py',
     'tests/alpaca_sip_private_backfill_v1_smoke.py',
     'tests/api_credentials_check_smoke.py',
@@ -1107,6 +1109,7 @@ A6_FIXED_PROOF_PROGRAMS = (
     'tools/trade_insights.py',
     'tools/train_explosion_classifier.py',
     'tools/alpaca_sip_campaign.py',
+    'tools/alpaca_sip_delisted_probe.py',
     'tools/alpaca_sip_managed_refresh.py',
     'tools/alpaca_sip_private_backfill_v1.py',
     'tools/prepare_a1_managed_ohlcv.py',
