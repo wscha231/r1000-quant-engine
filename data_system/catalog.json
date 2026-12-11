@@ -24,7 +24,7 @@
       ],
       "pit_rule": "First NYSE session after filing acceptance. Keep the March 2019 vintage until the first September filing is usable.",
       "history_from": "2015-12-31",
-      "coverage_gate": "Every quarter >=98% by equity value for dated identity and separately for prices.",
+      "coverage_gate": "Every quarter >=98% of all equity value with both dated identity and usable prices on the same rows.",
       "coverage_measured": "29 quarter ends. See nport_rows_legacy_map_pct.",
       "coverage_evidence_sha256": "0a4688bb18e639bd785a08ef4d90c274e860a177efaa2b14a0236989767348dd",
       "status": "PARTIAL"
@@ -46,7 +46,7 @@
       ],
       "pit_rule": "First NYSE session after filing acceptance. Keep the March 2019 vintage until the first September filing is usable.",
       "history_from": "2015-12-31",
-      "coverage_gate": "Every quarter >=98% by equity value for dated identity and separately for prices.",
+      "coverage_gate": "Every quarter >=98% of all equity value with both dated identity and usable prices on the same rows.",
       "coverage_measured": "1585 candidate records only.",
       "coverage_evidence_sha256": "0a4688bb18e639bd785a08ef4d90c274e860a177efaa2b14a0236989767348dd",
       "status": "PARTIAL"
@@ -68,7 +68,7 @@
       ],
       "pit_rule": "First NYSE session after filing acceptance. Keep the March 2019 vintage until the first September filing is usable.",
       "history_from": "2015-12-31",
-      "coverage_gate": "Every quarter >=98% by equity value for dated identity and separately for prices.",
+      "coverage_gate": "Every quarter >=98% of all equity value with both dated identity and usable prices on the same rows.",
       "coverage_measured": "See nport_session_compatible_n_pct. Mapping is retrospective.",
       "coverage_evidence_sha256": "0a4688bb18e639bd785a08ef4d90c274e860a177efaa2b14a0236989767348dd",
       "status": "PARTIAL"
@@ -117,7 +117,7 @@
       ],
       "pit_rule": "Exact final session, quote vintage, receipt and split lineage at cutoff. ETFs from 2013 and SIP from 2016-01-04.",
       "history_from": "2015-01-01",
-      "coverage_gate": "At least 98% of each equity subtotal and complete required benchmark windows.",
+      "coverage_gate": "Joint dated identity and usable prices >=98% of each full equity subtotal plus complete required benchmark windows.",
       "coverage_measured": "1231 files. See prices and nport_session_compatible_n_pct.",
       "coverage_evidence_sha256": "0a4688bb18e639bd785a08ef4d90c274e860a177efaa2b14a0236989767348dd",
       "status": "BLOCKED"
@@ -284,7 +284,7 @@
       ],
       "pit_rule": "Exact final session, quote vintage, receipt and split lineage at cutoff. ETFs from 2013 and SIP from 2016-01-04.",
       "history_from": "2015-01-01",
-      "coverage_gate": "At least 98% of each equity subtotal and complete required benchmark windows.",
+      "coverage_gate": "Joint dated identity and usable prices >=98% of each full equity subtotal plus complete required benchmark windows.",
       "coverage_measured": null,
       "coverage_evidence_sha256": "0a4688bb18e639bd785a08ef4d90c274e860a177efaa2b14a0236989767348dd",
       "status": "BLOCKED"
@@ -302,7 +302,7 @@
       ],
       "pit_rule": "Exact final session, quote vintage, receipt and split lineage at cutoff. ETFs from 2013 and SIP from 2016-01-04.",
       "history_from": "2015-01-01",
-      "coverage_gate": "At least 98% of each equity subtotal and complete required benchmark windows.",
+      "coverage_gate": "Joint dated identity and usable prices >=98% of each full equity subtotal plus complete required benchmark windows.",
       "coverage_measured": null,
       "coverage_evidence_sha256": "0a4688bb18e639bd785a08ef4d90c274e860a177efaa2b14a0236989767348dd",
       "status": "BLOCKED"
@@ -418,7 +418,7 @@
       ],
       "pit_rule": "First NYSE session after filing acceptance. Keep the March 2019 vintage until the first September filing is usable.",
       "history_from": "2015-12-31",
-      "coverage_gate": "Every quarter >=98% by equity value for dated identity and separately for prices.",
+      "coverage_gate": "Every quarter >=98% of all equity value with both dated identity and usable prices on the same rows.",
       "coverage_measured": "legacy_rows_candidate_pct_quote_proxy_pct",
       "coverage_evidence_sha256": "0a4688bb18e639bd785a08ef4d90c274e860a177efaa2b14a0236989767348dd",
       "status": "PARTIAL"
@@ -433,7 +433,7 @@
       ],
       "pit_rule": "Exact final session, quote vintage, receipt and split lineage at cutoff. ETFs from 2013 and SIP from 2016-01-04.",
       "history_from": "2015-01-01",
-      "coverage_gate": "At least 98% of each equity subtotal and complete required benchmark windows.",
+      "coverage_gate": "Joint dated identity and usable prices >=98% of each full equity subtotal plus complete required benchmark windows.",
       "coverage_measured": "nport_session_compatible_n_pct",
       "coverage_evidence_sha256": "0a4688bb18e639bd785a08ef4d90c274e860a177efaa2b14a0236989767348dd",
       "status": "BLOCKED"

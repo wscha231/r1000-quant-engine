@@ -119,6 +119,28 @@ class LearningCatalogTest(unittest.TestCase):
                 if group != "learning_requirements":
                     self.assertIn(e["requirement"], groups["learning_requirements"].split())
 
+    def test_joint_equity_coverage(self):
+        from research.learning_panel_checks import joint_coverage
+        base = {"common": 96, "no_quote": 2, "no_id": 2}
+        result = joint_coverage(base, {"common", "no_quote"}, {"common", "no_id"})
+        self.assertFalse(result["passes"])
+        self.assertEqual(result["fraction"], .96)
+        self.assertTrue(joint_coverage(base, set(base), {"common", "no_id"})["passes"])
+
+    def test_high_water_and_maturity(self):
+        from datetime import datetime, timedelta, timezone
+        from research.learning_panel_checks import peak_loss63
+        t = datetime(2026, 1, 2, 21, tzinfo=timezone.utc)
+        days = [(t + timedelta(days=i)).isoformat() for i in range(64)]
+        marks = {d: (100, d) for d in days}
+        marks[days[1]] = (125, days[1])
+        self.assertFalse(peak_loss63(days, marks, cutoff=days[-1]))
+        marks[days[1]] = (126, days[1])
+        self.assertTrue(peak_loss63(days, marks, cutoff=days[-1]))
+        self.assertIsNone(peak_loss63(days, marks, cutoff=days[-2]))
+        del marks[days[-3]]
+        self.assertIsNone(peak_loss63(days, marks, cutoff=days[-1]))
+
     def test_quarters(self):
         r = json.loads((ROOT / "docs/learning_coverage_20261210.json").read_bytes())
         early = r["legacy_rows_candidate_pct_quote_proxy_pct"]
