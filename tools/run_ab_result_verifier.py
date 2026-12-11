@@ -31,7 +31,10 @@ if str(REPO) not in sys.path:
     sys.path.insert(0, str(REPO))
 
 from r1000_config import PORTFOLIO_MISSION_TARGETS
-from mission_contract import mission_identity, mission_binding_status, OFFICIAL_METRIC_MODE
+from mission_contract import (
+    HISTORICAL_UNBOUND, OFFICIAL_METRIC_MODE, account_broker_binding_status, mission_binding_status,
+    mission_identity, read_broker_metrics,
+)
 from research import evaluation_v2_admission as comparison_admission
 
 try:
@@ -242,12 +245,13 @@ def run_label(path: Path) -> str:
 def collect_evidence(run_dir: Path, portfolio: str) -> dict[str, Any]:
     official_path = run_dir / "account_evaluation" / "official_metrics.json"
     official = read_json(official_path)
-    contract_status = mission_binding_status(official, mission_identity(PORTFOLIO_MISSION_TARGETS))
+    mission = mission_identity(PORTFOLIO_MISSION_TARGETS)
+    contract_status = mission_binding_status(official, mission)
     portfolios = official.get("portfolios") if isinstance(official.get("portfolios"), dict) else {}
     row = portfolios.get(portfolio) if isinstance(portfolios.get(portfolio), dict) else {}
 
     broker_path = run_dir / "broker_replay" / portfolio / "metrics.json"
-    broker = read_json(broker_path)
+    broker, broker_sha = read_broker_metrics(broker_path)
     system_path = run_dir / "system_acceptance_audit" / "summary.json"
     system = read_json(system_path)
     is_attr_path = run_dir / "is_attribution" / "summary.json"
@@ -285,12 +289,15 @@ def collect_evidence(run_dir: Path, portfolio: str) -> dict[str, Any]:
         and cagr >= target["cagr"]
         and max_dd >= target["max_dd"]
     )
-    target_pass = bool(reevaluated_target_pass and contract_status == "current_mission_contract")
+    broker_evidence_status = account_broker_binding_status(broker, broker_sha, row, mission)
+    bound = contract_status == broker_evidence_status == "current_mission_contract"
+    target_pass = bool(reevaluated_target_pass and bound)
 
     return {
         "run_dir": str(run_dir),
-        **mission_identity(PORTFOLIO_MISSION_TARGETS),
+        **mission,
         "source_target_contract_status": contract_status,
+        "broker_evidence_status": broker_evidence_status,
         "run_label": run_label(run_dir),
         "portfolio": portfolio,
         "official_metrics_path": str(official_path),
@@ -308,7 +315,7 @@ def collect_evidence(run_dir: Path, portfolio: str) -> dict[str, Any]:
         "status": status,
         "valid_for_production": bool(
             mission_evidence_valid and broker.get("valid_for_production", False)
-            and contract_status == "current_mission_contract"
+            and bound
         ),
         "target_type": "canonical_mission",
         "target_pass": target_pass,
@@ -386,6 +393,9 @@ def classify_candidate(
         return "invalid_official_metrics", ["official_metrics_missing"]
     if candidate.get("source_target_contract_status") != "current_mission_contract":
         return "blocked_target_contract", ["historical_or_unbound_target_contract"]
+    broker_status = candidate.get("broker_evidence_status", HISTORICAL_UNBOUND)
+    if broker_status != "current_mission_contract":
+        return "blocked_target_contract", [broker_status]
     if candidate.get("official_metric_mode") != OFFICIAL_METRIC_MODE:
         return "invalid_official_metrics", [f"official_metric_mode:{candidate.get('official_metric_mode') or 'missing'}"]
     if candidate.get("system_acceptance_production_activation_allowed") is True:
@@ -1140,6 +1150,7 @@ def run(args: argparse.Namespace) -> dict[str, Any]:
         baseline.get("official_metrics_exists")
         and baseline.get("mission_evidence_valid")
         and baseline.get("source_target_contract_status") == "current_mission_contract"
+        and baseline.get("broker_evidence_status") == "current_mission_contract"
     )
     require_evidence = not bool(getattr(args, "allow_missing_evidence", False))
     min_cagr_delta = float(getattr(args, "min_cagr_delta_pp", 0.0)) / 100.0

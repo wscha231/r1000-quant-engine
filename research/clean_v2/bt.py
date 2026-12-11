@@ -230,7 +230,7 @@ def defer_unquoted(tgt: pd.Series, w: pd.Series, quoted: set) -> tuple[pd.Series
     return pd.concat([rest_t, kept[kept.abs() > 1e-12]]), wait
 
 
-def settle_rebalance(w, target, quoted, cost_stock, cost_etf, *, exact=False):
+def settle_rebalance(w, target, quoted, cost_stock, cost_etf):
     """Return post-fee weights, NAV multiplier and trade notionals in pre-fee NAV units."""
     tickers = target.index.union(w.index)
     current = w.reindex(tickers, fill_value=0.0)
@@ -241,7 +241,8 @@ def settle_rebalance(w, target, quoted, cost_stock, cost_etf, *, exact=False):
     fee = float((moves.abs() * rates).sum())
     frozen = current.drop(index=tradable)
     frozen_value = float(frozen.sum())
-    if (not exact and not frozen_value) or not fee:
+    # A fully quoted buy also has to fund its fee from the same NAV.
+    if not fee:
         return target[target.gt(1e-12)], 1.0 - fee, moves
 
     # Pay the exact fee for the quoted trades without changing the marked
@@ -336,7 +337,7 @@ def run(h, A, C, V, dgs10, *, n=20, keep=40, regime="none", vol_target=None, lev
             else:
                 tgt, wait = defer_unquoted(tgt, w, quoted)
                 settled, nav_ratio, moves = settle_rebalance(
-                    w, tgt, quoted, cost_stock, cost_etf, exact=bool(research_policy))
+                    w, tgt, quoted, cost_stock, cost_etf)
             if wait:
                 deferred.extend((d, tk) for tk in wait)
             if research_policy:
@@ -348,7 +349,7 @@ def run(h, A, C, V, dgs10, *, n=20, keep=40, regime="none", vol_target=None, lev
                         or abs(1 - fees - nav_ratio) > 1e-10):
                     raise ValueError("unfunded rebalance")
                 for tk, move in moves.items():
-                    if abs(move) <= 1e-12:
+                    if move == 0:
                         continue
                     prior = float(w.get(tk, 0))
                     kind = ("defense_change" if tk in ETFS else
@@ -362,7 +363,7 @@ def run(h, A, C, V, dgs10, *, n=20, keep=40, regime="none", vol_target=None, lev
                 if not wait:
                     reasons.clear()
             nav *= nav_ratio
-            for tk, move in moves[moves.abs().gt(1e-6)].items():
+            for tk, move in moves[moves.ne(0)].items():
                 before = float(w.get(tk, 0))
                 trades.append((d, tk, before, before + float(move)))
             held_now = [tk for tk in settled.index if tk not in ETFS and settled[tk] > 1e-12]

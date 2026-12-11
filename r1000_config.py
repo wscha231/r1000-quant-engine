@@ -543,12 +543,12 @@ MANDATE_REGISTRY = {
 
 
 PORTFOLIO_MISSION_TARGETS = {
-    "main": {"cagr": 0.35, "max_dd": -0.25},
-    "concentrated": {"cagr": 0.50, "max_dd": -0.25},
+    "main": {"cagr": 0.35, "max_dd": -0.30},
+    "concentrated": {"cagr": 0.50, "max_dd": -0.30},
 }
 
-# Transitional challenger/search objective until #535. Official verdict and
-# governance paths must use PORTFOLIO_MISSION_TARGETS instead.
+# Historical challenger/search settings retained for diagnostic comparability.
+# Current verdicts and risk reporting use PORTFOLIO_MISSION_TARGETS.
 PORTFOLIO_GOAL_TARGETS = {
     "main": {"cagr": 0.30, "max_dd": -0.25},
     "concentrated": {"cagr": 0.50, "max_dd": -0.28},
@@ -576,14 +576,14 @@ PORTFOLIO_GOAL_GATES = {
         "oos_is_cagr_ratio_max": 3.0,  # OOS more than 3x IS = regime/overfit flag
         "sharpe_min": 1.20,            # risk-adjusted floor (current 1.27)
         "avg_cash_weight_max": 0.55,   # cash drag/regime cap
-        "max_dd_recent_3y_min": -0.25, # recent MDD must be at least target
+        "max_dd_recent_3y_min": PORTFOLIO_MISSION_TARGETS["main"]["max_dd"],
     },
     "concentrated": {
         "is_cagr_min": 0.30,           # IS CAGR floor — currently failing at 21.29%
         "oos_is_cagr_ratio_max": 3.0,  # currently failing at 6.1x (129/21)
         "sharpe_min": 1.40,            # risk-adjusted floor (current 1.40)
         "avg_cash_weight_max": 0.55,
-        "max_dd_recent_3y_min": -0.25,
+        "max_dd_recent_3y_min": PORTFOLIO_MISSION_TARGETS["concentrated"]["max_dd"],
     },
 }
 

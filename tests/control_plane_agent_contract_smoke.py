@@ -904,10 +904,10 @@ class ControlPlaneTests(unittest.TestCase):
 
     def test_nine_roles_and_current_mission_separate_from_operating_gate(self):
         self.assertEqual(set(self.contract['agents']), {f'A{i}' for i in range(9)})
-        self.assertEqual(self.contract['mission']['main'], {'net_cagr_min':.35,'mdd_loss_max':.25})
-        self.assertEqual(self.contract['mission']['concentrated'], {'net_cagr_min':.50,'mdd_loss_max':.25})
+        self.assertEqual(self.contract['mission']['main'], {'net_cagr_min':.35,'mdd_loss_max':.30})
+        self.assertEqual(self.contract['mission']['concentrated'], {'net_cagr_min':.50,'mdd_loss_max':.30})
         self.assertEqual(self.contract['mission_source'], 'r1000_config.py:PORTFOLIO_MISSION_TARGETS')
-        self.assertEqual(board.mission_targets()['values']['main'], {'cagr':.35,'max_dd':-.25})
+        self.assertEqual(board.mission_targets()['values']['main'], {'cagr':.35,'max_dd':-.30})
         self.assertEqual(board.operating_gates()['values']['main']['cagr'], .30)
         self.assertEqual(board.operating_gates()['values']['concentrated']['max_dd'], -.28)
         for agent in self.contract['agents'].values():
@@ -1426,6 +1426,9 @@ class ControlPlaneTests(unittest.TestCase):
         summary=board.read_json(out/'board_summary.json')
         self.assertNotIn('portfolios',summary)
         self.assertFalse(summary['promotion_gate']['human_promotion_review_candidate'])
+        report = (out / 'report.md').read_text(encoding='utf-8')
+        self.assertIn('Main mission metrics use a net CAGR threshold of 35% and an MDD loss limit of 30%.', report)
+        self.assertIn('Concentrated mission metrics use a net CAGR threshold of 50% and an MDD loss limit of 30%.', report)
 
     def test_missing_state_revokes_previous_success(self):
         args=self.args(); board.run(args)

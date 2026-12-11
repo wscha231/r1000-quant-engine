@@ -30,18 +30,16 @@ that hides the tradeoffs.
 | `project_mission` | The configured historical target contract remains visible as a labeled legacy diagnostic; its fixed CAGR status is not the current research objective. |
 | `promotion_allowed` | Always false, both at the report root and inside the research objective. |
 
-`PORTFOLIO_MISSION_TARGETS.max_dd` remains the source of the reported risk
-constraint. The entire mission identity is retained for provenance. A strategy
+`PORTFOLIO_MISSION_TARGETS.max_dd` supplies the 30% reported risk limit for Main
+and Concentrated. The entire mission identity is retained for provenance. A strategy
 can beat SPY's return and MDD while breaching its own MDD limit. That case must
 remain visible as `drawdown_constraint.status=BREACHED`. This component does not
 evaluate all other admission gates, and a historical MDD below the limit does
 not guarantee a future loss limit.
 
-The existing official mission contract and accepted artifact bindings are not
-migrated by this report change. A later migration must enumerate official
-consumers and preserve their risk and admission checks; do not silently relabel
-previously accepted artifacts. Research consumers must not use the legacy fixed
-CAGR diagnostic to choose or admit a new strategy.
+The December 9 R2 policy uses the new mission hash. Past artifacts retain their
+original bindings. Re-evaluate source evidence before treating it as current.
+Research selection and admission use their own evidence and checks.
 
 ## Recovery measurements
 

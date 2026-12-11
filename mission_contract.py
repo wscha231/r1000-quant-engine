@@ -4,11 +4,28 @@ from __future__ import annotations
 import hashlib
 import json
 import math
+from pathlib import Path
 from typing import Any
 
 MISSION_CONTRACT_ID = "portfolio-mission-v1"
 OFFICIAL_METRIC_MODE = "broker_ledger_next_close"
 HISTORICAL_UNBOUND = "historical_or_unbound_target_contract"
+MISSION_IDENTITY_FIELDS = (
+    "mission_contract_id", "mission_contract_sha256", "official_metric_mode",
+    "target_type", "mission_contract_values",
+)
+
+
+def read_broker_metrics(path: Path) -> tuple[dict[str, Any], str | None]:
+    """Read the exact broker measurement and its byte identity in one operation."""
+    try:
+        raw = path.read_bytes()
+        value = json.loads(raw)
+    except (OSError, ValueError):
+        return {}, None
+    if not isinstance(value, dict):
+        return {}, None
+    return value, hashlib.sha256(raw).hexdigest()
 
 
 def canonical_mission(targets: dict[str, Any]) -> dict[str, Any]:
@@ -53,3 +70,14 @@ def mission_binding_status(artifact: Any, identity: dict[str, Any]) -> str:
             or artifact.get("target_type") != "canonical_mission"):
         return HISTORICAL_UNBOUND
     return "current_mission_contract"
+
+
+def account_broker_binding_status(broker: dict[str, Any], broker_sha: str | None,
+                                  account_row: dict[str, Any], identity: dict[str, Any]) -> str:
+    """Match the policy and exact broker measurement consumed by the account row."""
+    status = mission_binding_status(broker, identity)
+    if status != "current_mission_contract":
+        return status
+    if not broker_sha or account_row.get("broker_metrics_sha256") != broker_sha:
+        return "broker_metrics_sha256_mismatch"
+    return status
