@@ -125,15 +125,24 @@ class LearningCatalogTest(unittest.TestCase):
         result = joint_coverage(base, {"common", "no_quote"}, {"common", "no_id"})
         with self.assertRaises(ValueError):
             joint_coverage(base, {"common": False}, set(base))
+        self.assertEqual(result["identity_fraction"], .98)
+        self.assertEqual(result["price_fraction"], .98)
+        self.assertEqual(joint_coverage(base, iter(base), iter(["common", "no_id"]))["fraction"], .98)
         self.assertFalse(result["passes"])
         self.assertEqual(result["fraction"], .96)
         self.assertTrue(joint_coverage(base, set(base), {"common", "no_id"})["passes"])
 
     def test_high_water_and_maturity(self):
-        from datetime import datetime, timedelta, timezone
         from research.learning_panel_checks import peak_loss63
-        t = datetime(2026, 1, 2, 21, tzinfo=timezone.utc)
-        days = [(t + timedelta(days=i)).isoformat() for i in range(64)]
+        import pandas_market_calendars as mcal
+        sessions = mcal.get_calendar("NYSE").schedule("2026-01-02", "2026-05-01")
+        days = [d.isoformat() for d in sessions.market_close[:64]]
+        wrong = [days[0], "2026-01-03T21:00:00+00:00", *days[2:]]
+        with self.assertRaises(ValueError):
+            peak_loss63(wrong, {}, cutoff=days[-1])
+        with self.assertRaises(ValueError):
+            peak_loss63(days[:1] + days[2:] + [sessions.market_close.iloc[64].isoformat()],
+                        {}, cutoff=days[-1])
         marks = {d: (100, d) for d in days}
         marks[days[1]] = (125, days[1])
         self.assertFalse(peak_loss63(days, marks, cutoff=days[-1]))
