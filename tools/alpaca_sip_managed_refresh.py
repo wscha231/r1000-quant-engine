@@ -146,14 +146,18 @@ def budget_renewal(control):
     value = control["budget_renewal"]
     fields = {"schema", "parent_control_sha256", "parent_checkpoint_sha256",
               "parent_reservations_sha256", "carried_opening_usage", "additional_allowance"}
-    require(isinstance(value, dict) and set(value) - {"post_parent_refusal", "post_parent_followups"} == fields
+    require(isinstance(value, dict) and set(value) - {
+                "post_parent_refusal", "post_parent_followups", "post_parent_unmetered_debit",
+            } == fields
             and value["schema"] == "a1-managed-single-slot-budget-renewal-v1",
             "MANAGED_BUDGET_RENEWAL")
     for key in ("parent_control_sha256", "parent_checkpoint_sha256", "parent_reservations_sha256"):
         require(isinstance(value[key], str) and managed.SHA.fullmatch(value[key]),
                 "MANAGED_BUDGET_RENEWAL")
     spec = control.get("reviewed_close_continuation")
-    from tools.reconcile_a1_managed_close import continuation_spec, same_session_spec
+    from tools.reconcile_a1_managed_close import (
+        continuation_spec, same_session_spec, validate_dec08_unmetered_debit,
+    )
     continuation_spec(spec)
     require("parent_control" in spec, "MANAGED_BUDGET_RENEWAL_SCOPE")
     recovery = same_session_spec(control)
@@ -163,6 +167,10 @@ def budget_renewal(control):
         require(proofs and isinstance(followups, dict) and set(followups) == {"window_refusal", "lifecycle_only"},
                 "MANAGED_BUDGET_RENEWAL_REFUSAL")
         proofs.extend(followups.values())
+    if "post_parent_unmetered_debit" in value:
+        require(not proofs and recovery is None, "MANAGED_BUDGET_RENEWAL_REFUSAL")
+        validate_dec08_unmetered_debit(value, spec)
+        proofs.append(value["post_parent_unmetered_debit"])
     for proof in proofs:
         ids = ("run_id", "job_id", "artifact_id")
         require(recovery is None and isinstance(proof, dict) and set(proof) == {*ids, "artifact_sha256"}

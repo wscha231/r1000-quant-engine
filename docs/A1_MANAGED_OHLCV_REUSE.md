@@ -777,6 +777,26 @@ in `budget_renewal_sha256`. Carry the full parent reservation. Any other
 follow-up, missing record, unverified artifact or duplicate proof blocks this
 renewal.
 
+For the December 8 continuation, the distinct
+`post_parent_unmetered_debit` field binds the hosted `MANAGED_WINDOW` refusal
+from 48570554401/1. It uses the same run, job, artifact and SHA-256 fields as
+`post_parent_refusal`. It requires the exact 12/07 control, reservation and
+COMPLETE, followed by that one completed attempt outside the parent window.
+The existing hosted verification must confirm the failure step and the
+single `managed_result.json` archive. The parent journal must still contain
+exactly its original RESERVED and COMPLETE. The two attempts are both bound
+in the history digest and this field cannot be combined with zero-cost
+refusal or lifecycle proofs.
+
+The parent keeps its one full approved reservation and its observed meter.
+The later run has a separate conservative debit equal to one full parent
+reservation. The child's opening is the parent ceiling plus that debit.
+The child still needs its own immutable OWNER grant and can add only one
+unchanged per-run allowance. Missing or repeated history, a second child
+from the same parent, a changed artifact, a refund or an extra debit all
+block this path. The failed run retains its original result alongside the
+separate accounting debit.
+
 The existing 18-hour market freshness gate, close buffer, provider endpoint
 delay and chronological session rules are unchanged. `force_run` affects only
 the older daily job; it cannot open the private managed job's stale market
