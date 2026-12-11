@@ -263,11 +263,28 @@ def settle_rebalance(w, target, quoted, cost_stock, cost_etf, *, exact=False):
     raise ValueError("rebalance fee did not converge")
 
 
+def stop_only(w, stopped, quoted, stock_fee, etf_fee):
+    """Only filled sales and idle cash can fund BIL. Never scale a survivor."""
+    sales = w.index.intersection(sorted(stopped))
+    wait = sorted(set(sales) - quoted)
+    filled = sales.intersection(sorted(quoted))
+    moves = -w.loc[filled].copy()
+    funds = max(0., 1. - float(w.sum())) - float(moves.sum()) * (1. - stock_fee)
+    if funds > 1e-12:
+        if "BIL" in quoted:
+            moves.loc["BIL"] = funds / (1. + etf_fee)
+        else:
+            wait.append("BIL")
+    fee = -float(moves.loc[filled].sum()) * stock_fee + moves.get("BIL", 0.) * etf_fee
+    post = w.add(moves, fill_value=0.) / (1. - fee)
+    return post[post.gt(1e-12)], 1. - fee, moves, wait
+
+
 def run(h, A, C, V, dgs10, *, n=20, keep=40, regime="none", vol_target=None, lev_attack=1.0, stop=None, sector_cap=None,
         weight="equal", start="2019-12-31", cost_stock=0.0010, cost_etf=0.0003, margin_spread=0.01,
         min_change=0.2, name="main", research_policy=None):
     # Additional execution modes are opt-in and cannot enter the legacy grid.
-    if research_policy not in (None, "ACCOUNTED"):
+    if research_policy not in (None, "ACCOUNTED", "RET_STOP"):
         raise ValueError("unknown research policy")
     if research_policy and (regime != "none" or lev_attack != 1 or weight != "equal"
                             or not (0 <= cost_stock < .1 and 0 <= cost_etf < .1)):
@@ -314,11 +331,14 @@ def run(h, A, C, V, dgs10, *, n=20, keep=40, regime="none", vol_target=None, lev
             executable = (A.loc[d].reindex(allk).notna() & C.loc[d].reindex(allk).notna()
                           & np.isfinite(volume) & volume.gt(0) & ~allk.str.startswith("^"))
             quoted = set(allk[executable])
-            tgt, wait = defer_unquoted(tgt, w, quoted)
+            if research_policy == "RET_STOP" and reasons == {"STOP"}:
+                settled, nav_ratio, moves, wait = stop_only(w, stopped, quoted, cost_stock, cost_etf)
+            else:
+                tgt, wait = defer_unquoted(tgt, w, quoted)
+                settled, nav_ratio, moves = settle_rebalance(
+                    w, tgt, quoted, cost_stock, cost_etf, exact=bool(research_policy))
             if wait:
                 deferred.extend((d, tk) for tk in wait)
-            settled, nav_ratio, moves = settle_rebalance(
-                w, tgt, quoted, cost_stock, cost_etf, exact=bool(research_policy))
             if research_policy:
                 before_cash = 1 - float(w.sum())
                 after_cash = nav_ratio * (1 - float(settled.sum()))
@@ -371,6 +391,9 @@ def run(h, A, C, V, dgs10, *, n=20, keep=40, regime="none", vol_target=None, lev
                 # a stop fired at today's close still sells tomorrow: that name sits out this
                 # month's selection; stops from earlier in the month expire here as before
                 fresh = {t for t in stopped if (d, t) in stops}
+                if research_policy:
+                    # A still-unfilled stop survives the monthly reset.
+                    fresh.update(stopped.intersection(w.index))
                 held = [t for t in picks_w.index if t in sc.index and t not in stopped]
                 rank = {t: r for r, t in enumerate(sc.index)}
                 keepers = sorted([t for t in held if rank[t] < keep], key=rank.get)
