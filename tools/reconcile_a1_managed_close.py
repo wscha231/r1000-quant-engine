@@ -34,6 +34,15 @@ SCHEDULE_REFUSAL_HEAD = "31bd5caf38f78ac2421f89e39ebcb3b8e26acc7b"
 WINDOW_REFUSAL_HEAD = "4c2de76f7790199be2844c93507e8f9167a399f4"
 LIFECYCLE_ONLY_HEAD = "6196d90bdd0576ad629a9cca78d6c350986b0edb"
 LIFECYCLE_JOB = "US listing and corporate action reference"
+DEC08_UNMETERED_DEBIT = dict(
+    run_id=48570554401, job_id=149237102743, artifact_id=16418786026,
+    artifact_sha256="5b901545ef6991a273c1cff31bb15b9315d4ddf60b2ef92d7cd607265c2cadd8",
+)
+DEC08_DEBIT_PARENT_RUN = 48466047758
+DEC08_DEBIT_PARENT_CONTROL = "abc120b0420de963bbd8d1ba217fab328a06d549123f11b3e3fd2fe07a713439"
+DEC08_DEBIT_PARENT_CHECKPOINT = "d9048c98de3076c582fd800df02486166075c45c45de04f3959a316463148984"
+DEC08_DEBIT_PARENT_RESERVATION = "9aabff63a3d311c7da01adafa32850527f78a2b6956efac91f04e7faea0f69ca"
+DEC08_DEBIT_SOURCE_HEAD = "f349a2f1d529993aea358b5fccb81956170e9686"
 RUN_ACCOUNTING_FIELDS = ("id", "run_attempt", "head_sha", "status", "conclusion", "created_at", "updated_at")
 REQUEST_FIELDS = {
     "schema", "original_control", "original_owner_comment", "original_artifact_id",
@@ -445,6 +454,29 @@ def verify_lifecycle_only_skip(gh, run, proof, read_artifact):
             and gate == evaluate_market_session(now_utc=observed), reason)
 
 
+def validate_dec08_unmetered_debit(renewal, spec):
+    require(renewal["post_parent_unmetered_debit"] == DEC08_UNMETERED_DEBIT
+            and renewal["parent_control_sha256"] == DEC08_DEBIT_PARENT_CONTROL
+            and spec["target_session"] == "2026-12-08"
+            and spec["parent_reservation"]["sha256"] == DEC08_DEBIT_PARENT_RESERVATION
+            and spec["parent_checkpoint"]["sha256"] == DEC08_DEBIT_PARENT_CHECKPOINT,
+            "MANAGED_BUDGET_RENEWAL_UNMETERED_DEBIT")
+
+
+def verify_dec08_debit_history(chronological, original, parent_run_id, debit):
+    reason = "MANAGED_BUDGET_RENEWAL_ACCOUNTING"
+    require(len(chronological) == 2 and original["max_runs"] == 1
+            and parent_run_id == DEC08_DEBIT_PARENT_RUN, reason)
+    parent, refused = chronological
+    require(parent["id"] == parent_run_id and parent["event"] == "workflow_dispatch"
+            and parent["conclusion"] == "success" and refused["id"] == debit["run_id"]
+            and refused["event"] == "schedule" and refused["conclusion"] == "failure"
+            and parent["head_sha"] == refused["head_sha"] == DEC08_DEBIT_SOURCE_HEAD
+            and all(isinstance(run.get(k), str) for run in chronological for k in ("created_at", "updated_at"))
+            and utc(original["not_before"]) <= utc(parent["created_at"]) <= utc(parent["updated_at"])
+            < utc(original["expires_at"]) <= utc(refused["created_at"]) <= utc(refused["updated_at"]), reason)
+
+
 def continuation_accounting(control, original, gh, parent_run_id, *, now=None, read_artifact=None):
     allowance = original["per_run_allowance"]
     reserve = dict(allowance, active_seconds=managed.JOB_RESERVATION_SECONDS, dispatches=1)
@@ -454,7 +486,8 @@ def continuation_accounting(control, original, gh, parent_run_id, *, now=None, r
     renewal = managed.budget_renewal(control)
     refusal = renewal.get("post_parent_refusal") if renewal is not None else None
     followups = renewal.get("post_parent_followups") if renewal is not None else None
-    if refusal is not None:
+    debit = renewal.get("post_parent_unmetered_debit") if renewal is not None else None
+    if refusal is not None or debit is not None:
         require(all(isinstance(run.get("created_at"), str) for run in runs), "MANAGED_REVIEWED_CLOSE_ACCOUNTING")
     prior = [run for run in runs if utc(run["created_at"]) < utc(control["not_before"])]
     require(history["total_count"] == len(runs) <= 100
@@ -474,7 +507,11 @@ def continuation_accounting(control, original, gh, parent_run_id, *, now=None, r
     # grant must name this exact one-slot increase and every carried reservation.
     chronological = sorted(prior, key=lambda run: (run["created_at"], run["id"]))
     reserved_count = len(prior)
-    if refusal is None:
+    if debit is not None:
+        require(read_artifact is not None, "MANAGED_BUDGET_RENEWAL_ACCOUNTING")
+        verify_dec08_debit_history(chronological, original, parent_run_id, debit)
+        reserved_count = 1
+    elif refusal is None:
         require(chronological[-1]["id"] == parent_run_id, "MANAGED_BUDGET_RENEWAL_ACCOUNTING")
     else:
         require(read_artifact is not None and original["max_runs"] == 1 and "same_session_recovery" in original
@@ -501,13 +538,14 @@ def continuation_accounting(control, original, gh, parent_run_id, *, now=None, r
                     "MANAGED_BUDGET_RENEWAL_ACCOUNTING")
         reserved_count = 1
     proof = [{key: run.get(key) for key in RUN_ACCOUNTING_FIELDS} for run in sorted(prior, key=lambda run: run["id"])]
-    carried = {key: original["opening_usage"][key] + reserved_count * reserve[key]
-               for key in managed.TOTAL_KEYS}
+    parent_carried = {key: original["opening_usage"][key] + reserved_count * reserve[key]
+                      for key in managed.TOTAL_KEYS}
+    carried = parent_carried if debit is None else {key: parent_carried[key] + reserve[key] for key in managed.TOTAL_KEYS}
     parent_sha = managed.sha({key: value for key, value in original.items() if key != "approval_reference"})
     require(now is not None and reserved_count == original["max_runs"]
             and renewal["parent_control_sha256"] == parent_sha
             and renewal["parent_reservations_sha256"] == managed.sha(proof)
-            and carried == original["cumulative_ceiling"] == control["opening_usage"]
+            and parent_carried == original["cumulative_ceiling"] and carried == control["opening_usage"]
             and control["per_run_allowance"] == allowance
             and control["max_active_seconds_per_run"] <= original["max_active_seconds_per_run"]
             and control.get("approval_reference") != original.get("approval_reference")
@@ -520,6 +558,8 @@ def continuation_accounting(control, original, gh, parent_run_id, *, now=None, r
     if followups is not None:
         verify_scheduled_refusal(gh, window, followups["window_refusal"], read_artifact, rejection="MANAGED_WINDOW")
         verify_lifecycle_only_skip(gh, lifecycle, followups["lifecycle_only"], read_artifact)
+    if debit is not None:
+        verify_scheduled_refusal(gh, chronological[-1], debit, read_artifact, rejection="MANAGED_WINDOW")
 
 
 def complete_parent_groups(terminal, observed):
@@ -621,7 +661,8 @@ def reviewed_complete_continuation(drive, gh, control, bootstrap, session, clock
     parent_reader = {"drive": drive, "verified_baseline": parent_baseline} if "same_session_recovery" in original else {}
     groups, absent, available = complete_parent(gh, original, reserve, terminal, spec, read_artifact, **parent_reader)
     accounting_reader = None
-    if "post_parent_refusal" in (managed.budget_renewal(control) or {}):
+    renewal = managed.budget_renewal(control) or {}
+    if "post_parent_refusal" in renewal or "post_parent_unmetered_debit" in renewal:
         require(dict(managed.journal_rows(drive, original)) == {
             spec["parent_reservation"]["sha256"]: reserve, spec["parent_checkpoint"]["sha256"]: terminal,
         }, "MANAGED_BUDGET_RENEWAL_REFUSAL_JOURNAL")
