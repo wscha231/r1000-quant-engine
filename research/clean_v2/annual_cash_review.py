@@ -7,6 +7,16 @@ from math import isfinite
 import pandas as pd
 
 
+def _ny_day(value):
+    """Naive filing dates and sessions are NY-local. Convert instants before truncating."""
+    stamp = pd.Timestamp(value)
+    if pd.isna(stamp):
+        raise ValueError("missing reporting or decision clock")
+    if stamp.tzinfo is not None:
+        stamp = stamp.tz_convert("America/New_York").tz_localize(None)
+    return stamp.normalize()
+
+
 class AnnualCashReview:
     """Research-only. SEC acceptance dates are ET. Ticker links remain retrospective."""
 
@@ -17,6 +27,8 @@ class AnnualCashReview:
         links = links[~(links.ticker.duplicated(False) | links.cik.duplicated(False))]
         self.issuers = dict(zip(links.ticker, links.cik.astype(int)))
         facts = facts.copy()
+        for name in ("accepted", "filed", "period"):
+            facts[name] = facts[name].map(_ny_day)
         facts["known"] = facts[["accepted", "filed"]].max(axis=1, skipna=False)
         if facts[["known", "period"]].isna().any().any() or (facts.period > facts.known).any():
             raise ValueError("invalid reporting clock")
@@ -39,6 +51,7 @@ class AnnualCashReview:
             self.reports[int(cik)] = (days, values)
 
     def quality(self, ticker, decision):
+        decision = _ny_day(decision)
         days, values = self.reports.get(self.issuers.get(ticker), ([], []))
         i = bisect_left(days, decision) - 1
         if i < 0:
@@ -50,6 +63,7 @@ class AnnualCashReview:
 
     def select(self, decision, picks, held, rank, positions, stopped):
         """Only replace an unheld pick with a still eligible, non-stopped incumbent."""
+        decision = _ny_day(decision)
         current = {t for t, weight in positions.items() if weight > 1e-12}
         if set(picks) & set(stopped):
             raise ValueError("outstanding stop in target")

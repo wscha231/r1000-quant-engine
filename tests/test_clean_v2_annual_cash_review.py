@@ -29,6 +29,26 @@ class AnnualReviewTests(unittest.TestCase):
         self.assertEqual(r.quality("A", self.d + pd.Timedelta(days=1)), -9.9)
         self.assertIsNone(r.quality("B", pd.Timestamp("2024-07-01")))
 
+    def test_same_day_filing_excluded_even_at_close_or_next_utc_day(self):
+        self.f.loc[0, "accepted"] = self.d + pd.Timedelta(hours=9)
+        self.f.loc[0, "filed"] = self.d
+        r = AnnualCashReview(self.profiles, self.f.iloc[:3])
+        for stamp in ("2023-03-31 16:00", "2023-03-31 20:00Z", "2023-04-01 03:59Z"):
+            self.d = pd.Timestamp(stamp)
+            self.assertEqual(self.picks(r), ["C", "B"])
+            self.assertIsNone(r.quality("A", self.d))
+            self.assertEqual(r.events[-1]["decision"], pd.Timestamp("2023-03-31"))
+        self.d = pd.Timestamp("2023-04-01 04:00Z")
+        self.assertEqual(self.picks(r), ["C", "A"])
+
+    def test_filing_day_uses_ny_and_missing_clock_fails_closed(self):
+        self.f["accepted"] = self.f.accepted.dt.tz_localize("America/New_York").dt.tz_convert("UTC")
+        self.f.loc[0, "accepted"] = pd.Timestamp("2023-03-31 02:00Z")
+        self.assertEqual(self.picks(AnnualCashReview(self.profiles, self.f)), ["C", "A"])
+        self.f.loc[0, "filed"] = pd.NaT
+        with self.assertRaises(ValueError):
+            AnnualCashReview(self.profiles, self.f)
+
     def test_stops_mandatory_exits_and_unfilled_targets_cannot_be_vetoed(self):
         r = AnnualCashReview(self.profiles, self.f)
         self.assertEqual(self.picks(r, stopped=["A"]), ["C", "B"])

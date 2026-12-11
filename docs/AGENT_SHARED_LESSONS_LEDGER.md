@@ -12972,3 +12972,8 @@ price grid and cannot establish future suspensions.
   A frozen 63/126-session pair does not capture subsequent stops, resizing
   or replacement chains. Keep those observations out of training without
   reviewed point-in-time mappings, price vintages and rights.
+
+- For a prior-day SEC rule, convert timestamps to New York calendar days
+  before comparison. At 16:00 a raw timestamp comparison admitted same-day
+  filings even though the midnight archive replay looked correct. Test both
+  the close and the UTC date rollover against the same local filing day.
