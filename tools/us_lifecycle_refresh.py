@@ -17,6 +17,9 @@ import requests
 BASELINE = date(2026, 12, 8)
 SOURCES = ("nasdaq_ipo", "sec_form25", "alpaca_actions")
 ET = ZoneInfo("America/New_York")
+# EFTS root-form queries include amendments. Mixing root forms and /A forms
+# adds intersecting filters, which can silently exclude all original filings.
+SEC_QUERY_CONTRACT = "sec-root-forms-v1"
 
 
 def get(url, params=None, headers=None, as_text=False):
@@ -76,7 +79,7 @@ def sec(start, end, cutoff):
         lower, upper = max(start, month), min(end, last)
         offset = 0
         while True:
-            page = get(endpoint, {"forms": "25,25-NSE,25/A,25-NSE/A", "startdt": lower.isoformat(),
+            page = get(endpoint, {"forms": "25,25-NSE", "startdt": lower.isoformat(),
                                  "enddt": upper.isoformat(), "from": offset, "size": 100}, headers)
             if page.get("timed_out") or page.get("_shards", {}).get("failed"):
                 raise ValueError("incomplete_sec_response")
@@ -160,10 +163,15 @@ def archive(source, start, end, cutoff, folder, tag, work):
     payload = {"source": source, "from": start.isoformat(), "through": end.isoformat(),
                "cutoff": cutoff.isoformat(), "retrieved_at": datetime.now(timezone.utc).isoformat(),
                "use": "retrospective_reference_only", "records": records}
+    query_suffix = ""
+    if source == "sec_form25":
+        payload["query_contract"] = SEC_QUERY_CONTRACT
+        payload["request_forms"] = ["25", "25-NSE"]
+        query_suffix = "_" + SEC_QUERY_CONTRACT
     raw = json.dumps(payload, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode()
     digest = hashlib.sha256(raw).hexdigest()
     md5 = hashlib.md5(raw, usedforsecurity=False).hexdigest()
-    name = f"{start}_{end}_{tag}_{digest}_{md5}.json"
+    name = f"{start}_{end}_{tag}{query_suffix}_{digest}_{md5}.json"
     path = work / name
     path.write_bytes(raw)
     target = f"{folder}/{name}"
@@ -186,10 +194,16 @@ def committed_dates(folder, *, verify_latest=False):
     checksums = {entry["Name"]: {algo.lower(): value for algo, value in
                  (entry.get("Hashes") or {}).items()}.get("md5") for entry in inventory}
     source = folder.rsplit("/", 1)[-1]
+    # Preserve the old bytes, but do not let an incomplete query's valid
+    # checksum mark a historical month or daily frontier complete. This
+    # source-specific suffix needs no extra remote reads and leaves other
+    # collectors' checkpoint contracts unchanged.
+    query_suffix = re.escape("_" + SEC_QUERY_CONTRACT) if source == "sec_form25" else ""
     verified = []
     for marker in checksums:
         name = marker.removesuffix(".ok")
-        match = re.fullmatch(r"(\d{4}-\d{2}-\d{2})_(\d{4}-\d{2}-\d{2})_\d+-\d+_([0-9a-f]{64})_([0-9a-f]{32})\.json", name)
+        match = re.fullmatch(r"(\d{4}-\d{2}-\d{2})_(\d{4}-\d{2}-\d{2})_\d+-\d+"
+                            + query_suffix + r"_([0-9a-f]{64})_([0-9a-f]{32})\.json", name)
         if name == marker or not match:
             continue
         first, last, digest, md5 = match.groups()
