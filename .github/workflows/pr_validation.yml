@@ -106,10 +106,12 @@ jobs:
           done
 
       - name: Resolve the protected registry ref for stacked pull requests
-        if: github.event_name == 'pull_request' && github.base_ref != 'master'
+        if: github.event_name == 'pull_request'
         shell: bash
         run: |
           set -euo pipefail
+          # Actions string comparisons ignore case. Git branch names do not.
+          if [ "$GITHUB_BASE_REF" = master ]; then exit 0; fi
           git fetch --no-tags --filter=blob:none origin '+refs/heads/master:refs/remotes/origin/master'
           git rev-parse --verify 'refs/remotes/origin/master^{commit}'
 

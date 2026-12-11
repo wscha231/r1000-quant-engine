@@ -219,7 +219,14 @@ def require_isolated_shards_cover_inventory_and_fail_closed() -> None:
     steps = shard["steps"]
     check.assertTrue(any(s.get("uses") == "actions/checkout@v4" for s in steps))
     protected = next(s for s in steps if s["name"] == "Resolve the protected registry ref for stacked pull requests")
-    check.assertEqual(protected["if"], "github.event_name == 'pull_request' && github.base_ref != 'master'")
+    check.assertEqual(protected["if"], "github.event_name == 'pull_request'")
+    check.assertEqual(protected["shell"], "bash")
+    commands = [line.strip() for line in protected["run"].splitlines()
+                if line.strip() and not line.lstrip().startswith("#")]
+    check.assertEqual(commands[:2], ["set -euo pipefail", 'if [ "$GITHUB_BASE_REF" = master ]; then exit 0; fi'])
+    check.assertEqual(len(commands), 4)
+    check.assertTrue(commands[2].startswith("git fetch "))
+    check.assertTrue(commands[3].startswith("git rev-parse --verify "))
     check.assertIn("+refs/heads/master:refs/remotes/origin/master", protected["run"])
     check.assertIn("refs/remotes/origin/master^{commit}", protected["run"])
     check.assertNotIn("continue-on-error", protected)
