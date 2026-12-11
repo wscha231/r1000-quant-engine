@@ -17,6 +17,18 @@
 - This fixes retrospective event discovery, not security identity, settlement
   terms, historical investment admission, portfolio approval or performance.
 
+### 2026-12-10 — Reconcile fresh price vintages before replacing history
+
+- Express all fills in pre-fee NAV units. Even when every quote is available,
+  reconcile old dollars plus the recorded fill to post-fee holding dollars,
+  and deduct the fee from the same cash account. Include small fills.
+- A full refetch can pass the stored-history coverage check while disagreeing
+  with the fresh tail that triggered it. Compare usable Close and Adj Close on
+  all overlapping fresh sessions and retain the old file on a basis mismatch.
+- A finite adjusted close alone cannot establish a fill. Require a positive
+  close and volume. Keep frozen marked dollars intact through fees and expose
+  a missing breadth denominator in the research output.
+
 ### 2026-12-07 — Resolve ETFs as trust series before reading N-PORT holdings
 
 - The scheduled ETF holdings refresh concluded `success` while its N-PORT
