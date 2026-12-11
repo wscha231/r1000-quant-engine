@@ -1,7 +1,27 @@
 # Agent Shared Lessons Ledger
 
+### 2026-12-11 — Bind SEC root-form queries to their completion checkpoints
+
+- SEC EFTS interprets a mixed `25,25-NSE,25/A,25-NSE/A` query as root-form
+  AND exact-amendment filters, excluding original filings. The actual 2018-01
+  response was HTTP 200 with zero hits; root forms alone returned 48 filings,
+  exactly matching the retained ten-year reference. A 2017-12-22 response
+  also retained the amendment, so explicit `/A` request filters are not needed.
+- A valid hash and immutable `.ok` marker certify bytes, not query coverage.
+  Version SEC query payloads and filenames so old incomplete-query checkpoints
+  no longer advance the daily frontier or skip historical months. Preserve
+  original payloads and markers and keep the one-month-per-run budget.
+- Replay real original/amended filing responses and exercise old/new marker
+  selection in the existing registered SEC history smoke. Other collectors'
+  checkpoint formats and all acceptance-clock checks remain unchanged.
+- This fixes retrospective event discovery, not security identity, settlement
+  terms, historical investment admission, portfolio approval or performance.
+
 ### 2026-12-10 — Reconcile fresh price vintages before replacing history
 
+- Express all fills in pre-fee NAV units. Even when every quote is available,
+  reconcile old dollars plus the recorded fill to post-fee holding dollars,
+  and deduct the fee from the same cash account. Include small fills.
 - A full refetch can pass the stored-history coverage check while disagreeing
   with the fresh tail that triggered it. Compare usable Close and Adj Close on
   all overlapping fresh sessions and retain the old file on a basis mismatch.
@@ -12913,3 +12933,34 @@ price grid and cannot establish future suspensions.
 
 - SEC Form 25 filing dates include after-close acceptances. Check the acceptance clock for the cutoff session and revisit that date on the next overlapping pass.
 - A private source watermark advances only after reading back the uploaded payload. IPO pricing, trading suspension and corporate-action process dates remain separate from executable prices and settlements.
+
+### 2026-12-10 — Verify the mission change through each verdict consumer
+
+- The board report and local broker verdict copied the previous MDD limit. Read
+  the configured mission directly and check the boundary at the actual
+  consumer. Recompute the semantic hash and verify that a prior policy's PASS
+  stays unbound. Keep search diagnostics separate from the current policy.
+- Rebuilding an account summary can stamp today's policy on earlier broker
+  measurements. Keep the producer's policy identity and the input byte hash
+  in the consumer chain. Re-evaluated numbers remain visible for diagnosis.
+- The U0 audit freezes the CHANGELOG and inventory blobs. Record new work in
+  the owning contract and shared ledger while preserving both audit inputs.
+- Equal policy identities can cover different replay bytes. Compare the broker
+  digest with the account row in each consumer. Carry producer identity
+  through candidate normalization so a valid current replay can be reviewed.
+- Historical catalog tests use the exact pre-R2 broker and configuration
+  bytes in their disposable roots. The sealed live catalog still rejects
+  changed inputs until they have reviewed provenance.
+- Broker gate smoke positives bind the configured mission. An unbound replay
+  remains ineligible even when the reported returns clear the thresholds.
+
+### 2026-12-10 — Keep non-collecting workflow runs in Source renewal history
+
+- The exhausted December 4 parent had three later records in the same workflow.
+  Preserve every record in the renewal digest. Prove the pre-reservation
+  refusals through their producer, hosted steps and ZIP bytes, and prove that
+  both price jobs were skipped in the lifecycle-only run. Its ZIP held only
+  the stale market gate because the lifecycle capture step was skipped.
+- Carry the complete parent reservation. A successful workflow with a skipped
+  Source job needs explicit evidence before it can be classified as having no
+  Source reservation. An unknown, missing or duplicated record still blocks.

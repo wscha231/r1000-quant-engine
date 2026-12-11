@@ -11,8 +11,8 @@ Russell 1000 기반 Top 30 기관급 퀀트 종목 선정 엔진. S&P 500 초과
 - Treat future-dated replay price manifests as data blockers; rebuild price cache from actual observed bars before trusting fullrun or policy replay freshness.
 - `tools/build_replay_price_cache.py` must write manifest `end` from actual cached bars, not from the provider request end bound.
 - Treat missing replay price manifest `end` as a data blocker; a price cache without an observed-bar end date is not production-ready evidence.
-- Current official acceptance targets are broker-ledger next-close only: Main CAGR >= 35% and MDD no worse than -25%; Concentrated CAGR >= 50% and MDD no worse than -25%.
-- Latest verified AlphaOps broker-ledger replay baseline is run `27086825471` on commit `7b635cb1f4a3cf984b044bf2ce2a2fdf25701779`: Main `35.2189%` CAGR / `-23.2403%` MDD; Concentrated `50.7545%` CAGR / `-22.9944%` MDD.
+- The current portfolio MDD loss limit is 30% for Main and Concentrated. The canonical broker-ledger next-close mission reports CAGR thresholds of 35% and 50%, respectively. Research maximizes after-cost compounding within the risk limit. Promotion requires separate evidence and authority.
+- AlphaOps broker-ledger run `27086825471` at `7b635cb1f4a3cf984b044bf2ce2a2fdf25701779` reported Main CAGR `35.2189%` and Concentrated CAGR `50.7545%`. Treat these as historical observations pending revalidation on frozen inputs and rules.
 - If fullrun readiness is blocked by missing `data_raw/free/sec/companyfacts.zip`, refresh it through `data_readiness_preflight.yml` with `sec_companyfacts=true` or manual `free_data_daily_update.yml` with `sec_companyfacts=true` before trusting a new full rebuild.
 
 ## Key Files

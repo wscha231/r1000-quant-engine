@@ -240,6 +240,7 @@ A6_FIXED_PROOF_INPUTS = (
     "tests/fixtures/manual_foundation_long_history_lake_v1.py.gz",
     "tests/fixtures/manual_foundation_sec_source_v1.json.gz",
     "tests/fixtures/manual_foundation_a3_registry_v1.json.gz",
+    "tests/fixtures/manual_foundation_pre_r2_catalog_v1.json.gz",
     "tests/fixtures/valuation_provenance/main_19rows_extracted.csv",
     "tests/fixtures/valuation_provenance/concentrated_4rows_extracted.csv",
     "cloud_results/full_rebuild/latest_global_alpha_universe/scored_latest.csv",

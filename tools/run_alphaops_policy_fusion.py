@@ -31,6 +31,7 @@ if str(REPO_ROOT / "tools") not in sys.path:
     sys.path.insert(0, str(REPO_ROOT / "tools"))
 
 from r1000_config import PORTFOLIO_MISSION_TARGETS  # noqa: E402
+from mission_contract import mission_binding_status, mission_identity  # noqa: E402
 from run_portfolio_goal_search import collect_candidates, invalid_metric_reason  # noqa: E402
 
 
@@ -241,13 +242,13 @@ def write_text(path: Path, text: str) -> None:
 
 def safe_float(value: Any, default: float | None = None) -> float | None:
     try:
-        if value is None or value == "":
+        if value is None or isinstance(value, bool) or value == "":
             return default
         out = float(value)
         if math.isnan(out):
             return default
         return out
-    except (TypeError, ValueError):
+    except (OverflowError, TypeError, ValueError):
         return default
 
 
@@ -323,7 +324,10 @@ def score_policy(
     cagr_gap = max(0.0, cagr_target - cagr) if cagr is not None and cagr_target is not None else None
     dd_gap = max(0.0, dd_target - max_dd) if max_dd is not None and dd_target is not None else None
     invalid_reason = invalid_metric_reason(cagr, max_dd, sharpe, metrics)
+    if metrics.get("metrics_valid") is False:
+        invalid_reason = str(metrics.get("invalid_reason") or "invalid_producer_metrics")
     metrics_valid = invalid_reason is None
+    production_ready = production_ready and metrics_valid and cagr is not None and max_dd is not None
     target_pass = bool(
         metrics_valid
         and cagr is not None
@@ -541,7 +545,9 @@ def build_metric_policies(latest_run: Path) -> list[dict[str, Any]]:
                 production=production,
                 source=str(metrics.get("source") or ""),
                 notes=notes,
-                production_ready=bool(metrics.get("valid_for_production")),
+                production_ready=(metrics.get("valid_for_production") is True
+                                  and mission_binding_status(metrics.get("producer_mission", metrics),
+                                                             mission_identity(TARGETS)) == "current_mission_contract"),
                 dependencies=dependencies,
                 conflict_scope=conflicts,
                 extra={"candidate_id": metrics.get("candidate_id", "")},

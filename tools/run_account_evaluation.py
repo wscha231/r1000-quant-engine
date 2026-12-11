@@ -28,7 +28,7 @@ if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
 from r1000_config import PORTFOLIO_MISSION_TARGETS
-from mission_contract import mission_identity, OFFICIAL_METRIC_MODE
+from mission_contract import OFFICIAL_METRIC_MODE, mission_binding_status, mission_identity, read_broker_metrics
 
 try:
     from r1000_config import (
@@ -40,8 +40,8 @@ try:
     )
 except Exception:  # pragma: no cover - fallback for isolated smoke contexts
     PORTFOLIO_GOAL_GATES = {
-        "main": {"is_cagr_min": 0.25, "oos_is_cagr_ratio_max": 3.0, "sharpe_min": 1.20, "avg_cash_weight_max": 0.55, "max_dd_recent_3y_min": -0.25},
-        "concentrated": {"is_cagr_min": 0.30, "oos_is_cagr_ratio_max": 3.0, "sharpe_min": 1.40, "avg_cash_weight_max": 0.55, "max_dd_recent_3y_min": -0.28},
+        "main": {"is_cagr_min": 0.25, "oos_is_cagr_ratio_max": 3.0, "sharpe_min": 1.20, "avg_cash_weight_max": 0.55},
+        "concentrated": {"is_cagr_min": 0.30, "oos_is_cagr_ratio_max": 3.0, "sharpe_min": 1.40, "avg_cash_weight_max": 0.55},
     }
     OFFICIAL_BACKTEST_START_DATE = "2019-06-03"
     OFFICIAL_BACKTEST_WINDOW_YEARS = 7.0
@@ -276,7 +276,8 @@ def target_contract_for(portfolio: str) -> dict[str, Any]:
 
 def strengthened_gate_for(portfolio: str) -> dict[str, float]:
     gate = PORTFOLIO_GOAL_GATES.get(portfolio, {})
-    defaults = {"is_cagr_min": 0.25, "oos_is_cagr_ratio_max": 3.0, "sharpe_min": 1.20, "avg_cash_weight_max": 0.55, "max_dd_recent_3y_min": -0.25}
+    defaults = {"is_cagr_min": 0.25, "oos_is_cagr_ratio_max": 3.0, "sharpe_min": 1.20,
+                "avg_cash_weight_max": 0.55, "max_dd_recent_3y_min": target_for(portfolio)["max_dd"]}
     return {k: float(gate.get(k, defaults[k])) for k in defaults}
 
 
@@ -481,7 +482,7 @@ def evaluate_window_gate(
 
 def summarize_portfolio(latest_run: Path, portfolio: str) -> dict[str, Any]:
     broker_path = latest_run / "broker_replay" / portfolio / "metrics.json"
-    broker_metrics = read_json(broker_path)
+    broker_metrics, broker_sha = read_broker_metrics(broker_path)
     run_manifest = read_json(latest_run / "run_manifest.json")
     if run_manifest.get("evaluation_start_date") and not broker_metrics.get("evaluation_start_date"):
         broker_metrics = dict(broker_metrics)
@@ -506,11 +507,14 @@ def summarize_portfolio(latest_run: Path, portfolio: str) -> dict[str, Any]:
     max_dd = metric(broker_metrics, "max_dd")
     sharpe = metric(broker_metrics, "sharpe")
     replay_completed = broker_metrics.get("status") == "completed"
-    mission_evidence_valid = bool(
-        broker_path.is_file() and replay_completed
+    mission = mission_identity(PORTFOLIO_MISSION_TARGETS)
+    broker_binding = mission_binding_status(broker_metrics, mission)
+    measured = bool(
+        broker_sha and replay_completed
         and broker_metrics.get("metric_mode") == OFFICIAL_METRIC_MODE
         and cagr is not None and max_dd is not None
     )
+    mission_evidence_valid = measured and broker_binding == "current_mission_contract"
     replay_valid = mission_evidence_valid and bool(broker_metrics.get("valid_for_production"))
     valid_for_production = replay_valid and bool(window_gate["valid"])
     cagr_pass = cagr is not None and cagr >= target["cagr"]
@@ -522,11 +526,15 @@ def summarize_portfolio(latest_run: Path, portfolio: str) -> dict[str, Any]:
 
     return {
         "portfolio": portfolio,
-        **mission_identity(PORTFOLIO_MISSION_TARGETS),
+        **mission,
+        "broker_metrics_sha256": broker_sha,
+        "broker_mission_contract_status": broker_binding,
         "official_metric_mode": broker_metrics.get("metric_mode") or "",
         "official_source": f"broker_replay/{portfolio}/metrics.json",
         "status": broker_metrics.get("status") or "missing",
-        "verdict_status": "ok" if valid_for_production else window_gate["status"] if replay_valid else broker_metrics.get("status") or "missing",
+        "verdict_status": (broker_binding if measured and not mission_evidence_valid else
+                           "ok" if valid_for_production else
+                           window_gate["status"] if replay_valid else broker_metrics.get("status") or "missing"),
         "valid_for_production": valid_for_production,
         "broker_ledger_window_gate": window_gate,
         "evidence_window_label": window_gate.get("evidence_window_label"),
@@ -538,6 +546,7 @@ def summarize_portfolio(latest_run: Path, portfolio: str) -> dict[str, Any]:
         "target_contract_status": target_contract["status"],
         "target_contract": target_contract,
         "target_pass": bool(mission_evidence_valid and cagr_pass and dd_pass),
+        "reevaluated_target_pass": bool(measured and cagr_pass and dd_pass),
         "strengthened_pass": strengthened_pass,
         "tier2_gates": tier2,
         "is_cagr": tier2.get("is_cagr"),

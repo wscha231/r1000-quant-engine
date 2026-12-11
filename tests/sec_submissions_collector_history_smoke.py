@@ -233,4 +233,13 @@ if __name__ == "__main__":
     test_recent_refresh_failure_does_not_emit_error_only_manager_history()
     test_cached_flat_archive_reused_without_provider_calls()
     test_flat_archive_rejects_misaligned_identity_clock_columns()
+    # Keep the lifecycle query regressions in this existing registered SEC
+    # history entrypoint; no new validation program or scheduler is needed.
+    import unittest
+    spec = importlib.util.spec_from_file_location("us_lifecycle_refresh_smoke", ROOT / "tests/us_lifecycle_refresh_smoke.py")
+    lifecycle = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(lifecycle)
+    result = unittest.TextTestRunner().run(unittest.defaultTestLoader.loadTestsFromModule(lifecycle))
+    if not result.wasSuccessful():
+        raise SystemExit(1)
     print("sec_submissions_collector_history_smoke: PASS")

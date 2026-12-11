@@ -16,6 +16,7 @@ import zipfile
 from tools import alpaca_sip_managed_refresh as managed
 from tools.alpaca_sip_campaign import METRIC, gh_json, utc
 from tools.alpaca_sip_private_backfill_v1 import persist_object, verify_archived_group
+from tools.run_daily_market_session_gate import evaluate_market_session
 from tools.twelve_private_capture import OwnerDrive, Refused, decode, digest, encoded, require
 
 
@@ -29,6 +30,19 @@ SHA256 = re.compile(r"[0-9a-f]{64}")
 GIT_SHA = re.compile(r"[0-9a-f]{40}")
 # This historical producer has a schedule-only refusal before credentials and RuntimeMeter.
 SCHEDULE_REFUSAL_HEAD = "31bd5caf38f78ac2421f89e39ebcb3b8e26acc7b"
+# These historical producers prove the window gate and the isolated lifecycle job.
+WINDOW_REFUSAL_HEAD = "4c2de76f7790199be2844c93507e8f9167a399f4"
+LIFECYCLE_ONLY_HEAD = "6196d90bdd0576ad629a9cca78d6c350986b0edb"
+LIFECYCLE_JOB = "US listing and corporate action reference"
+DEC08_UNMETERED_DEBIT = dict(
+    run_id=48570554401, job_id=149237102743, artifact_id=16418786026,
+    artifact_sha256="5b901545ef6991a273c1cff31bb15b9315d4ddf60b2ef92d7cd607265c2cadd8",
+)
+DEC08_DEBIT_PARENT_RUN = 48466047758
+DEC08_DEBIT_PARENT_CONTROL = "abc120b0420de963bbd8d1ba217fab328a06d549123f11b3e3fd2fe07a713439"
+DEC08_DEBIT_PARENT_CHECKPOINT = "d9048c98de3076c582fd800df02486166075c45c45de04f3959a316463148984"
+DEC08_DEBIT_PARENT_RESERVATION = "9aabff63a3d311c7da01adafa32850527f78a2b6956efac91f04e7faea0f69ca"
+DEC08_DEBIT_SOURCE_HEAD = "f349a2f1d529993aea358b5fccb81956170e9686"
 RUN_ACCOUNTING_FIELDS = ("id", "run_attempt", "head_sha", "status", "conclusion", "created_at", "updated_at")
 REQUEST_FIELDS = {
     "schema", "original_control", "original_owner_comment", "original_artifact_id",
@@ -84,11 +98,13 @@ def original_meter(gh, run, request, read_artifact):
     return meter
 
 
-def managed_run_archive(gh, run, artifact_id, artifact_sha, read_artifact):
+def managed_run_archive(gh, run, artifact_id, artifact_sha, read_artifact, *, exclusive_name=None):
     manifest = gh(f"{REPO}/actions/runs/{run['id']}/artifacts?per_page=100")
     artifacts = manifest["artifacts"]
-    matches = [item for item in artifacts if item.get("name") == f"a1-managed-ohlcv-{run['id']}"]
-    require(manifest["total_count"] == len(artifacts) <= 100 and len(matches) == 1, "A1_CLOSE_ORIGINAL_ARTIFACT")
+    name = exclusive_name or f"a1-managed-ohlcv-{run['id']}"
+    matches = [item for item in artifacts if item.get("name") == name]
+    require(manifest["total_count"] == len(artifacts) <= 100 and len(matches) == 1
+            and (exclusive_name is None or len(artifacts) == 1), "A1_CLOSE_ORIGINAL_ARTIFACT")
     item = matches[0]
     require(item["id"] == artifact_id and item.get("expired") is False
             and 0 < item["size_in_bytes"] <= 150_000
@@ -341,37 +357,40 @@ def hosted_completion(gh, spec, evidence, read_artifact):
     return utc(run["updated_at"])
 
 
-def verify_scheduled_refusal(gh, run, proof, read_artifact):
-    reason = "MANAGED_BUDGET_RENEWAL_REFUSAL"
+def renewal_hosted_jobs(gh, run, event, reason):
     hosted = gh(f"{REPO}/actions/runs/{run['id']}")
     require(all(hosted.get(key) == run.get(key) for key in RUN_ACCOUNTING_FIELDS)
-            and hosted.get("event") == run.get("event") == "schedule"
+            and hosted.get("event") == run.get("event") == event
             and hosted.get("head_branch") == "master"
             and hosted.get("path") == f".github/workflows/{managed.WORKFLOW}"
             and hosted.get("repository", {}).get("full_name") == managed.REPO
             and hosted.get("head_repository", {}).get("full_name") == managed.REPO, reason)
     jobs = gh(f"{REPO}/actions/runs/{run['id']}/jobs?per_page=100")
-    matches = [job for job in jobs["jobs"] if job.get("name") == managed.JOB]
-    require(jobs["total_count"] == len(jobs["jobs"]) <= 100 and len(matches) == 1, reason)
-    job = matches[0]
-    require(job.get("id") == proof["job_id"] and job.get("run_id") == run["id"]
-            and job.get("run_attempt") == 1 and job.get("head_sha") == run["head_sha"]
-            and job.get("status") == "completed" and job.get("conclusion") == "failure"
-            and all(isinstance(job.get(key), str) for key in ("started_at", "completed_at")), reason)
-    started, finished = utc(job["started_at"]), utc(job["completed_at"])
-    require(utc(run["created_at"]) <= started <= finished <= utc(run["updated_at"]), reason)
+    require(jobs["total_count"] == len(jobs["jobs"]) <= 100, reason)
+    return hosted, jobs["jobs"]
+
+
+def renewal_job_matches(job, run, conclusion):
+    return (job.get("run_id") == run["id"] and job.get("run_attempt") == 1
+            and job.get("head_sha") == run["head_sha"] and job.get("status") == "completed"
+            and job.get("conclusion") == conclusion)
+
+
+def verify_renewal_steps(job, expected, reason):
     previous = 0
-    for name, conclusion in (
-        ("Run actions/checkout@v4", "success"),
-        ("Verify standing rights, cumulative reservation and missing intervals", "failure"),
-        ("Publish safe maintenance result and final meter", "success"),
-    ):
+    for name, conclusion in expected:
         steps = [step for step in job.get("steps", []) if step.get("name") == name]
         require(len(steps) == 1 and steps[0].get("status") == "completed"
                 and steps[0].get("conclusion") == conclusion, reason)
         previous = managed.integer(steps[0].get("number"), previous + 1, 100, reason)
 
-    item, raw = managed_run_archive(gh, run, proof["artifact_id"], proof["artifact_sha256"], read_artifact)
+
+def renewal_archive_member(gh, run, hosted, job, proof, read_artifact, *, member, reason, exclusive_archive=None):
+    require(all(isinstance(job.get(key), str) for key in ("started_at", "completed_at")), reason)
+    started, finished = utc(job["started_at"]), utc(job["completed_at"])
+    require(utc(run["created_at"]) <= started <= finished <= utc(run["updated_at"]), reason)
+    item, raw = managed_run_archive(gh, run, proof["artifact_id"], proof["artifact_sha256"], read_artifact,
+                                    exclusive_name=exclusive_archive)
     origin = item.get("workflow_run", {})
     require(origin.get("id") == run["id"] and origin.get("head_sha") == run["head_sha"]
             and origin.get("head_branch") == "master"
@@ -382,15 +401,80 @@ def verify_scheduled_refusal(gh, run, proof, read_artifact):
     try:
         with zipfile.ZipFile(io.BytesIO(raw)) as archive:
             entries = archive.infolist()
-            require(len(entries) == 1 and entries[0].filename == "managed_result.json"
-                    and 0 < entries[0].file_size <= 1024, reason)
-            result = decode(archive.read(entries[0]))
+            require(len(entries) == 1 and entries[0].filename == member and 0 < entries[0].file_size <= 1024, reason)
+            return decode(archive.read(entries[0]))
     except (zipfile.BadZipFile, RuntimeError, NotImplementedError):
         raise Refused(reason) from None
+
+
+def verify_scheduled_refusal(gh, run, proof, read_artifact, *, rejection="MANAGED_SAME_SESSION_NEW_SLOT"):
+    reason = "MANAGED_BUDGET_RENEWAL_REFUSAL"
+    hosted, jobs = renewal_hosted_jobs(gh, run, "schedule", reason)
+    matches = [job for job in jobs if job.get("name") == managed.JOB]
+    require(len(matches) == 1, reason)
+    job = matches[0]
+    require(job.get("id") == proof["job_id"] and renewal_job_matches(job, run, "failure"), reason)
+    verify_renewal_steps(job, (
+        ("Run actions/checkout@v4", "success"),
+        ("Verify standing rights, cumulative reservation and missing intervals", "failure"),
+        ("Publish safe maintenance result and final meter", "success"),
+    ), reason)
+    result = renewal_archive_member(gh, run, hosted, job, proof, read_artifact,
+                                    member="managed_result.json", reason=reason)
     denied = ("collection_enabled", "source_admission", "pit_verified", "economic_authority")
     require(isinstance(result, dict) and set(result) == {"status", "reason", *denied}
-            and result["status"] == "BLOCKED" and result["reason"] == "MANAGED_SAME_SESSION_NEW_SLOT"
+            and result["status"] == "BLOCKED" and result["reason"] == rejection
             and all(result[key] is False for key in denied), reason)
+
+
+def verify_lifecycle_only_skip(gh, run, proof, read_artifact):
+    reason = "MANAGED_BUDGET_RENEWAL_LIFECYCLE_SKIP"
+    hosted, jobs = renewal_hosted_jobs(gh, run, "workflow_dispatch", reason)
+    by_name = {job.get("name"): job for job in jobs}
+    require(len(jobs) == 3 and set(by_name) == {LIFECYCLE_JOB, managed.JOB, "daily_update"}
+            and len({job.get("id") for job in jobs}) == 3, reason)
+    for name in (managed.JOB, "daily_update"):
+        skipped = by_name[name]
+        require(renewal_job_matches(skipped, run, "skipped") and skipped.get("steps") == [], reason)
+    job = by_name[LIFECYCLE_JOB]
+    require(job.get("id") == proof["job_id"] and renewal_job_matches(job, run, "success"), reason)
+    verify_renewal_steps(job, (
+        ("Run actions/checkout@v4", "success"),
+        ("Resolve the previous NYSE close", "success"),
+        ("Set up private Drive transport", "skipped"),
+        ("Capture and verify private lifecycle changes", "skipped"),
+        ("Retain session and aggregate receipt", "success"),
+    ), reason)
+    gate = renewal_archive_member(gh, run, hosted, job, proof, read_artifact, member="lifecycle_gate.json",
+                                  reason=reason, exclusive_archive=f"us-lifecycle-status-{run['id']}-1")
+    require(isinstance(gate, dict) and gate.get("status") == "SKIP_STALE_SESSION"
+            and gate.get("ready") is False and isinstance(gate.get("checked_at_utc"), str), reason)
+    observed = utc(gate["checked_at_utc"])
+    require(utc(job["started_at"]) <= observed <= utc(job["completed_at"])
+            and gate == evaluate_market_session(now_utc=observed), reason)
+
+
+def validate_dec08_unmetered_debit(renewal, spec):
+    require(renewal["post_parent_unmetered_debit"] == DEC08_UNMETERED_DEBIT
+            and renewal["parent_control_sha256"] == DEC08_DEBIT_PARENT_CONTROL
+            and spec["target_session"] == "2026-12-08"
+            and spec["parent_reservation"]["sha256"] == DEC08_DEBIT_PARENT_RESERVATION
+            and spec["parent_checkpoint"]["sha256"] == DEC08_DEBIT_PARENT_CHECKPOINT,
+            "MANAGED_BUDGET_RENEWAL_UNMETERED_DEBIT")
+
+
+def verify_dec08_debit_history(chronological, original, parent_run_id, debit):
+    reason = "MANAGED_BUDGET_RENEWAL_ACCOUNTING"
+    require(len(chronological) == 2 and original["max_runs"] == 1
+            and parent_run_id == DEC08_DEBIT_PARENT_RUN, reason)
+    parent, refused = chronological
+    require(parent["id"] == parent_run_id and parent["event"] == "workflow_dispatch"
+            and parent["conclusion"] == "success" and refused["id"] == debit["run_id"]
+            and refused["event"] == "schedule" and refused["conclusion"] == "failure"
+            and parent["head_sha"] == refused["head_sha"] == DEC08_DEBIT_SOURCE_HEAD
+            and all(isinstance(run.get(k), str) for run in chronological for k in ("created_at", "updated_at"))
+            and utc(original["not_before"]) <= utc(parent["created_at"]) <= utc(parent["updated_at"])
+            < utc(original["expires_at"]) <= utc(refused["created_at"]) <= utc(refused["updated_at"]), reason)
 
 
 def continuation_accounting(control, original, gh, parent_run_id, *, now=None, read_artifact=None):
@@ -401,7 +485,9 @@ def continuation_accounting(control, original, gh, parent_run_id, *, now=None, r
     runs = history["workflow_runs"]
     renewal = managed.budget_renewal(control)
     refusal = renewal.get("post_parent_refusal") if renewal is not None else None
-    if refusal is not None:
+    followups = renewal.get("post_parent_followups") if renewal is not None else None
+    debit = renewal.get("post_parent_unmetered_debit") if renewal is not None else None
+    if refusal is not None or debit is not None:
         require(all(isinstance(run.get("created_at"), str) for run in runs), "MANAGED_REVIEWED_CLOSE_ACCOUNTING")
     prior = [run for run in runs if utc(run["created_at"]) < utc(control["not_before"])]
     require(history["total_count"] == len(runs) <= 100
@@ -421,12 +507,16 @@ def continuation_accounting(control, original, gh, parent_run_id, *, now=None, r
     # grant must name this exact one-slot increase and every carried reservation.
     chronological = sorted(prior, key=lambda run: (run["created_at"], run["id"]))
     reserved_count = len(prior)
-    if refusal is None:
+    if debit is not None:
+        require(read_artifact is not None, "MANAGED_BUDGET_RENEWAL_ACCOUNTING")
+        verify_dec08_debit_history(chronological, original, parent_run_id, debit)
+        reserved_count = 1
+    elif refusal is None:
         require(chronological[-1]["id"] == parent_run_id, "MANAGED_BUDGET_RENEWAL_ACCOUNTING")
     else:
         require(read_artifact is not None and original["max_runs"] == 1 and "same_session_recovery" in original
-                and len(chronological) == 2, "MANAGED_BUDGET_RENEWAL_ACCOUNTING")
-        parent, refused = chronological
+                and len(chronological) == (4 if followups is not None else 2), "MANAGED_BUDGET_RENEWAL_ACCOUNTING")
+        parent, refused = chronological[:2]
         require(parent["id"] == parent_run_id and parent["event"] == "workflow_dispatch"
                 and parent["conclusion"] == "success" and refused["id"] == refusal["run_id"]
                 and refused["event"] == "schedule" and refused["conclusion"] == "failure"
@@ -436,15 +526,26 @@ def continuation_accounting(control, original, gh, parent_run_id, *, now=None, r
                 and utc(original["not_before"]) <= utc(parent["created_at"]) <= utc(parent["updated_at"])
                 <= utc(refused["created_at"]) <= utc(refused["updated_at"]) < utc(original["expires_at"]),
                 "MANAGED_BUDGET_RENEWAL_ACCOUNTING")
+        if followups is not None:
+            window, lifecycle = chronological[2:]
+            require(window["id"] == followups["window_refusal"]["run_id"] and window["event"] == "schedule"
+                    and window["conclusion"] == "failure" and window["head_sha"] == WINDOW_REFUSAL_HEAD
+                    and lifecycle["id"] == followups["lifecycle_only"]["run_id"]
+                    and lifecycle["event"] == "workflow_dispatch" and lifecycle["conclusion"] == "success"
+                    and lifecycle["head_sha"] == LIFECYCLE_ONLY_HEAD
+                    and utc(original["expires_at"]) <= utc(window["created_at"]) <= utc(window["updated_at"])
+                    <= utc(lifecycle["created_at"]) <= utc(lifecycle["updated_at"]),
+                    "MANAGED_BUDGET_RENEWAL_ACCOUNTING")
         reserved_count = 1
     proof = [{key: run.get(key) for key in RUN_ACCOUNTING_FIELDS} for run in sorted(prior, key=lambda run: run["id"])]
-    carried = {key: original["opening_usage"][key] + reserved_count * reserve[key]
-               for key in managed.TOTAL_KEYS}
+    parent_carried = {key: original["opening_usage"][key] + reserved_count * reserve[key]
+                      for key in managed.TOTAL_KEYS}
+    carried = parent_carried if debit is None else {key: parent_carried[key] + reserve[key] for key in managed.TOTAL_KEYS}
     parent_sha = managed.sha({key: value for key, value in original.items() if key != "approval_reference"})
     require(now is not None and reserved_count == original["max_runs"]
             and renewal["parent_control_sha256"] == parent_sha
             and renewal["parent_reservations_sha256"] == managed.sha(proof)
-            and carried == original["cumulative_ceiling"] == control["opening_usage"]
+            and parent_carried == original["cumulative_ceiling"] and carried == control["opening_usage"]
             and control["per_run_allowance"] == allowance
             and control["max_active_seconds_per_run"] <= original["max_active_seconds_per_run"]
             and control.get("approval_reference") != original.get("approval_reference")
@@ -454,6 +555,11 @@ def continuation_accounting(control, original, gh, parent_run_id, *, now=None, r
                                             if key != "approval_reference"}), gh, now)
     if refusal is not None:
         verify_scheduled_refusal(gh, refused, refusal, read_artifact)
+    if followups is not None:
+        verify_scheduled_refusal(gh, window, followups["window_refusal"], read_artifact, rejection="MANAGED_WINDOW")
+        verify_lifecycle_only_skip(gh, lifecycle, followups["lifecycle_only"], read_artifact)
+    if debit is not None:
+        verify_scheduled_refusal(gh, chronological[-1], debit, read_artifact, rejection="MANAGED_WINDOW")
 
 
 def complete_parent_groups(terminal, observed):
@@ -555,7 +661,8 @@ def reviewed_complete_continuation(drive, gh, control, bootstrap, session, clock
     parent_reader = {"drive": drive, "verified_baseline": parent_baseline} if "same_session_recovery" in original else {}
     groups, absent, available = complete_parent(gh, original, reserve, terminal, spec, read_artifact, **parent_reader)
     accounting_reader = None
-    if "post_parent_refusal" in (managed.budget_renewal(control) or {}):
+    renewal = managed.budget_renewal(control) or {}
+    if "post_parent_refusal" in renewal or "post_parent_unmetered_debit" in renewal:
         require(dict(managed.journal_rows(drive, original)) == {
             spec["parent_reservation"]["sha256"]: reserve, spec["parent_checkpoint"]["sha256"]: terminal,
         }, "MANAGED_BUDGET_RENEWAL_REFUSAL_JOURNAL")

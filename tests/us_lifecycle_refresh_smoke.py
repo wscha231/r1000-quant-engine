@@ -1,5 +1,7 @@
 """Exercise collection boundaries and Drive readback without external writes."""
 from datetime import date, datetime, timezone
+import hashlib
+import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
@@ -11,6 +13,69 @@ from tools import us_lifecycle_refresh as m
 class LifecycleTest(unittest.TestCase):
     end = date(2026, 12, 8)
     close = datetime(2026, 12, 8, 21, tzinfo=timezone.utc)
+
+    def test_sec_observed_original_filings_and_amendments(self):
+        fixtures = Path(__file__).parent / "fixtures/us_lifecycle_efts"
+        expected = json.loads((fixtures / "expected_accessions.json").read_text())
+        for key, first, last in [("2018_01", date(2018, 1, 1), date(2018, 1, 31)),
+                                 ("2017_12_22", date(2017, 12, 22), date(2017, 12, 22))]:
+            observed = json.loads((fixtures / ("root_forms_" + key + ".json")).read_text())
+            wrong = json.loads((fixtures / "current_2018_01.json").read_text())
+            def response(url, params, headers):
+                self.assertEqual(params["startdt"], first.isoformat())
+                self.assertEqual(params["enddt"], last.isoformat())
+                # Both are actual SEC responses. The old request receives a
+                # valid HTTP-200/zero-hits page rather than raising an error.
+                return observed if params["forms"] == "25,25-NSE" else wrong
+            with self.subTest(window=key), patch.dict(m.os.environ, {"SEC_USER_AGENT": "test"}):
+                with patch.object(m, "get", side_effect=response):
+                    rows = dict(m.sec(first, last, self.close))
+                self.assertEqual(set(rows), set(expected[key]))
+                if key == "2017_12_22":
+                    self.assertEqual(rows["0001354457-17-000264"]["form"], "25-NSE/A")
+
+    def test_sec_checkpoint_recollects_old_query_without_deleting_it(self):
+        raw = b'{"records":{}}'
+        digest = hashlib.sha256(raw).hexdigest()
+        md5 = hashlib.md5(raw).hexdigest()
+        old = f"2018-01-01_2018-01-31_1-1_{digest}_{md5}.json"
+        current = old.replace("_1-1_", "_2-1_" + m.SEC_QUERY_CONTRACT + "_")
+        def listing(names, source):
+            objects = {}
+            for name in names:
+                objects[name] = raw
+                objects[name + ".ok"] = (source + "/" + name).encode()
+            return json.dumps([{"Name": n, "Hashes": {"md5": hashlib.md5(v).hexdigest()}}
+                               for n, v in objects.items()]).encode()
+        for latest in (False, True):
+            with patch.object(m, "remote", side_effect=[b"", listing([old], "sec_form25")]) as transport:
+                done = m.committed_dates("root/sec_form25", verify_latest=latest)
+                self.assertEqual(done, set())
+                self.assertEqual(transport.call_count, 2)
+                self.assertEqual(m.next_historical_month(done), (date(2018, 1, 1), date(2018, 1, 31)))
+        with patch.object(m, "remote", side_effect=[b"", listing([old, current], "sec_form25")]):
+            self.assertEqual(m.committed_dates("root/sec_form25"), {date(2018, 1, 31)})
+        with patch.object(m, "remote", side_effect=[b"", listing([old, current], "sec_form25"), raw]):
+            self.assertEqual(m.committed_dates("root/sec_form25", verify_latest=True), {date(2018, 1, 31)})
+        with patch.object(m, "remote", side_effect=[b"", listing([old], "alpaca_actions")]):
+            self.assertEqual(m.committed_dates("root/alpaca_actions"), {date(2018, 1, 31)})
+
+    def test_sec_archive_binds_query_contract_and_marker(self):
+        with TemporaryDirectory() as tmp, patch.object(m, "sec", return_value=[]):
+            def transport(op, *args):
+                self.assertIn(op, {"copyto", "cat"})
+                if op == "copyto":
+                    self.assertIn("--immutable", args)
+                    return b""
+                return (Path(tmp) / args[-1].split("/")[-1]).read_bytes()
+            with patch.object(m, "remote", side_effect=transport):
+                m.archive("sec_form25", self.end, self.end, self.close, "remote", "1-1", Path(tmp))
+            payload_path = next(Path(tmp).glob("*.json"))
+            payload = json.loads(payload_path.read_text())
+            self.assertEqual(payload["query_contract"], m.SEC_QUERY_CONTRACT)
+            self.assertEqual(payload["request_forms"], ["25", "25-NSE"])
+            self.assertIn("_" + m.SEC_QUERY_CONTRACT + "_", payload_path.name)
+            self.assertEqual(Path(str(payload_path) + ".ok").read_text(), "sec_form25/" + payload_path.name)
 
     def test_priced_calendar_excludes_future_and_withdrawals(self):
         rows = [{"dealID": str(i), "pricedDate": d, "dealStatus": status}
