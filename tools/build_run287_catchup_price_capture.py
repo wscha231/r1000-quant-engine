@@ -19,6 +19,7 @@ import shutil
 import stat
 import sys
 import tempfile
+from io import BytesIO
 from pathlib import Path
 from typing import Any, Iterable
 
@@ -38,6 +39,11 @@ from tools.run_daily_market_session_gate import (  # noqa: E402
     evaluate_market_session,
 )
 from tools.run_weekly_evaluation import px_cache_name  # noqa: E402
+from tools.run287_paper_splits import (  # noqa: E402
+    AS_TRADED_CLOSE_BASIS,
+    SPLIT_COLUMN,
+    split_ratio,
+)
 from tools.run287_paper_ledger_integrity import (  # noqa: E402
     INTEGRITY_FILE,
     build_integrity_verifier_receipt,
@@ -444,13 +450,14 @@ def verify_price_cache(
     price_cache: Path,
     tickers: list[str],
     through_session: str,
-) -> tuple[dict[str, Any], bytes]:
+) -> tuple[dict[str, Any], bytes, dict[str, pd.Series]]:
     manifest_path = price_cache / "replay_price_cache_manifest.json"
     manifest_raw = regular_file_bytes(manifest_path, "price_cache_manifest")
     manifest = strict_json_object(manifest_path, "price_cache_manifest")
     cache_files = manifest.get("cache_files")
     if (
         manifest.get("schema_version") != PRICE_MANIFEST_SCHEMA
+        or manifest.get("paper_close_basis") != AS_TRADED_CLOSE_BASIS
         or manifest.get("status") not in {"completed", "already_cached"}
         or manifest.get("review_only") is not True
         or manifest.get("production_mutation_allowed") is not False
@@ -465,6 +472,7 @@ def verify_price_cache(
     ):
         fail("price_cache_manifest_contract")
     expected_files: set[str] = set()
+    splits = {}
     for ticker in tickers:
         entry = cache_files.get(ticker)
         filename = px_cache_name(ticker)
@@ -482,6 +490,16 @@ def verify_price_cache(
         raw = regular_file_bytes(path, f"price_cache_file:{ticker}")
         if len(raw) != entry["bytes"] or sha256_bytes(raw) != entry["sha256"]:
             fail(f"price_cache_file_hash:{ticker}")
+        try:
+            frame = pd.read_parquet(BytesIO(raw), columns=[SPLIT_COLUMN])
+            split_dates = pd.DatetimeIndex(frame.index)
+            if split_dates.tz is not None or not split_dates.is_unique or split_dates.hasnans:
+                fail(f"price_cache_split_dates:{ticker}")
+            splits[ticker] = frame[SPLIT_COLUMN].map(split_ratio)
+        except CaptureError:
+            raise
+        except (TypeError, ValueError, KeyError, OSError):
+            fail(f"price_cache_split_history:{ticker}")
         expected_files.add(filename)
     actual_parquet = {
         path.name
@@ -490,7 +508,7 @@ def verify_price_cache(
     }
     if actual_parquet != expected_files:
         fail("price_cache_unexpected_parquet_set")
-    return manifest, manifest_raw
+    return manifest, manifest_raw, splits
 
 
 def validate_source_identity(args: argparse.Namespace) -> dict[str, str]:
@@ -535,6 +553,8 @@ def validate_session_snapshot(
         "low",
         "previous_close",
         "adjusted_close",
+        "paper_close_basis",
+        "stock_split_ratio",
         "volume",
         "production_mutation_allowed",
         "live_trading_enabled",
@@ -550,6 +570,7 @@ def validate_session_snapshot(
             bool(row["price_available"]) is not True
             or str(row.get("price_missing_reason") or "")
             or str(row.get("latest_price_date") or "") != session_text
+            or row.get("paper_close_basis") != AS_TRADED_CLOSE_BASIS
             or bool(row["production_mutation_allowed"]) is not False
             or bool(row["live_trading_enabled"]) is not False
         ):
@@ -561,6 +582,7 @@ def validate_session_snapshot(
             close_value = float(row["previous_close"])
             adjusted_value = float(row["adjusted_close"])
             volume_value = float(row["volume"])
+            split_ratio(row["stock_split_ratio"])
         except Exception:
             fail(f"session_snapshot_numeric:{session_text}:{ticker}")
         values = (
@@ -583,6 +605,7 @@ def validate_session_snapshot(
             )
             <= 0.0
             or volume_value < 0.0
+            or adjusted_value != close_value
             or high_value + tolerance < low_value
             or close_value > high_value + tolerance
             or close_value < low_value - tolerance
@@ -630,7 +653,7 @@ def build_capture(args: argparse.Namespace) -> dict[str, Any]:
     )
     if paper != plan.get("paper"):
         fail("paper_state_changed_after_plan")
-    price_manifest, price_manifest_raw = verify_price_cache(
+    price_manifest, price_manifest_raw, split_history = verify_price_cache(
         price_cache=price_cache,
         tickers=tickers,
         through_session=plan["through_session_date"],
@@ -688,6 +711,10 @@ def build_capture(args: argparse.Namespace) -> dict[str, Any]:
                 benchmark_tickers=set(REQUIRED_BENCHMARKS),
                 today=session.date(),
             )
+            snapshot["paper_close_basis"] = AS_TRADED_CLOSE_BASIS
+            snapshot["stock_split_ratio"] = snapshot["ticker"].map(
+                lambda ticker: split_history[ticker].get(session, math.nan)
+            )
             snapshot["price_cache_path"] = snapshot["ticker"].map(
                 lambda ticker: (
                     Path("source_price_cache") / px_cache_name(str(ticker))
@@ -707,6 +734,9 @@ def build_capture(args: argparse.Namespace) -> dict[str, Any]:
                 require_exact_asof_close=True,
                 generated_at=now_stamp,
             )
+            # Store the Linux artifact locations on every runner.
+            summary["output_dir"] = official_snapshot_dir.as_posix()
+            summary["data_lake_dir"] = (official_snapshot_dir / "unused_data_lake").as_posix()
             if (
                 summary.get("status") != "completed"
                 or summary.get("exact_asof_close_count") != len(tickers)

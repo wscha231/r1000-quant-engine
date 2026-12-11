@@ -18,6 +18,7 @@ import sys
 import uuid
 from collections.abc import Callable
 from datetime import date
+from functools import partial
 from pathlib import Path
 from typing import Any
 
@@ -27,6 +28,11 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
+from tools.run287_paper_splits import (  # noqa: E402
+    AS_TRADED_CLOSE_BASIS,
+    SPLIT_COLUMN,
+    yahoo_as_traded_prices,
+)
 from tools.run_weekly_evaluation import CASH_TICKERS, px_cache_name
 from tools.validate_daily_close_prices import (  # noqa: E402
     collect_required_tickers as collect_close_required_tickers,
@@ -378,7 +384,9 @@ def cache_tickers_behind_date(
     return behind
 
 
-def normalize_download_frame(data: pd.DataFrame, ticker: str, symbol: str) -> pd.DataFrame:
+def normalize_download_frame(
+    data: pd.DataFrame, ticker: str, symbol: str, *, paper_split_basis: bool = False
+) -> pd.DataFrame:
     if data.empty:
         return pd.DataFrame()
     frame = data.copy()
@@ -393,12 +401,22 @@ def normalize_download_frame(data: pd.DataFrame, ticker: str, symbol: str) -> pd
             frame = frame.xs(symbol, axis=1, level=-1).copy()
         else:
             return pd.DataFrame()
-    keep = [col for col in ["Open", "High", "Low", "Close", "Adj Close", "Volume"] if col in frame.columns]
+    columns = ["Open", "High", "Low", "Close", "Adj Close", "Volume"]
+    if paper_split_basis:
+        columns.append(SPLIT_COLUMN)
+    keep = [col for col in columns if col in frame.columns]
     if "Close" not in keep and "Adj Close" not in keep:
         return pd.DataFrame()
     out = frame[keep].copy()
     out.index = naive_datetime_index(out.index)
     out = out[out.index.notna()].sort_index()
+    if paper_split_basis:
+        try:
+            # Batch downloads may align complete ticker histories on a union of
+            # dates. Keep action-only rows and remove empty alignment rows.
+            out = yahoo_as_traded_prices(out.dropna(how="all"))
+        except (TypeError, ValueError):
+            return pd.DataFrame()
     return out.dropna(how="all")
 
 
@@ -406,6 +424,8 @@ def download_yfinance(
     tickers: list[str],
     start: str,
     end: str,
+    *,
+    paper_split_basis: bool = False,
 ) -> tuple[dict[str, pd.DataFrame], dict[str, Any]]:
     import yfinance as yf
 
@@ -417,6 +437,7 @@ def download_yfinance(
             start=start,
             end=end,
             auto_adjust=False,
+            actions=paper_split_basis,
             group_by="ticker",
             threads=True,
             progress=False,
@@ -427,7 +448,9 @@ def download_yfinance(
         data = pd.DataFrame()
         error = f"{type(exc).__name__}:{exc}"
     frames = {
-        ticker: normalize_download_frame(data, ticker, symbol)
+        ticker: normalize_download_frame(
+            data, ticker, symbol, paper_split_basis=paper_split_basis
+        )
         for symbol, ticker in symbol_to_ticker.items()
     }
     return frames, {
@@ -2048,6 +2071,16 @@ def run(
     download_fn: DownloadFn | None = None,
 ) -> dict[str, Any]:
     output_dir = repo_path(args.output_dir)
+    paper_split_basis = bool(getattr(args, "paper_split_basis", False))
+    if paper_split_basis:
+        if (
+            not getattr(args, "exact_operating_universe", False)
+            or not getattr(args, "refresh_through_date", "")
+            or getattr(args, "overlap_sessions", 0)
+            or (output_dir.exists() and any(output_dir.iterdir()))
+        ):
+            raise ValueError("Paper split prices require a new isolated exact-close cache")
+        download_fn = download_fn or partial(download_yfinance, paper_split_basis=True)
     output_dir.mkdir(parents=True, exist_ok=True)
     transaction_recovery = recover_price_cache_transaction(output_dir)
     book_paths = [repo_path(x) for x in args.books]
@@ -2128,6 +2161,11 @@ def run(
         if args.end
         else today + pd.Timedelta(days=2)
     )
+    if paper_split_basis:
+        # Yahoo may already publish a split on the in-progress US session.
+        # Include that action before clipping quote rows to the completed close.
+        provider_horizon = pd.Timestamp.now(tz="America/New_York").date()
+        end_dt = max(end_dt, pd.Timestamp(provider_horizon) + pd.Timedelta(days=1))
     missing = [ticker for ticker in tickers if not (output_dir / px_cache_name(ticker)).exists()]
     stale = stale_cache_tickers(
         output_dir,
@@ -2149,6 +2187,7 @@ def run(
             if first_cached is None or first_cached > start_dt:
                 download_targets.add(ticker)
     result: dict[str, Any] = {
+        **({"paper_close_basis": AS_TRADED_CLOSE_BASIS} if paper_split_basis else {}),
         "books": [str(path) for path in book_paths],
         "scored": str(repo_path(args.scored)) if args.scored else "",
         "ticker_count": len(tickers),
@@ -2275,6 +2314,11 @@ def parse_args() -> argparse.Namespace:
         "--refresh-through-date",
         default="",
         help="Refresh every selected ticker whose latest cached bar is before this required session date.",
+    )
+    parser.add_argument(
+        "--paper-split-basis",
+        action="store_true",
+        help="Build a fresh isolated Paper cache with as-traded prices and stock split ratios.",
     )
     parser.add_argument(
         "--universe-file",
