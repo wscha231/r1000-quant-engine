@@ -70,3 +70,31 @@ class Settlement(unittest.TestCase):
                 if policy == "RET_MONTHLY":
                     expected.insert(0, "CAP")
                 self.assertEqual(exit_row["triggers"], expected)
+
+    def test_cap_and_stop_fill_together_or_defer_only_unquoted(self):
+        from unittest.mock import patch
+        days = pd.to_datetime(["2020-01-31", "2020-02-03", "2020-02-04", "2020-02-05", "2020-02-06"])
+        names = ["A", "B", "C", "D"]
+        a = pd.DataFrame(100., index=days, columns=names + bt.ETFS)
+        a.loc[days[2]:, "A"] = 200.
+        a.loc[days[2]:, "B"] = 60.
+        with patch.object(bt, "membership_at", return_value=([], None)), patch.object(
+                bt, "stock_scores", return_value=pd.Series([4., 3., 2., 1.], index=names)):
+            for missing in (None, "A", "B", "BIL"):
+                volume = a.copy()
+                if missing:
+                    volume.loc[days[3], missing] = 0.
+                _, _, log, _ = bt.run(pd.DataFrame({"ticker": names}), a, a, volume, None,
+                                      n=20, stop=.2, research_policy="RET_MONTHLY")
+                day = dict(log.attrs["daily"])[days[3]]
+                if missing != "B":
+                    self.assertNotIn("B", day)
+                if missing != "A":
+                    self.assertLessEqual(day["A"], .20 + 1e-10)
+                due = [e for e in log.attrs["events"] if e["date"] == days[3]]
+                self.assertTrue(due)
+                self.assertTrue(all(e["triggers"] == ["CAP", "STOP"] and
+                                    e["ticker"] != missing for e in due))
+                self.assertLessEqual(sum(day.values()), 1 + 1e-10)
+                self.assertLessEqual(log.attrs["final_w"]["A"], .20 + 1e-10)
+                self.assertNotIn("B", log.attrs["final_w"])

@@ -367,9 +367,9 @@ def run(h, A, C, V, dgs10, *, n=20, keep=40, regime="none", vol_target=None, lev
             executable = (A.loc[d].reindex(allk).notna() & C.loc[d].reindex(allk).notna()
                           & np.isfinite(volume) & volume.gt(0) & ~allk.str.startswith("^"))
             quoted = set(allk[executable])
-            if research_policy == "RET_MONTHLY" and ("MONTHLY" in reasons or reasons == {"CAP"}):
-                trim = reasons == {"CAP"}
-                names = (set(w.index) - {"BIL"}) if trim else set(live.index)
+            if research_policy == "RET_MONTHLY" and ("MONTHLY" in reasons or "CAP" in reasons):
+                trim = "MONTHLY" not in reasons
+                names = (set(w.index) - {"BIL"} - stopped) if trim else set(live.index)
                 settled, nav_ratio, moves, wait = retain_monthly(
                     w, names, quoted, cost_stock, cost_etf, trim_only=trim)
             elif research_policy == "RET_STOP" and reasons == {"STOP"}:
