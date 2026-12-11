@@ -266,7 +266,14 @@ def settle_rebalance(w, target, quoted, cost_stock, cost_etf):
 
 def run(h, A, C, V, dgs10, *, n=20, keep=40, regime="none", vol_target=None, lev_attack=1.0, stop=None, sector_cap=None,
         weight="equal", start="2019-12-31", cost_stock=0.0010, cost_etf=0.0003, margin_spread=0.01,
-        min_change=0.2, name="main"):
+        min_change=0.2, name="main", research_policy=None):
+    # Additional execution modes are opt-in and cannot enter the legacy grid.
+    if research_policy not in (None, "ACCOUNTED"):
+        raise ValueError("unknown research policy")
+    if research_policy and (regime != "none" or lev_attack != 1 or weight != "equal"
+                            or not (0 <= cost_stock < .1 and 0 <= cost_etf < .1)):
+        raise ValueError("research comparison requires unlevered equal targets and bounded fees")
+    events, daily, reasons = [], [], set()
     A = positive_prices(A)
     C = positive_prices(C)
     days = A.index[A.index >= start]
@@ -311,7 +318,30 @@ def run(h, A, C, V, dgs10, *, n=20, keep=40, regime="none", vol_target=None, lev
             tgt, wait = defer_unquoted(tgt, w, quoted)
             if wait:
                 deferred.extend((d, tk) for tk in wait)
-            settled, nav_ratio, moves = settle_rebalance(w, tgt, quoted, cost_stock, cost_etf)
+            settled, nav_ratio, moves = settle_rebalance(
+                w, tgt, quoted, cost_stock, cost_etf)
+            if research_policy:
+                before_cash = 1 - float(w.sum())
+                after_cash = nav_ratio * (1 - float(settled.sum()))
+                fees = sum(abs(v) * (cost_etf if t in ETFS else cost_stock) for t, v in moves.items())
+                if (min(after_cash, before_cash) < -1e-10 or min(settled.values, default=0) < 0
+                        or abs(before_cash - moves.sum() - fees - after_cash) > 1e-10
+                        or abs(1 - fees - nav_ratio) > 1e-10):
+                    raise ValueError("unfunded rebalance")
+                for tk, move in moves.items():
+                    if move == 0:
+                        continue
+                    prior = float(w.get(tk, 0))
+                    kind = ("defense_change" if tk in ETFS else
+                            "stop_exit" if tk in stopped and tk not in settled else
+                            "monthly_membership_exit" if tk not in settled else
+                            "new_entry" if prior == 0 else "survivor_reweight")
+                    events.append(dict(date=d, ticker=tk, action=kind, triggers=sorted(reasons),
+                                       before=prior, move=float(move), nav_before=nav,
+                                       cost=abs(move) * (cost_etf if tk in ETFS else cost_stock),
+                                       after=float(settled.get(tk, 0))))
+                if not wait:
+                    reasons.clear()
             nav *= nav_ratio
             for tk, move in moves[moves.ne(0)].items():
                 before = float(w.get(tk, 0))
@@ -322,6 +352,8 @@ def run(h, A, C, V, dgs10, *, n=20, keep=40, regime="none", vol_target=None, lev
             for tk in list(peak):            # zero weight (e.g. exposure 0) drops the stop state
                 if tk not in held_now: peak.pop(tk)
             w = settled; pend = bool(wait)
+        if research_policy:
+            daily.append((d, w.to_dict()))
         nav_peak = max(nav_peak, nav)
         navs.append((d, nav, w.sum(), exp_cur, "STALE_HELD" if gap else "OBSERVED"))
         if k == len(days) - 1: break
@@ -332,6 +364,7 @@ def run(h, A, C, V, dgs10, *, n=20, keep=40, regime="none", vol_target=None, lev
                 peak[tk] = max(peak[tk], px)
                 if stop and px < peak[tk] * (1 - stop) and tk not in stopped:
                     stopped.add(tk); pend = True; stops.append((d, tk))
+                    reasons.add("STOP")
         if d in month_end:
             members, _ = membership_at(h, d)
             sc = stock_scores(A, C, V, members, d)
@@ -348,6 +381,7 @@ def run(h, A, C, V, dgs10, *, n=20, keep=40, regime="none", vol_target=None, lev
                 else:
                     picks_w = pd.Series(1.0 / len(picks), index=picks)
                 stopped = fresh; pend = True
+                reasons.add("MONTHLY")
                 logs.append({"date": d, "universe": len(sc), "picks": ",".join(picks)})
         e_new = (exp_cur if RG.reg is not None and pd.isna(RG.reg.at[d, "breadth_raw"]) else
                  RG.exposure(d, i, R, picks_w.index, nav / nav_peak - 1, d in week_end))
@@ -355,11 +389,15 @@ def run(h, A, C, V, dgs10, *, n=20, keep=40, regime="none", vol_target=None, lev
         if regime == "fast" and d not in week_end and not RG.crash and e_new > exp_cur:
             e_new = exp_cur                      # re-risking waits for the weekly check
         if abs(e_new - exp_cur) >= min_change - 1e-9 or pend or (e_new < 1 and da != def_asset):
+            if e_new != exp_cur or da != def_asset:
+                reasons.add("EXPOSURE")
             exp_cur, def_asset = e_new, da; pend = True
     nv = pd.DataFrame(navs, columns=["date", "nav", "gross", "exposure", "valuation_status"]).set_index("date")
     tr = pd.DataFrame(trades, columns=["date", "ticker", "w_from", "w_to"])
     lg = pd.DataFrame(logs); lg.attrs["stops"] = stops; lg.attrs["final_w"] = w.copy()
     lg.attrs["stale_held"] = stale_held; lg.attrs["deferred"] = deferred
+    if research_policy:
+        lg.attrs.update(events=events, daily=daily)
     return nv, tr, lg, RG.reg
 
 def metrics(nav, bench):

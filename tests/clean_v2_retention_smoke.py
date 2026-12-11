@@ -1,0 +1,22 @@
+"""Offline regression cases for the opt-in clean_v2 comparison."""
+import unittest
+
+import pandas as pd
+
+from research.clean_v2 import bt
+
+
+class Settlement(unittest.TestCase):
+    def test_first_buy(self):
+        args = (pd.Series(dtype=float), pd.Series({"A": 1.0}), {"A"}, .0025, .0003)
+        _, exact, moves = bt.settle_rebalance(*args)
+        self.assertAlmostEqual(exact, 1 / 1.0025)
+        self.assertAlmostEqual(moves["A"] * 1.0025, 1.)
+
+    def test_unquoted(self):
+        w = pd.Series({"A": .7, "B": .3})
+        t = pd.Series({"A": .7, "BIL": .3})
+        post, ratio, moves = bt.settle_rebalance(w, t, {"B", "BIL"}, .0025, .0003)
+        self.assertAlmostEqual(post["A"] * ratio, .7)
+        self.assertNotIn("A", moves)
+        self.assertAlmostEqual(moves["BIL"] * 1.0003, .3 * .9975)
