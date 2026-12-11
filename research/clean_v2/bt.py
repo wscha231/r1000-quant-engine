@@ -226,7 +226,12 @@ def defer_unquoted(tgt: pd.Series, w: pd.Series, quoted: set) -> tuple[pd.Series
 
 def run(h, A, C, V, dgs10, *, n=20, keep=40, regime="none", vol_target=None, lev_attack=1.0, stop=None, sector_cap=None,
         weight="equal", start="2019-12-31", cost_stock=0.0010, cost_etf=0.0003, margin_spread=0.01,
-        min_change=0.2, name="main"):
+        min_change=0.2, name="main", annual_review=None):
+    if annual_review is not None and (
+        regime != "none" or weight != "equal" or sector_cap is not None or lev_attack != 1
+        or vol_target is not None or (n, keep, stop) not in ((20, 40, .20), (8, 15, .15))
+    ):
+        raise ValueError("annual comparison requires the frozen unlevered stop books")
     days = A.index[A.index >= start]
     sector_of = sectors() if sector_cap else {}
     univ_cols = sorted(set(h.ticker) & set(A.columns))
@@ -294,10 +299,14 @@ def run(h, A, C, V, dgs10, *, n=20, keep=40, regime="none", vol_target=None, lev
                 # a stop fired at today's close still sells tomorrow: that name sits out this
                 # month's selection; stops from earlier in the month expire here as before
                 fresh = {t for t in stopped if (d, t) in stops}
+                if annual_review is not None:
+                    fresh.update(t for t in stopped if w.get(t, 0) > 1e-12)
                 held = [t for t in picks_w.index if t in sc.index and t not in stopped]
                 rank = {t: r for r, t in enumerate(sc.index)}
                 keepers = sorted([t for t in held if rank[t] < keep], key=rank.get)
                 picks = capped_picks([t for t in sc.index if t not in fresh], keepers, n, sector_of, sector_cap)
+                if annual_review is not None:
+                    picks = annual_review.select(d, picks, held, rank, w, fresh)
                 if weight == "score":
                     s_ = sc.reindex(picks); s_ = s_ - s_.min() + 0.05; picks_w = s_ / s_.sum()
                 else:
