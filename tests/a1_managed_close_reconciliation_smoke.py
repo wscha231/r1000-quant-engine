@@ -32,8 +32,11 @@ def ref(number, body):
 
 class ManagedCloseTests(unittest.TestCase):
     def setUp(self):
+        self.set_up_roster()
+
+    def set_up_roster(self, first_prefix="S"):
         self.scope = sorted({"AES", "TECH", "SPY", "QQQ",
-                             *(f"S{i:03d}" for i in range(520)), *(f"T{i:03d}" for i in range(84))})
+                             *(f"{first_prefix}{i:03d}" for i in range(520)), *(f"T{i:03d}" for i in range(84))})
         self.covered = sorted(set(self.scope) - {"AES", "TECH"})
         quota = {key: 100 for key in close.managed.KEYS}
         self.control = dict(
@@ -860,8 +863,11 @@ class ManagedCloseTests(unittest.TestCase):
         with self.assertRaisesRegex(close.Refused, "^MANAGED_BUDGET_RENEWAL_SCOPE$"):
             close.managed.budget_renewal(f.child)
 
-    def same_session_fixture(self, *, duplicate_asset_id=False):
+    def same_session_fixture(self, *, duplicate_asset_id=False, network_recovery=False):
         runtime = close.managed
+        if network_recovery:
+            self.set_up_roster(first_prefix="A")
+            self.control["per_run_allowance"]["drive_requests"] = 6000
         self.control["per_run_allowance"]["provider_gets"] = 1000
         baseline_session, session = "2026-12-03", "2026-12-04"
         document = {"fixture": "rights and opening review"}
@@ -990,9 +996,17 @@ class ManagedCloseTests(unittest.TestCase):
                                                  request_category="DRIVE_CREATE"))
         meter["usage"]["provider_gets"] = 792
         blocked_result = dict(status="BLOCKED", reason="HTTP_ERROR", collection_enabled=False)
+        retained = 524
+        if network_recovery:
+            meter["last_transport_failure"] = dict(
+                http_status=None, method="GET", phase="HEADER_OPEN", request_category="DRIVE_MEDIA",
+                request_ordinal=2272)
+            meter["usage"].update(provider_gets=294, drive_requests=1983)
+            blocked_result["reason"] = "NETWORK"
+            retained = close.DEC08_RECOVERY_RETAINED_PRICES
         failed_artifact_sha = artifact(901, 921, meter, blocked_result)
         end = (date.fromisoformat(day) + timedelta(days=1)).isoformat()
-        old_refs = archive_groups(self.covered[:524], day, end, blocked_run["head_sha"],
+        old_refs = archive_groups(self.covered[:retained], day, end, blocked_run["head_sha"],
                                   failed, "2026-12-05T02:30:30Z")
         f.manifest = dict(schema="a1-managed-same-session-retained-groups-v1", session=day,
                           run_id=901, groups=old_refs)
@@ -1060,6 +1074,13 @@ class ManagedCloseTests(unittest.TestCase):
             failed_artifact_sha256=artifact(901, 921, meter, blocked_result),
             failed_meter_sha256=close.digest(close.encoded(meter)))
         f.failed_meter = meter
+        if network_recovery:
+            f.network_profile = dict(
+                run_id=901, job_id=1001, session=day, source_sha=blocked_run["head_sha"],
+                control_sha256=failed_sha, reservation_sha256=reserve_ref["sha256"],
+                checkpoint_sha256=block_ref["sha256"], artifact_id=921, artifact_sha256=failed_artifact_sha,
+                meter_sha256=close.digest(close.encoded(meter)))
+            f.network_manifest_sha = child["same_session_recovery"]["retained_manifest"]["sha256"]
         f.current_run, f.child, f.failed, f.day = current_run, child, failed, day
         f.requests.clear()
         return f
@@ -1087,6 +1108,65 @@ class ManagedCloseTests(unittest.TestCase):
         job = f.objects[f"{close.REPO}/actions/runs/902/jobs?per_page=100"]["jobs"][0]
         job.update(status="completed", conclusion="success")
         f.result, f.terminal, f.precheck_calls = result, terminal, precheck.call_count
+
+    def test_dec08_network_recovery_requests_only_the_missing_prices(self):
+        runtime = close.managed
+        f = self.same_session_fixture(network_recovery=True)
+        with patch.multiple(close, DEC08_RECOVERY_ORIGIN=f.network_profile,
+                            DEC08_RECOVERY_MANIFEST_SHA=f.network_manifest_sha):
+            self.execute_recovery_fixture(f)
+            with patch.object(runtime, "expected_sessions", cache(runtime.expected_sessions)):
+                readback = close.verify_same_session_recovery_receipt(
+                    f.drive, f.gh, f.child, f.bootstrap, f.terminal, f.archives.__getitem__)
+        self.assertEqual(f.result["rows"], 1212)
+        self.assertEqual(readback["retained_prices"], 192)
+        self.assertEqual(readback["fresh_prices"], 414)
+        self.assertEqual(readback["retained_groups"], 48)
+        self.assertEqual(f.result["session_coverage"]["pending"], 0)
+        self.assertEqual(f.precheck_calls, 104)
+        for basis in ("raw", "split"):
+            captured = [symbol for day, kind, symbols in f.requests if day == f.day and kind == basis
+                        for symbol in symbols]
+            self.assertEqual(sorted(captured), self.covered[192:])
+            self.assertTrue({"SPY", "QQQ"} <= set(captured))
+        self.assertEqual(f.terminal["reused"], self.covered[:192])
+        self.assertEqual(f.terminal["coverage_updates"]["SPY"], f.day)
+        self.assertEqual(f.terminal["coverage_updates"]["QQQ"], f.day)
+
+    def test_dec08_network_recovery_rejects_changed_origin_or_manifest(self):
+        f = self.same_session_fixture(network_recovery=True)
+        with patch.multiple(close, DEC08_RECOVERY_ORIGIN=f.network_profile,
+                            DEC08_RECOVERY_MANIFEST_SHA=f.network_manifest_sha):
+            for changed in ("artifact", "transport", "duplicate", "missing"):
+                with self.subTest(changed=changed):
+                    if changed in {"artifact", "transport"}:
+                        field = f.child["same_session_recovery"]
+                        original = dict(field)
+                        if changed == "artifact":
+                            field["failed_artifact_sha256"] = "1" * 64
+                            expected = "A1_CLOSE_ORIGINAL_ARTIFACT"
+                        else:
+                            f.failed_meter["last_transport_failure"].pop("http_status")
+                            f.rebind_meter()
+                            expected = "MANAGED_SAME_SESSION_DEC08_ORIGIN"
+                        with self.assertRaisesRegex(close.Refused, expected):
+                            f.prepare()
+                        field.update(original)
+                        if changed == "transport":
+                            f.failed_meter["last_transport_failure"]["http_status"] = None
+                            f.rebind_meter()
+                    else:
+                        original = list(f.manifest["groups"])
+                        if changed == "duplicate":
+                            f.manifest["groups"][-1] = f.manifest["groups"][0]
+                        else:
+                            f.manifest["groups"].pop()
+                        f.regenerate_manifest()
+                        with self.assertRaisesRegex(close.Refused, "MANAGED_SAME_SESSION_DEC08_MANIFEST"):
+                            f.prepare()
+                        f.manifest["groups"] = original
+                        f.regenerate_manifest()
+        self.assertEqual(f.requests, [])
 
     def test_same_session_execution_and_a4_readback(self):
         runtime = close.managed
