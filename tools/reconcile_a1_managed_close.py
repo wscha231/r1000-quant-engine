@@ -43,6 +43,22 @@ DEC08_DEBIT_PARENT_CONTROL = "abc120b0420de963bbd8d1ba217fab328a06d549123f11b3e3
 DEC08_DEBIT_PARENT_CHECKPOINT = "d9048c98de3076c582fd800df02486166075c45c45de04f3959a316463148984"
 DEC08_DEBIT_PARENT_RESERVATION = "9aabff63a3d311c7da01adafa32850527f78a2b6956efac91f04e7faea0f69ca"
 DEC08_DEBIT_SOURCE_HEAD = "f349a2f1d529993aea358b5fccb81956170e9686"
+# The December 8 transport failure has its own immutable origin and archive.
+# The earlier Drive-create recovery keeps its existing proof and partition.
+DEC08_RECOVERY_ORIGIN = dict(
+    run_id=48731058985,
+    job_id=149800234566,
+    session="2026-12-08",
+    source_sha="9b7a92039397a9c970a5fb67c924bad55229849a",
+    control_sha256="af4d09b817fd4d4d201c97270c3bf1e40757d6b88c471b349f9e11dd71c3da64",
+    reservation_sha256="cad4d1f056f8615f52eb9dd6aa383005a8a71874f004a48724c97f293dfdf384",
+    checkpoint_sha256="cc0dfe85d8d110ad13d516d9cb831fa67c3b0729064392a2f6b747f2c84cfc6b",
+    artifact_id=16495244771,
+    artifact_sha256="11bb71f5cb5bba3df9c265d691292a176391e915a2ae5df8f0cdacd55387d52d",
+    meter_sha256="8d86f62197f364ba5de7660a6d53914cc3e1a3d0185cdead41b7b1c7b8f0d131",
+)
+DEC08_RECOVERY_MANIFEST_SHA = "9e760827c901662f66a6cdaf5d9fb96f580f55c8979f57bfbd285a965c6fb526"
+DEC08_RECOVERY_RETAINED_PRICES = 192
 RUN_ACCOUNTING_FIELDS = ("id", "run_attempt", "head_sha", "status", "conclusion", "created_at", "updated_at")
 REQUEST_FIELDS = {
     "schema", "original_control", "original_owner_comment", "original_artifact_id",
@@ -754,9 +770,22 @@ def verify_failed_recovery_origin(drive, gh, control, spec, failed, read_artifac
     result, meter = managed_run_artifact(gh, run, spec["failed_artifact_id"],
                                          spec["failed_artifact_sha256"], read_artifact,
                                          meter_sha256=spec["failed_meter_sha256"])
-    require(result.get("status") == "BLOCKED" and result.get("reason") == "HTTP_ERROR"
+    dec08 = run_id == DEC08_RECOVERY_ORIGIN["run_id"]
+    expected_reason = "NETWORK" if dec08 else "HTTP_ERROR"
+    require(result.get("status") == "BLOCKED" and result.get("reason") == expected_reason
             and result.get("collection_enabled") is False, "MANAGED_SAME_SESSION_FAILED_RESULT")
     control_sha = managed.sha({key: value for key, value in failed.items() if key != "approval_reference"})
+    if dec08:
+        origin_binding = dict(
+            run_id=run_id, job_id=origin["job_id"],
+            session=failed["reviewed_close_continuation"]["target_session"],
+            source_sha=origin["source_sha"], control_sha256=control_sha,
+            reservation_sha256=spec["failed_reservation"]["sha256"],
+            checkpoint_sha256=spec["failed_checkpoint"]["sha256"],
+            artifact_id=spec["failed_artifact_id"], artifact_sha256=spec["failed_artifact_sha256"],
+            meter_sha256=spec["failed_meter_sha256"],
+        )
+        require(origin_binding == DEC08_RECOVERY_ORIGIN, "MANAGED_SAME_SESSION_DEC08_ORIGIN")
     identity = dict(run_id=run_id, source_sha=origin["source_sha"], control_sha256=control_sha,
                     schema="a1-managed-run-checkpoint-v1", slot=1)
     require(all(all(record.get(k) == v for k, v in identity.items()) for record in (reserve, terminal))
@@ -773,6 +802,12 @@ def verify_failed_recovery_origin(drive, gh, control, spec, failed, read_artifac
             <= utc(failed["expires_at"]) and finished <= utc(run["updated_at"]) <= utc(control["not_before"]),
             "MANAGED_SAME_SESSION_CLOCK")
     failure = meter.get("last_transport_failure", {})
+    expected_failure = dict(http_status=500, method="POST", phase="HEADER_OPEN", request_category="DRIVE_CREATE")
+    expected_gets = 792
+    if dec08:
+        expected_failure = dict(http_status=None, method="GET", phase="HEADER_OPEN",
+                                request_category="DRIVE_MEDIA", request_ordinal=2272)
+        expected_gets = 294
     require(meter.get("schema") == "a1-sip-campaign-meter-v1" and meter.get("status") == "BLOCKED"
             and meter.get("reason") == "MANAGED_RUN_BLOCKED" and meter.get("finalized") is True
             and meter.get("run_attempt") == 1 and meter.get("run_id") == run_id
@@ -781,9 +816,8 @@ def verify_failed_recovery_origin(drive, gh, control, spec, failed, read_artifac
             and "managed_checkpoint_sha256" not in meter and meter.get("transfer_definition") == METRIC
             and meter.get("allowance") == failed["per_run_allowance"] and set(meter["usage"]) == set(managed.KEYS)
             and all(meter.get(flag) is False for flag in ("source_admission", "pit_verified", "economic_authority"))
-            and all(failure.get(k) == v for k, v in dict(http_status=500, method="POST",
-                                                        phase="HEADER_OPEN", request_category="DRIVE_CREATE").items())
-            and meter["usage"]["provider_gets"] == 792, "MANAGED_SAME_SESSION_FAILED_METER")
+            and all(key in failure and failure[key] == value for key, value in expected_failure.items())
+            and meter["usage"]["provider_gets"] == expected_gets, "MANAGED_SAME_SESSION_FAILED_METER")
     for key in managed.KEYS:
         managed.integer(meter["usage"][key], 0, meter["allowance"][key], "MANAGED_SAME_SESSION_FAILED_METER")
     managed.owner_grant(failed, control_sha, gh, started)
@@ -819,15 +853,17 @@ def replay_recovery_group(drive, control, refs, origin, reviewed_close, identiti
     return hint, clocks
 
 
-def retained_same_session_groups(drive, control, failed, spec, origin, reviewed_close, names, identities):
-    manifest = decode(managed.private_bytes(drive, control["evidence_folder_id"],
-                                            spec["retained_manifest"], managed.MAX_STATE))
+def retained_same_session_groups(drive, control, failed, spec, origin, reviewed_close, retained, identities):
+    ref = spec["retained_manifest"]
+    if origin["run_id"] == DEC08_RECOVERY_ORIGIN["run_id"]:
+        require(ref["sha256"] == DEC08_RECOVERY_MANIFEST_SHA, "MANAGED_SAME_SESSION_DEC08_MANIFEST")
+    manifest = decode(managed.private_bytes(drive, control["evidence_folder_id"], ref, managed.MAX_STATE))
     require(set(manifest) == {"schema", "run_id", "session", "groups"}
             and manifest["schema"] == "a1-managed-same-session-retained-groups-v1"
             and manifest["session"] == reviewed_close["target_session"] and manifest["run_id"] == origin["run_id"]
-            and isinstance(manifest["groups"], list) and len(manifest["groups"]) == 131,
+            and isinstance(manifest["groups"], list)
+            and len(manifest["groups"]) * managed.capture.GROUP_SIZE == len(retained),
             "MANAGED_SAME_SESSION_MANIFEST")
-    retained = names[:524]
     groups, seen = [], set()
     for offset, refs in enumerate(manifest["groups"]):
         hint, clocks = replay_recovery_group(drive, failed, refs, origin, reviewed_close, identities, seen)
@@ -883,26 +919,33 @@ def prepare_same_session_recovery(drive, gh, control, bootstrap, session, clock,
     reviewed_close = complete_target_lifecycle(drive, control, failed_close["baseline_session"], session,
                                                failed_close["nontrading"], utc(origin["run_updated_at"]), clock)
     priced = sorted(scope - reviewed_close["nontrading"].keys())
-    require(len(scope) == 608 and len(priced) == 606 and {"SPY", "QQQ"} <= set(priced[:524]),
+    dec08 = origin["run_id"] == DEC08_RECOVERY_ORIGIN["run_id"]
+    retained_count = DEC08_RECOVERY_RETAINED_PRICES if dec08 else 524
+    retained_names = priced[:retained_count]
+    missing = set(priced[retained_count:])
+    benchmark_side = missing if dec08 else set(retained_names)
+    require(len(scope) == 608 and len(priced) == 606 and {"SPY", "QQQ"} <= benchmark_side,
             "MANAGED_SAME_SESSION_ROSTER")
     identities = {}
     baseline = managed.bootstrap_coverage(drive, control, bootstrap, set(priced), asset_identities=identities)
     require(baseline == dict.fromkeys(priced, reviewed_close["baseline_session"])
             and set(identities) == set(priced), "MANAGED_SAME_SESSION_BASELINE")
     retained, objects = retained_same_session_groups(drive, control, failed, spec, origin,
-                                                      reviewed_close, priced, identities)
+                                                      reviewed_close, retained_names, identities)
     binding = dict(schema=spec["schema"], specification_sha256=managed.sha(spec),
                    retained_manifest_sha256=spec["retained_manifest"]["sha256"], failed_run=origin,
-                   official_nontrading=2, retained_prices=524, fresh_prices=82, price_rows=1212,
-                   retained_groups=len(retained), benchmark_session=session)
-    return dict(binding=binding, reviewed_close=reviewed_close, retained=retained, retained_names=priced[:524],
-                missing=set(priced[524:]), baseline=(baseline, identities), seen_objects=objects)
+                   official_nontrading=2, retained_prices=len(retained_names), fresh_prices=len(missing),
+                   price_rows=1212, retained_groups=len(retained), benchmark_session=session)
+    return dict(binding=binding, reviewed_close=reviewed_close, retained=retained, retained_names=retained_names,
+                missing=missing, baseline=(baseline, identities), seen_objects=objects)
 
 
 def verify_fresh_recovery_groups(drive, control, terminal, recovery, groups):
     origin = recovery["binding"]["recovery_run"]
+    group_size = managed.capture.GROUP_SIZE
+    fresh_groups = (len(recovery["missing"]) + group_size - 1) // group_size
     require(terminal["run_id"] == origin["run_id"] and terminal["source_sha"] == origin["source_sha"]
-            and isinstance(groups, list) and len(groups) == 21, "MANAGED_SAME_SESSION_FRESH_SCOPE")
+            and isinstance(groups, list) and len(groups) == fresh_groups, "MANAGED_SAME_SESSION_FRESH_SCOPE")
     seen_objects, seen = set(recovery["seen_objects"]), set()
     for group in groups:
         hint, clocks = replay_recovery_group(drive, control, group["objects"], origin,
@@ -923,7 +966,7 @@ def verify_fresh_recovery_groups(drive, control, terminal, recovery, groups):
 def finish_same_session_recovery(drive, control, terminal, recovery):
     day = recovery["reviewed_close"]["target_session"]
     require(terminal["session"] == day and terminal["coverage_updates"] == dict.fromkeys(recovery["missing"], day)
-            and terminal["rows"] == 164 and not terminal["held"] and not terminal["reused"]
+            and terminal["rows"] == 2 * len(recovery["missing"]) and not terminal["held"] and not terminal["reused"]
             and utc(terminal["completed_at"]) < utc(control["expires_at"]), "MANAGED_SAME_SESSION_FRESH_SCOPE")
     verify_fresh_recovery_groups(drive, control, terminal, recovery, terminal["receipts"])
     terminal.update(same_session_recovery=recovery["binding"], reused=recovery["retained_names"], rows=1212,
