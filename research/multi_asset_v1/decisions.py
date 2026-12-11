@@ -326,14 +326,16 @@ def stock_er_suffix(policy):
     return "63s" if stock_research_profile(policy)["horizon"]=="63_NYSE_SESSIONS" else "12m"
 
 
-def stock_decision_scope(rows,assets,current_weights,events,cutoff,policy,decision_asset_ids=None):
+def stock_decision_scope(rows,assets,current_weights,events,cutoff,policy,decision_asset_ids=None, *,
+                         score_field="risk_adjusted_expected_alpha"):
     """Keep the full denominator; this queue is not a global ER certification."""
     p=stock_research_profile(policy)
     suffix=stock_er_suffix(policy)
     stocks=[r for r in rows if assets.get(r["asset_id"],{}).get("asset_class") in STOCK_CLASSES]
     # Discovery can nominate missing-ER names for work, never provide their ER.
-    ordered=sorted(stocks,key=lambda r:(r.get("risk_adjusted_expected_alpha") is None,
-        -(r.get("risk_adjusted_expected_alpha") or 0),r.get("discovery_rank") or 10**9,r["asset_id"]))
+    require(score_field in {"risk_adjusted_expected_alpha", "alpha_cash_research_score"}, "stock_queue_score_field")
+    ordered=sorted(stocks,key=lambda r:(r.get(score_field) is None,
+        -(r.get(score_field) or 0),r.get("discovery_rank") or 10**9,r["asset_id"]))
     top={r["asset_id"] for r in ordered[:p["deep_review_count"]]}
     held={a for a,w in current_weights.items() if number(w,0,1)>0}
     important={a for e in events if e["confirmed"] and e["materiality"]>=.5
@@ -360,6 +362,56 @@ def stock_decision_scope(rows,assets,current_weights,events,cutoff,policy,decisi
                 full_roster_count=len(rows),unknown_roster_count=sum(r.get("evaluation_sha256") is None for r in rows),
                 global_ranking_certified=False,cutoff=cutoff)
 
+
+def alpha_only_research_score(row, suffix):
+    """Compare already admitted net alpha, never divide by expected drawdown."""
+    require(suffix in {"63s", "12m"}, "alpha_cash_horizon")
+    if (row.get("data_quality") != "PRICE_OBSERVED_RESEARCH_ONLY"
+            or row.get("evaluation_sha256") is None
+            or row.get("portfolio_status") not in {"CANDIDATE", "HOLD", "WATCH"}):
+        return None
+    require(row.get("net_of_costs") is True, "alpha_cash_net_er_required")
+    require(isinstance(row["evaluation_sha256"], str) and len(row["evaluation_sha256"]) == 64
+            and all(c in "0123456789abcdef" for c in row["evaluation_sha256"]),
+            "alpha_cash_evaluation_hash")
+    alpha = number(row.get("expected_alpha_" + suffix))
+    number(row.get("expected_return_" + suffix), -1)
+    signal = number(row.get("signal_confidence"), 0, 1)
+    thesis = number(row.get("thesis_confidence"), 0, 1)
+    # Confidence may discount positive alpha, never make a negative alpha look better.
+    return alpha * signal * thesis if alpha > 0 else alpha
+
+
+def alpha_cash_selection_shadow(rows, assets, current_weights, events, cutoff, policy,
+                                decision_asset_ids, *, global_ranking_ready=False):
+    """Additive stock research view; original rank, queue and proposal stay intact."""
+    suffix = stock_er_suffix(policy)
+    require(type(global_ranking_ready) is bool, "alpha_cash_ranking_ready_type")
+    require(len({r["asset_id"] for r in rows}) == len(rows), "alpha_cash_duplicate_rows")
+    copied = []
+    ranked = []
+    for row in rows:
+        r = dict(row)
+        r.pop("alpha_cash_research_score", None)
+        if assets.get(r["asset_id"], {}).get("asset_class") in STOCK_CLASSES:
+            score = alpha_only_research_score(r, suffix)
+            if score is not None:
+                r["alpha_cash_research_score"] = score
+                ranked.append(r)
+        copied.append(r)
+    queue = stock_decision_scope(copied, assets, current_weights, events, cutoff, policy,
+                                 decision_asset_ids, score_field="alpha_cash_research_score")
+    stocks = [r for r in copied if assets.get(r["asset_id"], {}).get("asset_class") in STOCK_CLASSES]
+    complete = (global_ranking_ready and bool(ranked) and len(ranked) == len(stocks))
+    ordered = sorted(ranked, key=lambda r: (-r["alpha_cash_research_score"], r["asset_id"]))
+    return dict(status="SHADOW_COMPARISON_READY" if complete else "SHADOW_QUEUE_ONLY",
+                horizon=suffix, rank_basis="POSITIVE_NET_ALPHA_X_SIGNAL_X_THESIS_NONPOSITIVE_UNSCALED",
+                full_roster_count=len(rows), stock_count=len(stocks), admitted_score_count=len(ranked),
+                unscored_stock_count=len(stocks)-len(ranked),
+                ranked_asset_ids=[r["asset_id"] for r in ordered] if complete else None,
+                scores={r["asset_id"]:r["alpha_cash_research_score"] for r in ordered} if complete else None,
+                queue=queue, canonical_rank_changed=False, formal_er_created=False,
+                accepted_target=False, orders_generated=False)
 
 def stock_period_end_due(today, next_session, previous_day, *, start_session=STOCK_COMPARISON_START):
     """Month and week review flags for two successive exchange sessions."""
