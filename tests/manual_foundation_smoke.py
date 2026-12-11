@@ -9165,7 +9165,7 @@ class ManualTests(unittest.TestCase):
         self.assertEqual(len(registered_validation.DEFAULT_TESTS), 247)
         self.assertEqual(registered_validation.DEFAULT_TESTS.count(
             ('tests/data_catalog_smoke.py', [])), 1)
-        for path in ('tests/learning_data_catalog_smoke.py', 'tools/measure_learning_coverage.py'):
+        for path in ('tests/learning_data_catalog_smoke.py', 'tools/measure_learning_coverage.py', 'research/learning_panel_checks.py'):
             self.assertEqual(manual.A6_FIXED_PROOF_PROGRAMS.count(path), 1)
         for path in ('data_system/catalog.json', 'docs/learning_coverage_20261210.json'):
             self.assertEqual(manual.A6_FIXED_PROOF_INPUTS.count(path), 1)
@@ -9676,7 +9676,7 @@ class ManualTests(unittest.TestCase):
     def test_each_registered_a6_program_byte_change_refuses_old_packet(self):
         packet, scope = self.packet('A6_INDEPENDENT_QA')
         programs = {path for path, _ in registered_validation.DEFAULT_TESTS}
-        programs.update({'tests/learning_data_catalog_smoke.py', 'tools/measure_learning_coverage.py'})
+        programs.update({'tests/learning_data_catalog_smoke.py', 'tools/measure_learning_coverage.py', 'research/learning_panel_checks.py'})
         programs.update({'tests/control_plane_agent_contract_smoke.py',
                          'tests/system_state_materializer_smoke.py',
                          'tests/manual_foundation_smoke.py', 'tools/run_pr_validation.py',

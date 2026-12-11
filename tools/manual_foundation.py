@@ -828,6 +828,7 @@ A6_FIXED_PROOF_PROGRAMS = (
     'tools/build_daily_user_current_contract.py',
     'tools/build_data_catalog.py',
     'tools/measure_learning_coverage.py',
+    'research/learning_panel_checks.py',
     'tools/build_earnings_estimate_archive_manifest.py',
     'tools/build_etf_nport_history.py',
     'tools/build_event_target_books.py',

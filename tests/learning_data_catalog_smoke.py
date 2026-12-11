@@ -123,6 +123,8 @@ class LearningCatalogTest(unittest.TestCase):
         from research.learning_panel_checks import joint_coverage
         base = {"common": 96, "no_quote": 2, "no_id": 2}
         result = joint_coverage(base, {"common", "no_quote"}, {"common", "no_id"})
+        with self.assertRaises(ValueError):
+            joint_coverage(base, {"common": False}, set(base))
         self.assertFalse(result["passes"])
         self.assertEqual(result["fraction"], .96)
         self.assertTrue(joint_coverage(base, set(base), {"common", "no_id"})["passes"])

@@ -1,5 +1,27 @@
 # Agent Shared Lessons Ledger
 
+### 2026-12-11 — Bind SEC root-form queries to their completion checkpoints
+
+- SEC EFTS interprets a mixed `25,25-NSE,25/A,25-NSE/A` query as root-form
+  AND exact-amendment filters, excluding original filings. The actual 2018-01
+  response was HTTP 200 with zero hits; root forms alone returned 48 filings,
+  exactly matching the retained ten-year reference. A 2017-12-22 response
+  also retained the amendment, so explicit `/A` request filters are not needed.
+- A valid hash and immutable `.ok` marker certify bytes, not query coverage.
+  Version SEC query payloads and filenames so old incomplete-query checkpoints
+  no longer advance the daily frontier or skip historical months. Preserve
+  original payloads and markers and keep the one-month-per-run budget.
+- Replay real original/amended filing responses and exercise old/new marker
+  selection in the existing registered SEC history smoke. Other collectors'
+  checkpoint formats and all acceptance-clock checks remain unchanged.
+- This fixes retrospective event discovery, not security identity, settlement
+  terms, historical investment admission, portfolio approval or performance.
+
+### 2026-12-11 — Bind the coverage and label implementation to the review
+
+- Include the actual joint-coverage and peak-loss helper in the fixed A6
+  program list. A changed helper must invalidate the old proof packet.
+
 ### 2026-12-10 — Separate disclosure counts from usable manager coverage
 
 - Thirty of 34 selected managers filed for 2026 Q3. Only five passed both

@@ -5,7 +5,8 @@ from research.a2_research_intake_v1 import stamp
 
 def joint_coverage(equities, identified, priced):
     """One filing vintage, including every unpriced common-equity row."""
-    if not equities or not (set(identified) | set(priced)) <= set(equities):
+    if (not equities or not isinstance(identified, (set, frozenset))
+            or not isinstance(priced, (set, frozenset)) or not (identified | priced) <= set(equities)):
         raise ValueError("universe mismatch")
     values = {k: Decimal(str(v)) for k, v in equities.items()}
     if any(not v.is_finite() or v <= 0 for v in values.values()):
