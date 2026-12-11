@@ -12952,3 +12952,15 @@ price grid and cannot establish future suspensions.
 - Carry the complete parent reservation. A successful workflow with a skipped
   Source job needs explicit evidence before it can be classified as having no
   Source reservation. An unknown, missing or duplicated record still blocks.
+
+### 2026-12-11 — Require all three retained objects after a Source read interruption
+
+- Run 48731058985/1 recorded a Drive media GET interrupted before the HTTP
+  status, with a completed reservation and an empty BLOCKED checkpoint. The
+  archive still held 48 verified RAW/SPLIT groups (192 prices) and two objects
+  without a group receipt. Bind the failed origin, metered slot and exact
+  retained manifest, and quarantine the two objects before recovery.
+- Keep SPY and QQQ in the 414 fresh symbols for this session. Recheck the
+  original provider IDs and observation times on reused groups. A new grant,
+  complete coverage and durable readback are required before A4 can consume it.
+  [Source readback](https://github.com/wscha231/r1000-quant-engine/issues/670#issuecomment-7612956958)
