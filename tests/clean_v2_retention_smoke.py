@@ -43,3 +43,30 @@ class Settlement(unittest.TestCase):
         self.assertEqual(wait, [])
         self.assertAlmostEqual(end["A"] * ratio * r, .7)
         self.assertAlmostEqual(end.sum(), 1.)
+
+    def test_monthly_funds_and_no_reentry(self):
+        w = pd.Series({"WIN": .09, "OUT": .07, "BIL": .84})
+        post, ratio, moves, wait = bt.retain_monthly(w, {"WIN", "NEW"}, {"WIN", "OUT", "BIL", "NEW"}, .0025, .0003)
+        self.assertEqual(wait, [])
+        self.assertAlmostEqual(post["WIN"] * ratio, .09)
+        self.assertNotIn("OUT", post)
+        self.assertAlmostEqual(post["NEW"], .20)
+        self.assertAlmostEqual(moves.sum(), ratio - 1)
+
+    def test_joint_signal(self):
+        from unittest.mock import patch
+        days = pd.to_datetime(["2020-01-31", "2020-02-03", "2020-02-28", "2020-03-02"])
+        a = pd.DataFrame(100., index=days, columns=["A", "B", "C", *bt.ETFS])
+        a.loc[days[2]:, "A"] = 70.
+        with patch.object(bt, "membership_at", return_value=([], None)), patch.object(
+                bt, "stock_scores", return_value=pd.Series({"A": 3., "B": 2., "C": 1.})):
+            for policy in ("RET_STOP", "RET_MONTHLY", "ACCOUNTED"):
+                _, _, log, _ = bt.run(pd.DataFrame({"ticker": ["A", "B", "C"]}), a, a, a,
+                                      None, n=2, stop=.2, research_policy=policy)
+                self.assertEqual(log.iloc[-1].picks, "B,C")
+                self.assertNotIn("A", log.attrs["final_w"])
+                exit_row = next(e for e in log.attrs["events"] if e["action"] == "stop_exit")
+                expected = ["MONTHLY", "STOP"]
+                if policy == "RET_MONTHLY":
+                    expected.insert(0, "CAP")
+                self.assertEqual(exit_row["triggers"], expected)

@@ -280,11 +280,45 @@ def stop_only(w, stopped, quoted, stock_fee, etf_fee):
     return post[post.gt(1e-12)], 1. - fee, moves, wait
 
 
+def retain_monthly(w, picks, quoted, stock_fee, etf_fee, *, trim_only=False):
+    """Keep incumbent notionals. Split residual among entrants, then BIL or cash."""
+    held, chosen = set(w.index) - {"BIL"}, set(picks)
+    entrants = chosen - held
+    current = w.to_dict()
+    wait = (held - chosen | entrants) - quoted
+    ratio = 1.
+    for _ in range(32):
+        post = {t: v for t, v in current.items() if t not in quoted}
+        for t in sorted(held & chosen):
+            if t in quoted:
+                post[t] = min(current[t], .20 * ratio)
+            elif current[t] > .20 * ratio:
+                wait.add(t)
+        pool = max(0., ratio - sum(post.values()))
+        if entrants and not trim_only:
+            piece = min(.20 * ratio, pool / len(entrants))
+            for t in sorted(entrants & quoted):
+                post[t] = piece
+            pool -= piece * len(entrants & quoted)
+        if "BIL" in quoted:
+            post["BIL"] = max(pool, 0.)
+        elif pool > 1e-10 or ("BIL" in current and entrants):
+            wait.add("BIL")
+        delta = {t: post.get(t, 0.) - current.get(t, 0.) for t in sorted(set(post) | set(current))}
+        next_ratio = 1. - sum(abs(v) * (etf_fee if t == "BIL" else stock_fee)
+                              for t, v in delta.items())
+        if abs(next_ratio - ratio) < 1e-13:
+            weights = pd.Series(post, dtype=float).sort_index() / next_ratio
+            return weights[weights > 1e-12], next_ratio, pd.Series(delta, dtype=float), sorted(wait)
+        ratio = next_ratio
+    raise ValueError("retention settlement did not converge")
+
+
 def run(h, A, C, V, dgs10, *, n=20, keep=40, regime="none", vol_target=None, lev_attack=1.0, stop=None, sector_cap=None,
         weight="equal", start="2019-12-31", cost_stock=0.0010, cost_etf=0.0003, margin_spread=0.01,
         min_change=0.2, name="main", research_policy=None):
     # Additional execution modes are opt-in and cannot enter the legacy grid.
-    if research_policy not in (None, "ACCOUNTED", "RET_STOP"):
+    if research_policy not in (None, "ACCOUNTED", "RET_STOP", "RET_MONTHLY"):
         raise ValueError("unknown research policy")
     if research_policy and (regime != "none" or lev_attack != 1 or weight != "equal"
                             or not (0 <= cost_stock < .1 and 0 <= cost_etf < .1)):
@@ -327,11 +361,18 @@ def run(h, A, C, V, dgs10, *, n=20, keep=40, regime="none", vol_target=None, lev
             if rest > 1e-9: tgt = pd.concat([tgt, pd.Series({def_asset: rest})])
             tgt = tgt.groupby(level=0).sum()
             allk = tgt.index.union(w.index)
+            if research_policy == "RET_MONTHLY":
+                allk = allk.union(["BIL"])
             volume = V.loc[d].reindex(allk)
             executable = (A.loc[d].reindex(allk).notna() & C.loc[d].reindex(allk).notna()
                           & np.isfinite(volume) & volume.gt(0) & ~allk.str.startswith("^"))
             quoted = set(allk[executable])
-            if research_policy == "RET_STOP" and reasons == {"STOP"}:
+            if research_policy == "RET_MONTHLY" and ("MONTHLY" in reasons or reasons == {"CAP"}):
+                trim = reasons == {"CAP"}
+                names = (set(w.index) - {"BIL"}) if trim else set(live.index)
+                settled, nav_ratio, moves, wait = retain_monthly(
+                    w, names, quoted, cost_stock, cost_etf, trim_only=trim)
+            elif research_policy == "RET_STOP" and reasons == {"STOP"}:
                 settled, nav_ratio, moves, wait = stop_only(w, stopped, quoted, cost_stock, cost_etf)
             else:
                 tgt, wait = defer_unquoted(tgt, w, quoted)
@@ -384,6 +425,10 @@ def run(h, A, C, V, dgs10, *, n=20, keep=40, regime="none", vol_target=None, lev
                 if stop and px < peak[tk] * (1 - stop) and tk not in stopped:
                     stopped.add(tk); pend = True; stops.append((d, tk))
                     reasons.add("STOP")
+        if research_policy == "RET_MONTHLY" and any(
+                v > .20 + 1e-10 for t, v in w.items() if t not in ETFS):
+            reasons.add("CAP")
+            pend = True
         if d in month_end:
             members, _ = membership_at(h, d)
             sc = stock_scores(A, C, V, members, d)
