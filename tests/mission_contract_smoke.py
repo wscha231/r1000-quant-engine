@@ -40,6 +40,11 @@ def main() -> None:
     assert canonical_mission(PORTFOLIO_MISSION_TARGETS)["targets"]["main"]["cagr_min"] == 0.35
     assert mission_binding_status({"target_pass": True}, original) == "historical_or_unbound_target_contract"
     assert mission_binding_status({**original, "target_type": "diagnostic_interim", "target_pass": True}, original) == "historical_or_unbound_target_contract"
+    previous_policy = {name: {**target, "max_dd": -0.25} for name, target in PORTFOLIO_MISSION_TARGETS.items()}
+    old_identity = mission_identity(previous_policy)
+    assert old_identity["mission_contract_sha256"] != original["mission_contract_sha256"]
+    assert mission_binding_status({**old_identity, "target_pass": True}, original) == "historical_or_unbound_target_contract"
+    assert all(target["max_dd_min"] == -0.30 for target in original["mission_contract_values"].values())
     for invalid in (float("nan"), float("inf"), True):
         candidate = copy.deepcopy(other)
         candidate["main"]["cagr"] = invalid

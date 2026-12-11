@@ -1415,11 +1415,17 @@ def run(args: argparse.Namespace) -> dict[str, Any]:
     write_json(out / 'board_summary.json', board)
     write_json(out / 'agent_task_queue.json', tasks)
     write_json(out / 'promotion_gate_review.json', gate)
-    lines = ['# Agent Board v2', '', f'Status: {status}. A0 proposals only; no specialist was executed.',
-             '', 'Mission: Main net CAGR >=35%, MDD loss <=25%; Concentrated >=50%, <=25%.',
-             'Mission source: r1000_config.py:PORTFOLIO_MISSION_TARGETS (authoritative objective).',
-             'Operating gates are separately reported legacy/interim challenger diagnostics only.', '',
-             '| Agent | Status | Blockers |', '| --- | --- | --- |']
+    lines = ['# Agent Board v2', '', f'Status: {status}. A0 proposals only; no specialist was executed.', '']
+    if mission_contract:
+        for portfolio, target in mission_contract['values'].items():
+            lines.append(f"- {portfolio.title()} mission metrics use a net CAGR threshold of "
+                         f"{target['cagr']:.0%} and an MDD loss limit of {abs(target['max_dd']):.0%}.")
+    else:
+        lines.append('Current mission metrics are unavailable.')
+    lines += ['', 'Research maximizes after-cost compounding within the portfolio MDD limit.',
+              'The legacy challenger diagnostics provide historical comparisons.',
+              'Promotion requires its own evidence and authority.', '',
+              '| Agent | Status | Blockers |', '| --- | --- | --- |']
     lines += [f"| {t['agent']} | {t['status']} | {', '.join(t['reasons'])} |" for t in tasks]
     lines += ['', *reasons, '', 'Next P0: connect the complete US equity universe and Multi-Asset candidates to one verified ER1/3/6/12m flow.', '']
     (out / 'report.md').write_text('\n'.join(lines), encoding='utf-8')

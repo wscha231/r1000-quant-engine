@@ -119,20 +119,20 @@ class GoalTests(unittest.TestCase):
         spy = dict(cagr=.12, max_dd=-.40, ending_capital_usd=112000)
         for kind in ("main", "concentrated"):
             for cagr in (.13, .30, .35, .40, .50, .80):
-                book = dict(cagr=cagr, max_dd=-.25, ending_capital_usd=100000*(1+cagr))
+                book = dict(cagr=cagr, max_dd=-.30, ending_capital_usd=100000*(1+cagr))
                 result = goal.compounding_objective(kind, book, spy)
                 self.assertEqual(result["status"], "MEASURED")
                 self.assertIsNone(result["fixed_cagr_target"])
                 self.assertEqual(result["drawdown_constraint"]["status"], "MET")
-                self.assertEqual(result["drawdown_constraint"]["max_dd_min"], -.25)
+                self.assertEqual(result["drawdown_constraint"]["max_dd_min"], -.30)
                 self.assertFalse(result["other_admission_gates_evaluated"])
                 self.assertFalse(result["promotion_allowed"])
-            book["max_dd"] = math.nextafter(-.25, -math.inf)
+            book["max_dd"] = math.nextafter(-.30, -math.inf)
             # Beating SPY on return and MDD cannot relax the portfolio's own limit.
             self.assertEqual(goal.goal_outcome(kind, book, spy)["status"], "PASS")
             self.assertEqual(goal.compounding_objective(kind, book, spy)["drawdown_constraint"]["status"],
                              "BREACHED")
-        measured = self.assess(self.packet([100000, 70000, 700000], [100000, 60000, 110000]))
+        measured = self.assess(self.packet([100000, 69000, 700000], [100000, 60000, 110000]))
         self.assertEqual(measured["status"], "PASS")
         self.assertEqual(measured["status_basis"], "MATCHED_SPY_COMPARISON_ONLY_NOT_ADMISSION")
         self.assertEqual(measured["research_objective"]["drawdown_constraint"]["status"], "BREACHED")
@@ -209,13 +209,13 @@ class GoalTests(unittest.TestCase):
     def test_project_mission_thresholds_on_unrounded_measurements(self):
         for kind, threshold in (("main", .35), ("concentrated", .50)):
             for cagr, drawdown, cagr_met, drawdown_met in (
-                (threshold, -.25, True, True),
-                (math.nextafter(threshold, -math.inf), -.25, False, True),
-                (threshold, math.nextafter(-.25, -math.inf), True, False),
+                (threshold, -.30, True, True),
+                (math.nextafter(threshold, -math.inf), -.30, False, True),
+                (threshold, math.nextafter(-.30, -math.inf), True, False),
             ):
                 with self.subTest(kind=kind, cagr=cagr, drawdown=drawdown):
                     result = goal._project_mission(kind, {"cagr": cagr, "max_dd": drawdown})
-                    self.assertEqual((result["cagr_min"], result["max_dd_min"]), (threshold, -.25))
+                    self.assertEqual((result["cagr_min"], result["max_dd_min"]), (threshold, -.30))
                     self.assertEqual((result["cagr_met"], result["drawdown_met"]), (cagr_met, drawdown_met))
                     self.assertEqual(result["status"], "PASS" if cagr_met and drawdown_met else "MISS")
 
@@ -225,7 +225,7 @@ class GoalTests(unittest.TestCase):
         result = self.assess(p)
         self.assertEqual(result["status"], "MISS")
         mission = result["project_mission"]
-        self.assertEqual((mission["status"], mission["cagr_min"], mission["max_dd_min"]), ("PASS", .35, -.25))
+        self.assertEqual((mission["status"], mission["cagr_min"], mission["max_dd_min"]), ("PASS", .35, -.30))
         self.assertEqual(mission["basis"], "MATCHED_RESEARCH_WINDOW_NET_NAV")
         identity = goal.mission_identity(goal.PORTFOLIO_MISSION_TARGETS)
         self.assertEqual(mission["mission_contract_sha256"], identity["mission_contract_sha256"])

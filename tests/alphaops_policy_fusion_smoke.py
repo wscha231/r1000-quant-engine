@@ -14,6 +14,8 @@ sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / "tools"))
 
 from tools.run_alphaops_policy_fusion import run, score_policy  # noqa: E402
+from mission_contract import mission_identity
+from r1000_config import PORTFOLIO_MISSION_TARGETS
 
 
 def write_json(path: Path, payload: dict) -> None:
@@ -138,7 +140,7 @@ def test_policy_fusion_uses_canonical_mission_for_activation() -> None:
         production_ready=True,
     )
     assert main["cagr_target"] == 0.35
-    assert main["max_dd_target"] == -0.25
+    assert main["max_dd_target"] == -0.30
     assert main["target_pass"] is False
     assert main["activation_stage"] != "ready_for_human_activation_review"
 
@@ -146,21 +148,49 @@ def test_policy_fusion_uses_canonical_mission_for_activation() -> None:
         policy_id="style_macro_router",
         portfolio="concentrated",
         evidence_type="production",
-        metrics={"cagr": 0.51, "max_dd": -0.27, "sharpe": 1.5},
+        metrics={"cagr": 0.51, "max_dd": -0.301, "sharpe": 1.5},
         production={"cagr": 0.50, "max_dd": -0.24, "sharpe": 1.4},
         source="synthetic",
         notes="mission contract smoke",
         production_ready=True,
     )
     assert concentrated["cagr_target"] == 0.50
-    assert concentrated["max_dd_target"] == -0.25
+    assert concentrated["max_dd_target"] == -0.30
     assert concentrated["target_pass"] is False
     assert concentrated["activation_stage"] != "ready_for_human_activation_review"
+
+
+def test_execution_candidate_keeps_the_original_producer_mission() -> None:
+    with TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        latest = root / "latest"
+        build_fixture(latest)
+        original = {name: {**target, "max_dd": -.25} for name, target in PORTFOLIO_MISSION_TARGETS.items()}
+        current = {**mission_identity(PORTFOLIO_MISSION_TARGETS), "metric_mode": "broker_ledger_next_close",
+                   "status": "completed", "valid_for_production": True,
+                   "cagr": .55, "max_dd": -.27, "sharpe": 1.5}
+        cases = (({}, True), (mission_identity(original), False),
+                 ({"status": "blocked", "reason": "synthetic broker unavailable"}, False),
+                 ({"metric_mode": "weight_only"}, False), ({"valid_for_production": "false"}, False),
+                 ({"cagr": None}, False), ({"cagr": True}, False),
+                 ({"max_dd": False}, False), ({"cagr": "0.55"}, False),
+                 ({"cagr": float("inf")}, False))
+        for overrides, expected in cases:
+            for name in PORTFOLIO_MISSION_TARGETS:
+                producer = latest / "broker_execution_policy_replay" / name / "metrics.json"
+                write_json(producer, {**current, **overrides})
+            result = run(Args(latest, root / "out"))
+            rows = [row for row in result["policy_candidates"] if row["policy_id"] == "account_aware_execution"]
+            assert {row["portfolio"] for row in rows} == set(PORTFOLIO_MISSION_TARGETS)
+            for row in rows:
+                assert row["production_ready"] is expected, (overrides, row)
+                assert (row["activation_stage"] == "ready_for_human_activation_review") is expected, (overrides, row)
 
 
 def main() -> int:
     test_policy_fusion_smoke()
     test_policy_fusion_uses_canonical_mission_for_activation()
+    test_execution_candidate_keeps_the_original_producer_mission()
     print("alphaops policy fusion smoke passed")
     return 0
 

@@ -36,7 +36,10 @@ if str(REPO) not in sys.path:
     sys.path.insert(0, str(REPO))
 
 from r1000_config import PORTFOLIO_MISSION_TARGETS
-from mission_contract import mission_identity, mission_binding_status, OFFICIAL_METRIC_MODE
+from mission_contract import (
+    HISTORICAL_UNBOUND, OFFICIAL_METRIC_MODE, account_broker_binding_status, mission_binding_status,
+    mission_identity, read_broker_metrics,
+)
 
 
 PORTFOLIOS = ("main", "concentrated")
@@ -179,14 +182,17 @@ def requirement(
 
 def account_evidence(latest_run: Path) -> tuple[dict[str, Any], dict[str, Any]]:
     official = read_json(latest_run / "account_evaluation" / "official_metrics.json")
-    source_contract_status = mission_binding_status(official, mission_identity(PORTFOLIO_MISSION_TARGETS))
+    mission = mission_identity(PORTFOLIO_MISSION_TARGETS)
+    source_contract_status = mission_binding_status(official, mission)
     portfolios = official.get("portfolios") if isinstance(official.get("portfolios"), dict) else {}
     rows: dict[str, Any] = {}
     declared_type = str(official.get("target_type") or "")
     for portfolio in PORTFOLIOS:
         row = portfolios.get(portfolio) if isinstance(portfolios.get(portfolio), dict) else {}
         broker_path = latest_run / "broker_replay" / portfolio / "metrics.json"
-        broker = read_json(broker_path)
+        broker, broker_sha = read_broker_metrics(broker_path)
+        broker_evidence_status = account_broker_binding_status(broker, broker_sha, row, mission)
+        bound = source_contract_status == broker_evidence_status == "current_mission_contract"
         target = target_for(portfolio)
         cagr = safe_float(broker.get("cagr"))
         max_dd = safe_float(broker.get("max_dd"))
@@ -201,11 +207,17 @@ def account_evidence(latest_run: Path) -> tuple[dict[str, Any], dict[str, Any]]:
             mission_evidence_valid
             and cagr >= target["cagr"]
             and max_dd >= target["max_dd"]
-            and source_contract_status == "current_mission_contract"
+            and bound
         )
         mismatch_reasons: list[str] = []
         if source_contract_status != "current_mission_contract":
             mismatch_reasons.append("historical_or_unbound_target_contract")
+        if not broker_sha:
+            mismatch_reasons.append("broker_metrics_missing")
+        elif broker_evidence_status == HISTORICAL_UNBOUND:
+            mismatch_reasons.append("historical_or_unbound_broker_metrics")
+        elif broker_evidence_status != "current_mission_contract":
+            mismatch_reasons.append(broker_evidence_status)
         source_cagr_target = safe_float(row.get("cagr_target"))
         source_max_dd_target = safe_float(row.get("max_dd_target"))
         if source_cagr_target is not None and abs(source_cagr_target - target["cagr"]) > 1e-12:
@@ -218,14 +230,15 @@ def account_evidence(latest_run: Path) -> tuple[dict[str, Any], dict[str, Any]]:
         if row_type and row_type != "canonical_mission":
             mismatch_reasons.append("portfolio_target_type_mismatch")
         rows[portfolio] = {
-            **mission_identity(PORTFOLIO_MISSION_TARGETS),
+            **mission,
             "source_target_contract_status": source_contract_status,
+            "broker_evidence_status": broker_evidence_status,
             "reevaluated_target_pass": bool(mission_evidence_valid and cagr >= target["cagr"] and max_dd >= target["max_dd"]),
             "status": status,
             "metric_mode": mode,
             "valid_for_production": bool(
                 mission_evidence_valid and broker.get("valid_for_production", False)
-                and source_contract_status == "current_mission_contract"
+                and bound
             ),
             "target_type": "canonical_mission",
             "target_pass": target_pass,
@@ -234,7 +247,7 @@ def account_evidence(latest_run: Path) -> tuple[dict[str, Any], dict[str, Any]]:
             "source_max_dd_target": source_max_dd_target,
             "target_contract_mismatch": bool(mismatch_reasons),
             "target_contract_mismatch_reasons": mismatch_reasons,
-            "strengthened_pass": bool(row.get("strengthened_pass", False)),
+            "strengthened_pass": bound and bool(row.get("strengthened_pass", False)),
             "tier2_failing": row.get("tier2_failing") or [],
             "cagr": cagr,
             "cagr_target": target["cagr"],

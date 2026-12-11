@@ -22,7 +22,10 @@ if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
 from r1000_config import PORTFOLIO_MISSION_TARGETS
-from mission_contract import mission_identity, mission_binding_status, OFFICIAL_METRIC_MODE
+from mission_contract import (
+    OFFICIAL_METRIC_MODE, account_broker_binding_status, mission_binding_status,
+    mission_identity, read_broker_metrics,
+)
 
 
 DEFAULT_LATEST_RUN = "outputs"
@@ -99,13 +102,6 @@ def target_for(portfolio: str) -> dict[str, float]:
     return {"cagr": float(target["cagr"]), "max_dd": float(target["max_dd"])}
 
 
-def load_account_row(latest_run: Path, portfolio: str) -> dict[str, Any]:
-    official = read_json(latest_run / "account_evaluation" / "official_metrics.json")
-    portfolios = official.get("portfolios") or {}
-    row = portfolios.get(portfolio)
-    return row if isinstance(row, dict) else {}
-
-
 def cash_trap_status(portfolio: str, official: dict[str, Any], account_state: dict[str, Any]) -> dict[str, Any]:
     target = target_for(portfolio)
     avg_cash = metric(official, "avg_cash_weight")
@@ -139,10 +135,15 @@ def cash_trap_status(portfolio: str, official: dict[str, Any], account_state: di
 
 def official_portfolio(latest_run: Path, portfolio: str) -> dict[str, Any]:
     broker_path = latest_run / "broker_replay" / portfolio / "metrics.json"
-    broker = read_json(broker_path)
-    account_row = load_account_row(latest_run, portfolio)
+    broker, broker_sha = read_broker_metrics(broker_path)
     account_artifact = read_json(latest_run / "account_evaluation" / "official_metrics.json")
-    source_contract_status = mission_binding_status(account_artifact, mission_identity(PORTFOLIO_MISSION_TARGETS))
+    portfolios = account_artifact.get("portfolios")
+    row = portfolios.get(portfolio) if isinstance(portfolios, dict) else None
+    account_row = row if isinstance(row, dict) else {}
+    mission = mission_identity(PORTFOLIO_MISSION_TARGETS)
+    source_contract_status = mission_binding_status(account_artifact, mission)
+    broker_evidence_status = account_broker_binding_status(broker, broker_sha, account_row, mission)
+    bound = source_contract_status == broker_evidence_status == "current_mission_contract"
     account_state = read_json(latest_run / "broker_replay" / portfolio / "account_state_latest.json")
     target = target_for(portfolio)
     cagr = metric(broker, "cagr")
@@ -159,17 +160,17 @@ def official_portfolio(latest_run: Path, portfolio: str) -> dict[str, Any]:
     dd_pass = bool(max_dd is not None and max_dd >= target["max_dd"])
     return {
         "portfolio": portfolio,
-        **mission_identity(PORTFOLIO_MISSION_TARGETS),
+        **mission,
         "source_target_contract_status": source_contract_status,
+        "broker_evidence_status": broker_evidence_status,
         "official_source": f"broker_replay/{portfolio}/metrics.json",
         "official_source_exists": broker_path.exists(),
         "official_metric_mode": metric_mode,
-        "production_valid": valid and source_contract_status == "current_mission_contract",
+        "production_valid": valid and bound,
         "target_type": "canonical_mission",
         "status": status,
         "reevaluated_target_pass": bool(mission_evidence_valid and cagr_pass and dd_pass),
-        "target_pass": bool(mission_evidence_valid and cagr_pass and dd_pass
-                            and source_contract_status == "current_mission_contract"),
+        "target_pass": bool(mission_evidence_valid and cagr_pass and dd_pass and bound),
         "cagr": cagr,
         "cagr_target": target["cagr"],
         "cagr_gap_pp": pp(None if cagr is None else max(0.0, target["cagr"] - cagr)),
