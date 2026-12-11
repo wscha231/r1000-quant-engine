@@ -327,11 +327,12 @@ The receiver's actual clock independently bounds control and lifecycle expiry.
 Recheck the original Source approval and lifecycle before publication, and
 refuse changed evidence or expiry during that recheck. Offline transport tests
 do not certify production Drive latency, request budgets or a new OWNER grant.
-The original reconciliation archive and control files retain their 65,536-byte
-limits. When the Source helper validates an exact managed COMPLETE parent
-specification, its pinned parent artifact alone can use the 150,000-byte
-managed archive limit. The reader checks its artifact ID and digest, and
-the Source helper still validates its metadata and individual members.
+Legacy reconciliation archives and control files retain their 65,536-byte
+limits. Each managed archive in a reviewed COMPLETE parent's recovery chain
+uses the existing 150,000-byte limit. The Source verifier checks the artifact
+ID, run, registered digest and size for each link and rechecks the returned
+bytes. A4 verifies the transport digest and the independently pinned parent
+digest before reading the parent's recovery archives.
 
 For a Source control with `same_session_recovery`, the completed workflow
 result must carry the same recovery binding as the pinned COMPLETE checkpoint.

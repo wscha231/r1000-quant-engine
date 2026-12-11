@@ -12952,3 +12952,10 @@ price grid and cannot establish future suspensions.
 - Carry the complete parent reservation. A successful workflow with a skipped
   Source job needs explicit evidence before it can be classified as having no
   Source reservation. An unknown, missing or duplicated record still blocks.
+
+### 2026-12-11 - Verify each archive in an A4 price continuation
+
+- The December 7 price Reader refused the prior failure artifact while checking
+  its recovered December 4 parent. Carry each Source-verified artifact through
+  the bounded managed transport and preserve the parent's independent SHA-256.
+  The archive replay remains research evidence at its actual availability time.
