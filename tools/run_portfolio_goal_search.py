@@ -23,6 +23,7 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
+from mission_contract import MISSION_IDENTITY_FIELDS, OFFICIAL_METRIC_MODE
 from r1000_config import PORTFOLIO_GOAL_TARGETS
 
 
@@ -86,13 +87,13 @@ def rel(path: Path) -> str:
 
 def safe_float(value: Any, default: float | None = None) -> float | None:
     try:
-        if value is None or value == "":
+        if value is None or isinstance(value, bool) or value == "":
             return default
         out = float(value)
         if math.isnan(out):
             return default
         return out
-    except (TypeError, ValueError):
+    except (OverflowError, TypeError, ValueError):
         return default
 
 
@@ -178,7 +179,8 @@ def normalize_candidate(
         "portfolio": portfolio,
         "candidate_id": candidate_id,
         "source": source,
-        "valid_for_production": bool(valid_for_production),
+        "producer_mission": {key: metrics[key] for key in MISSION_IDENTITY_FIELDS if key in metrics},
+        "valid_for_production": bool(valid_for_production and metrics_valid and cagr is not None and max_dd is not None),
         "metrics_valid": bool(metrics_valid),
         "invalid_reason": invalid_reason,
         "target_pass": bool(cagr_pass and dd_pass),
@@ -251,7 +253,13 @@ def candidate_from_json_metric_validity(
     metrics = read_json(path)
     if not metrics:
         return []
-    valid_for_production = bool(metrics.get("valid_for_production"))
+    headline = (metrics.get("cagr"), metrics.get("max_dd"))
+    numbers = tuple(safe_float(value) for value in headline)
+    valid_for_production = (metrics.get("valid_for_production") is True
+                            and metrics.get("status") == "completed"
+                            and metrics.get("metric_mode") == OFFICIAL_METRIC_MODE
+                            and all(type(value) in (int, float) for value in headline)
+                            and all(value is not None and math.isfinite(value) for value in numbers))
     return [
         normalize_candidate(
             portfolio=portfolio,

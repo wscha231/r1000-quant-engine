@@ -49,7 +49,8 @@ def independent_hash(value, excluded):
 
 
 def fixture_dependency_bytes(name, source_commit):
-    if name in (HISTORICAL_LAKE_FIXTURE, HISTORICAL_SEC_FIXTURE, HISTORICAL_A3_FIXTURE):
+    if name in (HISTORICAL_LAKE_FIXTURE, HISTORICAL_SEC_FIXTURE, HISTORICAL_A3_FIXTURE,
+                HISTORICAL_PRE_R2_CATALOG_FIXTURE):
         return _historical_lake_archive_bytes(source_commit, name)
     source = ROOT / name
     if source.is_symlink():
@@ -1159,6 +1160,13 @@ HISTORICAL_SEC_FIXTURE = 'tests/fixtures/manual_foundation_sec_source_v1.json.gz
 HISTORICAL_SEC_SHA256 = '245d34592e2ae3cdde6f72c732426698e3bffe9099c9150c88c06ce982d590be'
 HISTORICAL_A3_FIXTURE = 'tests/fixtures/manual_foundation_a3_registry_v1.json.gz'
 HISTORICAL_A3_SHA256 = 'ee45321107da0e45a51966805838c3db6f2fb5b99e04026a842a669006c38aab'
+HISTORICAL_PRE_R2_CATALOG_FIXTURE = 'tests/fixtures/manual_foundation_pre_r2_catalog_v1.json.gz'
+HISTORICAL_PRE_R2_CATALOG_SIZE = 311727
+HISTORICAL_PRE_R2_CATALOG_SHA256 = '38b8a826c08a6ba7b170484727d33e7456f32674cf16985634e35eef57211e29'
+HISTORICAL_PRE_R2_CATALOG_FILES = {
+    'r1000_config.py': 'd88bebd30c59012086975ee4312708dedbc7c6fb1b864595548ee6717ca4fe75',
+    'tools/run_broker_ledger_replay.py': 'dff8d23f816bcb41fef32f73cbb8608c30d3c96fa907b4ca92ff2196b0e24b25',
+}
 HISTORICAL_A3_FILES = {
     'research/a3_candidate_packet_v1.py': 'c477f7323814b2f980449da3db6e238b8416c5644d151bda4e3e4790eb3b003e',
     'research/candidate_registry_v1.py': '9659fe6afa3f6a85a7524fc369bb984ba22693b3101ecabe9daddbff413e47bf',
@@ -1171,10 +1179,11 @@ HISTORICAL_SEC_FILES = {
 
 def _historical_lake_archive_bytes(source_commit, fixture_name=None):
     """Bound every archive read, including the generic setUp dependency copy."""
-    limit = 64 * 1024
     fixture_name = fixture_name or HISTORICAL_LAKE_FIXTURE
-    if fixture_name not in (HISTORICAL_LAKE_FIXTURE, HISTORICAL_SEC_FIXTURE, HISTORICAL_A3_FIXTURE):
+    if fixture_name not in (HISTORICAL_LAKE_FIXTURE, HISTORICAL_SEC_FIXTURE, HISTORICAL_A3_FIXTURE,
+                            HISTORICAL_PRE_R2_CATALOG_FIXTURE):
         raise ValueError('historical_fixture_name')
+    limit = (80 if fixture_name == HISTORICAL_PRE_R2_CATALOG_FIXTURE else 64) * 1024
     source = ROOT / fixture_name
     try:
         before = source.lstat()
@@ -1279,6 +1288,24 @@ def historical_a3_fixture_bytes():
         if not isinstance(value, str) or hashlib.sha256(value.encode()).hexdigest() != HISTORICAL_A3_FILES[name]:
             raise ValueError('historical_a3_fixture_hash')
     return {name: value.encode() for name, value in files.items()}
+
+
+def historical_pre_r2_catalog_fixture_bytes():
+    """Exact pre-R2 operands for disposable positives."""
+    compressed = fixture_dependency_bytes(HISTORICAL_PRE_R2_CATALOG_FIXTURE, 'HEAD')
+    with gzip.GzipFile(fileobj=io.BytesIO(compressed)) as handle:
+        raw = handle.read(HISTORICAL_PRE_R2_CATALOG_SIZE + 1)
+    if (len(raw) != HISTORICAL_PRE_R2_CATALOG_SIZE
+            or hashlib.sha256(raw).hexdigest() != HISTORICAL_PRE_R2_CATALOG_SHA256):
+        raise ValueError('historical_pre_r2_catalog_hash')
+    files = json.loads(raw)
+    if set(files) != set(HISTORICAL_PRE_R2_CATALOG_FILES):
+        raise ValueError('historical_pre_r2_catalog_paths')
+    originals = {name: value.encode('utf-8') for name, value in files.items()}
+    for name, expected in HISTORICAL_PRE_R2_CATALOG_FILES.items():
+        if hashlib.sha256(originals[name]).hexdigest() != expected:
+            raise ValueError('historical_pre_r2_catalog_hash:' + name)
+    return originals
 
 
 HISTORICAL_FEATURE_INPUTS = {
@@ -5619,6 +5646,12 @@ class ManualTests(unittest.TestCase):
                    for row in catalog['entries']):
                 (self.root / name).write_bytes(raw)
 
+        name = 'tools/run_broker_ledger_replay.py'
+        if any(row['classification'] == 'REUSE_NOW'
+               and row['dependency_hashes'].get(name) == HISTORICAL_PRE_R2_CATALOG_FILES[name]
+               for row in catalog['entries']):
+            (self.root / name).write_bytes(historical_pre_r2_catalog_fixture_bytes()[name])
+
     def write(self, name, value):
         (self.root / name).write_text(json.dumps(value, indent=2) + '\n')
 
@@ -5634,7 +5667,7 @@ class ManualTests(unittest.TestCase):
         if expected is None or hashlib.sha256(original).hexdigest() == expected:
             yield
             return
-        current = historical_catalog_fixture_bytes(fixture_dependency_bytes(name, 'HEAD'), expected)
+        current = historical_pre_r2_catalog_fixture_bytes()[name]
         # A fixture can select reviewed bytes, never manufacture a new pin.
         self.assertEqual(hashlib.sha256(current).hexdigest(), expected)
         target.write_bytes(current)
@@ -7143,7 +7176,8 @@ class ManualTests(unittest.TestCase):
                 manual.lookup_reuse('group_577', self.root)
         self.assertTrue(target.read_bytes() == frozen)
         self.assertTrue(manual.lookup_reuse('group_577', self.root)['allowed'])
-        with patch(__name__ + '.fixture_dependency_bytes', return_value=current + b'\n# unreviewed\n'):
+        with patch(__name__ + '.historical_pre_r2_catalog_fixture_bytes',
+                   return_value={name: current + b'\n# unreviewed\n'}):
             with self.assertRaises(AssertionError):
                 with self.reuse_config_snapshot('group_556'):
                     pass

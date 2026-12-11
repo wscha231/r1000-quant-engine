@@ -48,11 +48,13 @@ def main() -> int:
             encoding="utf-8",
         )
         (root / "broker_replay" / "main" / "metrics.json").write_text(
-            json.dumps({"status": "completed", "cagr": 0.20, "max_dd": -0.40, "sharpe": 1.0, "valid_for_production": True}),
+            json.dumps({"status": "completed", "metric_mode": "broker_ledger_next_close",
+                        "cagr": 0.20, "max_dd": -0.40, "sharpe": 1.0, "valid_for_production": True}),
             encoding="utf-8",
         )
         (root / "broker_replay" / "concentrated" / "metrics.json").write_text(
-            json.dumps({"status": "completed", "cagr": 0.30, "max_dd": -0.40, "sharpe": 1.0, "valid_for_production": True}),
+            json.dumps({"status": "completed", "metric_mode": "broker_ledger_next_close",
+                        "cagr": 0.30, "max_dd": -0.40, "sharpe": 1.0, "valid_for_production": True}),
             encoding="utf-8",
         )
         out2 = root / "goal"
