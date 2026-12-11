@@ -842,6 +842,65 @@ class A1PriceMonitorTests(unittest.TestCase):
         for private in (*f["ids"].values(), "fixture-owner", "PRIVATE_SOURCE_MARKER", '"prices"'):
             self.assertNotIn(private,public)
 
+    def test_reviewed_current_validates_recovery_archives_of_managed_parent(self):
+        from tests.a1_managed_close_reconciliation_smoke import ManagedCloseTests, cache, close
+
+        fixture = ManagedCloseTests()
+        fixture.setUp()
+        f = fixture.dec07_continuation_fixture()
+        original = f.next_control
+        parent_artifact = original["reviewed_close_continuation"]["artifact_id"]
+        recovery = f.child["same_session_recovery"]
+        failed_artifact = recovery["failed_artifact_id"]
+        failed_run = close.decode(fixture.files[recovery["failed_checkpoint"]["file_id"]])["run_id"]
+        cutoff = a1_prices.timestamp("2026-12-08T01:05:00Z")
+        source = {"updated_at": "2026-12-08T01:00:00Z"}
+        control = {"source_session": "2026-12-07"}
+        control_sha = close.managed.sha({key: value for key, value in original.items()
+                                         if key != "approval_reference"})
+        downloads = []
+
+        def archive(artifact_id, destination, limit):
+            downloads.append((artifact_id, limit))
+            raw = f.archives[artifact_id]
+            self.assertLessEqual(len(raw), limit)
+            destination.write_bytes(raw)
+            return "sha256:" + digest(raw)
+
+        client = Mock()
+        client.json.side_effect = lambda path: f.gh(close.REPO + path)
+        client.archive.side_effect = archive
+        rights = close.managed.rights_and_bootstrap
+
+        def read_rights(source_control, drive):
+            # This consumer test uses the next control's already verified bootstrap fixture.
+            return f.next_bootstrap if source_control is original else rights(source_control, drive)
+
+        def review():
+            return a1_prices.verify_reviewed_current(f.drive, original, source, control,
+                                                      client, cutoff, control_sha)
+
+        with (patch.object(close.managed, "expected_sessions", cache(close.managed.expected_sessions)),
+              patch.object(close.managed, "rights_and_bootstrap", side_effect=read_rights)):
+            self.assertEqual(review()["target_session"], "2026-12-07")
+            self.assertEqual(downloads[0], (parent_artifact, a1_prices.MAX_MANAGED_ARCHIVE))
+            self.assertIn((failed_artifact, a1_prices.MAX_MANAGED_ARCHIVE), downloads)
+
+            raw = f.archives[failed_artifact]
+            with patch.dict(f.archives, {failed_artifact: bytes([raw[0] ^ 1]) + raw[1:]}):
+                with self.assertRaisesRegex(close.Refused, "^A1_CLOSE_METER_HASH$"):
+                    review()
+
+            listing = f.objects[f"{close.REPO}/actions/runs/{failed_run}/artifacts?per_page=100"]
+            nested = listing["artifacts"][0]
+            for fields in ({"id": parent_artifact},
+                           {"size_in_bytes": a1_prices.MAX_MANAGED_ARCHIVE + 1}):
+                with self.subTest(fields=fields), patch.dict(nested, fields):
+                    downloads.clear()
+                    with self.assertRaisesRegex(close.Refused, "^A1_CLOSE_ORIGINAL_ARTIFACT$"):
+                        review()
+                    self.assertEqual(downloads, [(parent_artifact, a1_prices.MAX_MANAGED_ARCHIVE)])
+
     def recovery_fixture(self):
         from tools import alpaca_sip_managed_refresh as managed
         from tools import reconcile_a1_managed_close as reconciliation

@@ -122,22 +122,21 @@ def verify_reviewed_current(drive, source_control, source_run, control, client, 
     drive.check(source_control["evidence_folder_id"], drive.root_id)
     managed.owner_grant(source_control, source_control_sha, gh, source_done)
     bootstrap = managed.rights_and_bootstrap(source_control, drive)
+    def read_managed_artifact(artifact_id):
+        require(type(artifact_id) is int and artifact_id > 0, "A4_A1_REVIEW_ARTIFACT_ID")
+        with tempfile.TemporaryDirectory(prefix="a4-a1-recovery-proof-") as temp:
+            archive = Path(temp) / "source.zip"
+            archive_digest = client.archive(artifact_id, archive, MAX_MANAGED_ARCHIVE)
+            require(archive.stat().st_size <= MAX_MANAGED_ARCHIVE, "A4_A1_SOURCE_ARTIFACT")
+            raw = archive.read_bytes()
+            require(archive_digest == "sha256:" + digest(raw), "A4_A1_REVIEW_ARTIFACT_HASH")
+            return raw
+
     if recovery_terminal is not None:
         verify = getattr(reconciliation, "verify_same_session_recovery_receipt", None)
         require(callable(verify), "A4_A1_RECOVERY_VERIFIER_REQUIRED")
-
-        def read_recovery_artifact(artifact_id):
-            require(type(artifact_id) is int and artifact_id > 0, "A4_A1_REVIEW_ARTIFACT_ID")
-            with tempfile.TemporaryDirectory(prefix="a4-a1-recovery-proof-") as temp:
-                archive = Path(temp) / "source.zip"
-                archive_digest = client.archive(artifact_id, archive, MAX_MANAGED_ARCHIVE)
-                require(archive.stat().st_size <= MAX_MANAGED_ARCHIVE, "A4_A1_SOURCE_ARTIFACT")
-                raw = archive.read_bytes()
-                require(archive_digest == "sha256:" + digest(raw), "A4_A1_REVIEW_ARTIFACT_HASH")
-                return raw
-
         verified = verify(drive, gh, source_control, bootstrap, recovery_terminal,
-                          read_artifact=read_recovery_artifact)
+                          read_artifact=read_managed_artifact)
         require(verified == recovery_terminal["same_session_recovery"], "A4_A1_RECOVERY_BINDING")
         review = recovery_terminal.get("reviewed_close_continuation")
         require(isinstance(review, dict), "A4_A1_REVIEW_BINDING")
@@ -150,19 +149,22 @@ def verify_reviewed_current(drive, source_control, source_run, control, client, 
     managed_parent = "parent_control" in spec
     parent_id = spec["artifact_id"]
     parent_sha = spec["artifact_sha256"] if managed_parent else None
+    parent_verified = False
 
     def read_artifact(artifact_id):
-        limit = MAX_CONTROL
+        nonlocal parent_verified
         if managed_parent:
-            require(type(artifact_id) is int and artifact_id == parent_id, "A4_A1_REVIEW_ARTIFACT_ID")
-            limit = MAX_MANAGED_ARCHIVE
+            require(parent_verified or artifact_id == parent_id, "A4_A1_REVIEW_ARTIFACT_ID")
+            # Source validates each nested artifact before reading it.
+            raw = read_managed_artifact(artifact_id)
+            if artifact_id == parent_id:
+                require(digest(raw) == parent_sha, "A4_A1_REVIEW_ARTIFACT_HASH")
+                parent_verified = True
+            return raw
         with tempfile.TemporaryDirectory(prefix="a4-a1-review-proof-") as temp:
             archive = Path(temp) / "completion.zip"
-            client.archive(artifact_id, archive, limit)
-            raw = archive.read_bytes()
-        if managed_parent:
-            require(digest(raw) == parent_sha, "A4_A1_REVIEW_ARTIFACT_HASH")
-        return raw
+            client.archive(artifact_id, archive, MAX_CONTROL)
+            return archive.read_bytes()
 
     review = reconciliation.reviewed_continuation(
         drive, gh, source_control, bootstrap, control["source_session"],

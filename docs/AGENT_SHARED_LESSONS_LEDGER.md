@@ -12964,3 +12964,15 @@ price grid and cannot establish future suspensions.
   original provider IDs and observation times on reused groups. A new grant,
   complete coverage and durable readback are required before A4 can consume it.
   [Source readback](https://github.com/wscha231/r1000-quant-engine/issues/670#issuecomment-7612956958)
+
+### 2026-12-11 - Verify each archive in an A4 price continuation
+
+- The December 7 price Reader refused the prior failure artifact while checking
+  its recovered December 4 parent. Carry each Source-verified artifact through
+  the bounded managed transport and preserve the parent's independent SHA-256.
+  The archive replay remains research evidence at its actual availability time.
+
+- The December 9 regular continuation refused the nested archive of its
+  recovered December 8 parent on the protected Reader. With the bounded
+  draft transport and the protected Source verifier, the same real input
+  replayed with its original clocks. The replay conveys research evidence.
