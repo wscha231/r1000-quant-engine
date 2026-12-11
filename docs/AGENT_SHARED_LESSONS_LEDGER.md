@@ -12964,3 +12964,11 @@ price grid and cannot establish future suspensions.
   original provider IDs and observation times on reused groups. A new grant,
   complete coverage and durable readback are required before A4 can consume it.
   [Source readback](https://github.com/wscha231/r1000-quant-engine/issues/670#issuecomment-7612956958)
+
+- In the fixed annual cash-flow rotation diagnostic, the two whole-share
+  controls reproduced all 1,743 daily equity and cash observations exactly.
+  Keeping positive-cash-flow incumbents over negative-cash-flow entrants
+  lowered CAGR in both books. Do not tune this veto on the seen window.
+  A frozen 63/126-session pair does not capture subsequent stops, resizing
+  or replacement chains. Keep those observations out of training without
+  reviewed point-in-time mappings, price vintages and rights.
