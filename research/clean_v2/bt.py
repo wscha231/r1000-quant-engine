@@ -241,7 +241,8 @@ def settle_rebalance(w, target, quoted, cost_stock, cost_etf):
     fee = float((moves.abs() * rates).sum())
     frozen = current.drop(index=tradable)
     frozen_value = float(frozen.sum())
-    if not frozen_value or not fee:
+    # A fully quoted buy also has to fund its fee from the same NAV.
+    if not fee:
         return target[target.gt(1e-12)], 1.0 - fee, moves
 
     # Pay the exact fee for the quoted trades without changing the marked
@@ -312,7 +313,7 @@ def run(h, A, C, V, dgs10, *, n=20, keep=40, regime="none", vol_target=None, lev
                 deferred.extend((d, tk) for tk in wait)
             settled, nav_ratio, moves = settle_rebalance(w, tgt, quoted, cost_stock, cost_etf)
             nav *= nav_ratio
-            for tk, move in moves[moves.abs().gt(1e-6)].items():
+            for tk, move in moves[moves.ne(0)].items():
                 before = float(w.get(tk, 0))
                 trades.append((d, tk, before, before + float(move)))
             held_now = [tk for tk in settled.index if tk not in ETFS and settled[tk] > 1e-12]

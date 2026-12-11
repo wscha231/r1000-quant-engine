@@ -19,6 +19,9 @@
 
 ### 2026-12-10 — Reconcile fresh price vintages before replacing history
 
+- Express all fills in pre-fee NAV units. Even when every quote is available,
+  reconcile old dollars plus the recorded fill to post-fee holding dollars,
+  and deduct the fee from the same cash account. Include small fills.
 - A full refetch can pass the stored-history coverage check while disagreeing
   with the fresh tail that triggered it. Compare usable Close and Adj Close on
   all overlapping fresh sessions and retain the old file on a basis mismatch.

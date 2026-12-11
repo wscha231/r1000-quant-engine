@@ -269,6 +269,43 @@ def test_backtest_defer_freezes_every_unquoted_holding() -> None:
     assert post_fee.sum() <= 1.0 + 1e-12
 
 
+def test_backtest_cost_and_fill_reconciliation() -> None:
+    bt = _backtest_module()
+    for start, target, quoted in [
+        ({}, {"X": 1.0}, {"X"}),
+        ({"X": 1.0}, {"Y": 0.5, "Z": 0.5}, {"X", "Y", "Z"}),
+        ({"X": 0.5, "Y": 0.5}, {"X": 0.5, "BIL": 0.5}, {"Y", "BIL"}),
+        ({"X": 0.5}, {"X": 0.25, "BIL": 0.35}, {"X", "BIL"}),
+        ({"X": 1.0}, {}, {"X"}),
+    ]:
+        before, goal = (pd.Series(x, dtype=float) for x in (start, target))
+        after, ratio, moves = bt.settle_rebalance(before, goal, quoted, 0.001, 0.0003)
+        fee = sum(abs(move) * (0.0003 if tk == "BIL" else 0.001) for tk, move in moves.items())
+        assert abs(1 - fee - ratio) < 1e-12
+        for tk in set(start) | set(target):
+            assert abs(start.get(tk, 0) + moves.get(tk, 0) - ratio * after.get(tk, 0)) < 1e-12
+        cash = 1 - before.sum() - moves.sum() - fee
+        assert cash >= -1e-12 and abs(cash - ratio * (1 - after.sum())) < 1e-12
+
+
+def test_backtest_first_trade_uses_prefee_nav_units() -> None:
+    bt = _backtest_module()
+    idx = pd.bdate_range("2020-01-01", periods=300)
+    a = pd.DataFrame({t: np.linspace(50, 100, len(idx))
+                      for t in ["SPY", "BIL", "IEF", "GLD", "HYG", "X", "Y"]}, index=idx)
+    a["X"] = np.linspace(50, 150, len(idx))
+    c = a.copy()
+    c["^VIX"], c["^VIX3M"] = 15.0, 16.0
+    h = pd.DataFrame({"ticker": ["X", "Y"], "avail": [idx[0]] * 2, "pct": [1.0] * 2})
+    bt.AS_TRADED = c
+    nav, trades, _, _ = bt.run(h, a, c, a * 1e7, pd.Series(2.0, index=idx),
+                               n=1, keep=1, start=str(idx[250].date()), cost_stock=0.001)
+    first = trades.iloc[0]
+    assert first.ticker == "X" and first.w_from == 0
+    assert abs(first.w_to - 1 / 1.001) < 1e-12
+    assert abs(first.w_to - nav.loc[first.date, "nav"] * nav.loc[first.date, "gross"]) < 1e-12
+
+
 def test_backtest_month_end_stop_still_sells() -> None:
     bt = _backtest_module()
     idx = pd.bdate_range("2020-01-01", periods=320)
