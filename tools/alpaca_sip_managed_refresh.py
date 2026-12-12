@@ -169,8 +169,7 @@ def budget_renewal(control):
         proofs.extend(followups.values())
     if "post_parent_unmetered_debit" in value:
         require(not proofs and recovery is None, "MANAGED_BUDGET_RENEWAL_REFUSAL")
-        validate_unmetered_debit(value, spec)
-        proofs.append(value["post_parent_unmetered_debit"])
+        proofs.extend(validate_unmetered_debit(value, spec))
     for proof in proofs:
         ids = ("run_id", "job_id", "artifact_id")
         require(recovery is None and isinstance(proof, dict) and set(proof) == {*ids, "artifact_sha256"}

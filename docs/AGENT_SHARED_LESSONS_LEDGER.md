@@ -12965,11 +12965,45 @@ price grid and cannot establish future suspensions.
   complete coverage and durable readback are required before A4 can consume it.
   [Source readback](https://github.com/wscha231/r1000-quant-engine/issues/670#issuecomment-7612956958)
 
-### 2026-12-12 — Reconcile the December 10 unmetered Source follow-up
+- 2026-12-12 — Long-history G51 replay. Group immutable commit and catalog
+  reads within one restore only. Validate exact stage membership and every
+  content hash. Keep publication rechecks independent and the metered hybrid
+  reader on its per-file path. A matching archive with no execution receipt
+  still cannot supply the selector. Measure remote elapsed time separately
+  from local copy counts. A committed catalog can be briefly absent from
+  listings. Bound retries of known names and explicit transient copy errors.
+  Never retry corrupted stages or reuse a prior stage during recovery.
 
-- Bind the exact successful parent and its one after-window refusal in the
-  same history digest. Verify the hosted job and result-only ZIP before
-  accepting a separate full debit. A missing meter supports no usage refund.
-- Keep the parent's full reservation and the child's new one-slot grant
-  distinct. Repeated history, another child, a changed ZIP or a refusal
-  from a different session still blocks the renewal.
+- 2026-12-12 — Manual catalog CI. A changed history reader invalidates
+  historical reuse positives even when the focused history suite passes.
+  Reconstruct the exact catalog operands in the disposable fixture, check
+  both old and modified bytes and leave live reuse pins unchanged.
+
+- 2026-12-12 — G51 finalization cannot repair a failed required study input.
+  Before dispatch, replay the existing ALFRED hold reader on the pinned catalog.
+  Across 51 archive generations all 60 checks with an end date ahead of the
+  Chicago calendar returned HTTP 400. Keep the unpinned legacy collection on
+  one common Central date. This association needs live verification in a new
+  generation. Do not relabel stale observations or retry the old finalizer.
+
+- SEC FSDS quarterly archives can include prior-quarter acceptance times
+  and missing periods outside domestic 10-K/Q forms. Preserve both clocks,
+  partition by acceptance for offline reader audits and report exclusions.
+  A successful audit grants no PIT, cache, training or deployment authority.
+  For diluted EPS, distinguish the FSDS USD tag convention from Companyfacts
+  USD/shares. A mismatched unit filter can erase all per-share evidence.
+- A6 found two SEC audit defects. Read the ZIP from the exact bytes
+  verified by SHA-256. Validate logical quoted TSV row widths before
+  parsing numeric values so a missing delimiter cannot become a blank.
+- Register a new PR smoke in the A6 proof inventory with its reader and
+  direct parser. Update the independent count and byte-mutation fixtures
+  together. A passing standalone smoke cannot verify packet invalidation.
+
+### 2026-12-13 KST — Preserve each unmetered December 10 Source refusal
+
+- Bind the successful 12/09 parent and both after-window refusals in the
+  history digest. Verify each result-only archive against its own hosted
+  job and producer. Identical result text does not prove identical origin.
+- Carry the parent's full reservation and charge one separate full debit
+  per refusal. Require an exact new OWNER grant for the unchanged child
+  allowance. Missing, mixed, repeated or additional runs block renewal.

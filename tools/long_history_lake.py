@@ -10,7 +10,7 @@ SEC companyfacts or revised macro histories as historical point-in-time truth.
 from __future__ import annotations
 
 import argparse
-from contextlib import contextmanager
+from contextlib import contextmanager, ExitStack
 import itertools
 from concurrent.futures import ThreadPoolExecutor
 import copy
@@ -745,6 +745,7 @@ class HybridTransport(RcloneTransport):
     # Keep the original per-pack verification path. The batch subprocess bypasses
     # call(), so it is not silently exempted from the opt-in reservation meter.
     read_pack_batch=None
+    read_chain_batch=None
     def __init__(self, remote, budget):
         self.hybrid_budget=budget
         super().__init__(remote)
@@ -1237,21 +1238,78 @@ class Lake:
             phase_counts['application_bytes']=len(raw)
         return raw
 
+    def _check_catalog_inventory(self, chain):
+        # Every required name comes from a hash-verified commit. Drive listings
+        # can lag a successful publication. Never retry invalid or ambiguous data.
+        for attempt in range(7):
+            try:
+                once=getattr(self.transport,'catalog_names_once',None)
+                inventory=once() if callable(once) else self.transport.names(f'{PREFIX}/catalogs')
+            except ValueError as exc:
+                retry=(is_safe_transport_failure(str(exc)) and
+                       str(exc).endswith((':NOT_FOUND',':RATE_LIMIT')))
+                if not retry or attempt==6:
+                    raise
+            else:
+                require(len(inventory)==len(set(inventory)) and len(inventory)<=20000,'catalog_inventory')
+                if set(chain).issubset(inventory):
+                    return
+                require(attempt<6,'catalog_inventory')
+            time.sleep(2**attempt)
+
+    def _chain_objects(self, folder, hashes):
+        # One fresh stage per group. Do not reuse another restore's validation.
+        batch=getattr(self.transport,'read_chain_batch',None)
+        if not callable(batch):
+            for sha in hashes:
+                yield sha,json.loads(self.read_hash(folder,sha))
+            return
+        for offset in range(0,len(hashes),PACK_BATCH_FILES):
+            group=hashes[offset:offset+PACK_BATCH_FILES]
+            require(all(type(h) is str and re.fullmatch('[a-f0-9]{64}',h)
+                        for h in group),'hash_identity')
+            with _history_phase('REMOTE_HASH_READ') as counts:
+                with ExitStack() as stack:
+                    for attempt in range(7):
+                        try:
+                            stage=stack.enter_context(batch(folder,group))
+                            break
+                        except ValueError as exc:
+                            retry=(is_safe_transport_failure(str(exc)) and
+                                   str(exc).endswith((':NOT_FOUND',':RATE_LIMIT')))
+                            if not retry or attempt==6:
+                                raise
+                            time.sleep(2**attempt)
+                    values=[]
+                    size=0
+                    for sha in group:
+                        raw=checked_bytes(stage/sha)
+                        require(digest(raw)==sha,'remote_hash')
+                        size+=len(raw)
+                        values.append((sha,json.loads(raw)))
+                    counts['application_bytes']=size
+            yield from values
+
     def restore_catalog(self):
         with _history_phase('COMMIT_INVENTORY') as phase_counts:
             names=self.transport.names(f'{PREFIX}/commits')
             phase_counts['commits']=len(names)
         require(len(names)==len(set(names)) and len(names)<=20000,'commit_inventory')
-        entries={n:json.loads(self.read_hash('commits',n)) for n in names}
+        entries=dict(self._chain_objects('commits',list(names)))
         parent=None; generation=0; last=None
         pack_dependencies={}
+        chain=[]
         while entries:
             following=[(s,v) for s,v in entries.items() if v.get('parent')==parent]
             require(len(following)==1,'catalog_fork_or_broken_chain')
             parent,last=following[0]
             generation+=1
             require(last.get('generation')==generation and last.get('schema')=='long-history-commit-v1','commit_schema')
-            catalog=json.loads(self.read_hash('catalogs',last['catalog']))
+            chain.append(last['catalog'])
+            del entries[parent]
+        if chain and callable(getattr(self.transport,'read_chain_batch',None)):
+            self._check_catalog_inventory(chain)
+        for generation,(_,catalog) in enumerate(self._chain_objects('catalogs',chain),1):
             require(catalog.get('schema')==SCHEMA and catalog.get('generation')==generation,'catalog_schema')
             require(catalog.get('eligible_for_selector') is False,'research_only')
             for dataset in catalog['datasets'].values():
@@ -1263,7 +1321,6 @@ class Lake:
                 require(isinstance(obj,str) and re.fullmatch(r'[a-f0-9]{64}',obj),'hash_identity')
                 require(isinstance(pack_id,str) and re.fullmatch(r'[a-f0-9]{64}',pack_id),'hash_identity')
                 pack_dependencies.setdefault(pack_id,set()).add(obj)
-            del entries[parent]
         if last is None:
             return None,dict(schema=SCHEMA,generation=0,datasets={},locations={},eligible_for_selector=False)
         self.verify_pack_dependencies(pack_dependencies)
@@ -2442,6 +2499,12 @@ def run_hybrid(args, request, request_sha256, *, auto=None):
             historical_pit_certified=False,economic_authority=False)))
 
 
+def legacy_history_through(clock):
+    """Use one US Central calendar day for the unpinned legacy history bundle."""
+    require(isinstance(clock,datetime) and clock.utcoffset() is not None,'history_clock_required')
+    return clock.astimezone(ZoneInfo('America/Chicago')).date().isoformat()
+
+
 def main():
     p=argparse.ArgumentParser()
     p.add_argument('--remote',required=True)
@@ -2517,7 +2580,9 @@ def main():
             consumer=Lake(transport,Path(args.workspace)/'clean-consumer')
         return complete_consumer(consumer,result,reports,args.workspace,run_id=args.run_id,
             macro_start=config['macro_start'],through=config['through'],report=report)
-    through=date.today().isoformat()
+    # UTC midnight can still be the preceding US day. Keep current, revisions
+    # and the catalog on one window, without changing any explicit input pins.
+    through=legacy_history_through(datetime.now(timezone.utc))
     config=dict(macro_start=args.macro_start,financial_start=args.financial_start,through=through,
         cohort_sha256=COHORT_SHA,archives=list(ARCHIVES),countries=list(COUNTRIES),
         worldbank_indicators=list(WB_INDICATORS),registry_sha256=digest(encoded(registry())))
