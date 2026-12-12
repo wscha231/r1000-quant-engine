@@ -163,6 +163,7 @@ def test_io_failure_isolated_and_stale_catalog_degraded(tmp: Path) -> None:
 
 
 def main() -> int:
+    import subprocess
     import tempfile
     tmp = Path(tempfile.mkdtemp())
     tests = [
@@ -186,7 +187,9 @@ def main() -> int:
         except Exception as exc:
             print(f"ERROR {t.__name__}: {exc!r}"); failed += 1
     print(f"\n{len(tests) - failed}/{len(tests)} passed")
-    return 1 if failed else 0
+    learning = subprocess.run([sys.executable, str(REPO / "tests/learning_data_catalog_smoke.py")],
+                              cwd=REPO, check=False)
+    return 1 if failed or learning.returncode else 0
 
 
 if __name__ == "__main__":

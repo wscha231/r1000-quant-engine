@@ -234,6 +234,8 @@ BOARD_INPUT_DEPENDENCIES = [
 # Retain canonical contract reads from the registered tests and their default
 # loaders/fingerprints, reviewed at 8f9d258. Code pins alone do not bind them.
 A6_FIXED_PROOF_INPUTS = (
+    'data_system/catalog.json',
+    'docs/learning_coverage_20261210.json',
     'docs/A4_RTDSM_EXTENSION_V1.md',
     'docs/a4_regime_hypotheses_v1.json',
     "docs/market_analysis_contract_v1.json",
@@ -590,6 +592,7 @@ A6_FIXED_PROOF_PROGRAMS = (
     'tests/daily_user_current_contract_smoke.py',
     'tests/data_alpaca_adjustment_smoke.py',
     'tests/data_catalog_smoke.py',
+    'tests/learning_data_catalog_smoke.py',
     'tests/data_coverage_gate_smoke.py',
     'tests/data_freshness_contract_smoke.py',
     'tests/data_freshness_macro_snapshot_smoke.py',
@@ -824,6 +827,8 @@ A6_FIXED_PROOF_PROGRAMS = (
     'tools/build_daily_market_snapshot.py',
     'tools/build_daily_user_current_contract.py',
     'tools/build_data_catalog.py',
+    'tools/measure_learning_coverage.py',
+    'research/learning_panel_checks.py',
     'tools/build_earnings_estimate_archive_manifest.py',
     'tools/build_etf_nport_history.py',
     'tools/build_event_target_books.py',

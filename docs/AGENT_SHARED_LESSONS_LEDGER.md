@@ -17,6 +17,26 @@
 - This fixes retrospective event discovery, not security identity, settlement
   terms, historical investment admission, portfolio approval or performance.
 
+### 2026-12-11 — Bind the coverage and label implementation to the review
+
+- Include the actual joint-coverage and peak-loss helper in the fixed A6
+  program list. A changed helper must invalidate the old proof packet.
+
+### 2026-12-10 — Separate disclosure counts from usable manager coverage
+
+- Thirty of 34 selected managers filed for 2026 Q3. Only five passed both
+  existing row and value mapping thresholds. Recompute the filing gate on
+  the selected universe before treating 13F positions as features.
+- A stored catalog can survive a cancelled run without a linked execution.
+  Keep its measurements diagnostic. A later skipped workflow cannot attest it.
+  [M0 input inventory](LEARNING_DATA_REQUIREMENTS_V1.md)
+- Keep the U0-pinned CHANGELOG intact and put dated notes in the owning
+  contract. Reject mixed filing clocks or accessions before equity filtering,
+  including amendments whose security keys are disjoint from the original.
+- Run M0 through the registered catalog smoke. Pin its helper and both JSON
+  inputs for A6. A skip-worktree bit alone can hide an ordinary deletion.
+  Require active sparse rules excluding that path and an unchanged index.
+
 ### 2026-12-07 — Resolve ETFs as trust series before reading N-PORT holdings
 
 - The scheduled ETF holdings refresh concluded `success` while its N-PORT

@@ -1,6 +1,6 @@
 {
-  "schema": "r1000-data-system-catalog-v1",
-  "updated": "2026-12-09",
+  "schema": "r1000-data-system-catalog-v2",
+  "updated": "2026-12-10",
   "storage_rule": {
     "public": "Committed under data_system/public/. Only public-domain or openly licensed data: SEC filings, U.S. government statistics, OpenFIGI identifiers, and identifiers derived from them.",
     "private": "Licensed or terms-restricted data (Yahoo prices, Cboe VIX, ICE BofA spreads, Chicago Fed indexes). Never committed to this public repository. Location: R1000_PRIVATE_DATA_DIR (default data_system/private/, git-ignored). Shared copy: private store chosen by the owner (see README).",
@@ -14,10 +14,20 @@
       "license": "public (SEC filing)",
       "storage": "public/iwb_membership/iwb_nport_holdings.csv.gz",
       "collector": "collectors/sec_iwb_membership.py",
-      "pit_rule": "Usable from available_from_et (EDGAR acceptance time), about 55-60 days after as_of_date. Never use as_of_date as the availability time.",
       "coverage": "29 quarters, as_of 2019-09-30 .. 2026-09-30; about 1,000 equity holdings per quarter; 1,585 distinct equity securities (CUSIP, or ISIN for foreign issuers reported with CUSIP 000000000)",
       "schedule": "weekly check, Monday 09:00 KST; new filing expected around late Feb, May, Aug, Nov",
-      "status": "active"
+      "legacy_pit_rule": "Usable from available_from_et (EDGAR acceptance time), about 55-60 days after as_of_date. Never use as_of_date as the availability time.",
+      "legacy_status": "active",
+      "requirement": "D1",
+      "layer": [
+        "L0"
+      ],
+      "pit_rule": "First NYSE session after filing acceptance. Keep the March 2019 vintage until the first September filing is usable.",
+      "history_from": "2015-12-31",
+      "coverage_gate": "Every quarter >=98% of all equity value with both dated identity and usable prices on the same rows.",
+      "coverage_measured": "29 quarter ends. See nport_rows_legacy_map_pct.",
+      "coverage_evidence_sha256": "0a4688bb18e639bd785a08ef4d90c274e860a177efaa2b14a0236989767348dd",
+      "status": "PARTIAL"
     },
     {
       "id": "openfigi_cusip_candidates",
@@ -26,10 +36,20 @@
       "license": "public (open symbology)",
       "storage": "public/identifiers/openfigi_cusip_raw.json, public/identifiers/cusip_candidates.csv",
       "collector": "collectors/openfigi_cusip_map.py",
-      "pit_rule": "Identifiers only. A candidate is not trusted until verified by price.",
       "coverage": "1,585 securities: 1,156 U.S. listing, 276 foreign-root, 153 unmapped",
       "schedule": "after each new N-PORT quarter (new CUSIPs only)",
-      "status": "active"
+      "legacy_pit_rule": "Identifiers only. A candidate is not trusted until verified by price.",
+      "legacy_status": "active",
+      "requirement": "D1",
+      "layer": [
+        "L0"
+      ],
+      "pit_rule": "First NYSE session after filing acceptance. Keep the March 2019 vintage until the first September filing is usable.",
+      "history_from": "2015-12-31",
+      "coverage_gate": "Every quarter >=98% of all equity value with both dated identity and usable prices on the same rows.",
+      "coverage_measured": "1585 candidate records only.",
+      "coverage_evidence_sha256": "0a4688bb18e639bd785a08ef4d90c274e860a177efaa2b14a0236989767348dd",
+      "status": "PARTIAL"
     },
     {
       "id": "cusip_ticker_map",
@@ -38,10 +58,20 @@
       "license": "public (derived identifiers, no prices)",
       "storage": "public/identifiers/cusip_ticker_map.csv, public/identifiers/quarterly_price_coverage.csv",
       "collector": "collectors/verify_identifiers.py",
-      "pit_rule": "Rejects reused tickers (example: ANSS after its 2025 acquisition).",
       "coverage": "1,186 verified, 2 partial, 39 mismatch, 358 without prices; index weight with verified prices 91.2% (2019-09) to 96.9% (2026-09); partial mappings are excluded",
       "schedule": "after yahoo_prices on N-PORT weeks",
-      "status": "active"
+      "legacy_pit_rule": "Rejects reused tickers (example: ANSS after its 2025 acquisition).",
+      "legacy_status": "active",
+      "requirement": "D1",
+      "layer": [
+        "L0"
+      ],
+      "pit_rule": "First NYSE session after filing acceptance. Keep the March 2019 vintage until the first September filing is usable.",
+      "history_from": "2015-12-31",
+      "coverage_gate": "Every quarter >=98% of all equity value with both dated identity and usable prices on the same rows.",
+      "coverage_measured": "See nport_session_compatible_n_pct. Mapping is retrospective.",
+      "coverage_evidence_sha256": "0a4688bb18e639bd785a08ef4d90c274e860a177efaa2b14a0236989767348dd",
+      "status": "PARTIAL"
     },
     {
       "id": "sec_company_profile",
@@ -50,10 +80,21 @@
       "license": "public (SEC)",
       "storage": "public/identifiers/sec_company_profile.csv",
       "collector": "collectors/sec_company_profile.py",
-      "pit_rule": "Current SIC treated as a static label (codes rarely change).",
       "coverage": "1,161 tickers, 1,157 with SIC",
       "schedule": "after verify_identifiers on N-PORT weeks",
-      "status": "active"
+      "legacy_pit_rule": "Current SIC treated as a static label (codes rarely change).",
+      "legacy_status": "active",
+      "requirement": "D11",
+      "layer": [
+        "L2",
+        "L4"
+      ],
+      "pit_rule": "Dated classifications and trailing observations available by the signal.",
+      "history_from": "2013-01-01",
+      "coverage_gate": "Frozen 20 ETF set, >=120 returns and >=100 common observations.",
+      "coverage_measured": "1157 of 1161 profiles with SIC. Static labels only.",
+      "coverage_evidence_sha256": "0a4688bb18e639bd785a08ef4d90c274e860a177efaa2b14a0236989767348dd",
+      "status": "PARTIAL"
     },
     {
       "id": "yahoo_prices_private",
@@ -62,11 +103,24 @@
       "license": "private research use only; not redistributable",
       "storage": "PRIVATE/prices_yahoo/<ticker>.parquet",
       "collector": "collectors/yahoo_prices.py",
-      "pit_rule": "Bar t is known at 16:00 ET on t. Close is split-adjusted by Yahoo: undo later splits for the price traded on t. Decisions on close t execute at close t+1.",
       "coverage": "about 1,230 tickers with history; issuers delisted before the download are missing (about 9% of index weight in 2019, about 3% in 2026). Covered-universe return exceeds IWB by about 0.6 pp a year (survivorship).",
       "known_gaps": "Delisted names (SIVB, FRC, ATVI, ABMD, ...). Yahoo keeps only 1-2 rows for some 2026 delistings (AES, EA, AVB, LEG).",
       "schedule": "every U.S. trading day, 07:30 KST (Tue-Sat), re-fetching the last 7 days",
-      "status": "active"
+      "legacy_pit_rule": "Bar t is known at 16:00 ET on t. Close is split-adjusted by Yahoo: undo later splits for the price traded on t. Decisions on close t execute at close t+1.",
+      "legacy_status": "active",
+      "requirement": "D2",
+      "layer": [
+        "L0",
+        "L1",
+        "L2",
+        "L5"
+      ],
+      "pit_rule": "Exact final session, quote vintage, receipt and split lineage at cutoff. ETFs from 2013 and SIP from 2016-01-04.",
+      "history_from": "2015-01-01",
+      "coverage_gate": "Joint dated identity and usable prices >=98% of each full equity subtotal plus complete required benchmark windows.",
+      "coverage_measured": "1231 files. See prices and nport_session_compatible_n_pct.",
+      "coverage_evidence_sha256": "0a4688bb18e639bd785a08ef4d90c274e860a177efaa2b14a0236989767348dd",
+      "status": "BLOCKED"
     },
     {
       "id": "fred_macro",
@@ -75,10 +129,20 @@
       "license": "per series: public (U.S. government) or private (third party)",
       "storage": "public/macro_fred/<id>.csv for public series; PRIVATE/macro_fred/<id>.csv otherwise",
       "collector": "collectors/fred_macro.py",
-      "pit_rule": "Daily market series: date + 1 business day. Weekly claims: Thursday release for the prior week. Monthly CPI/payrolls: about 2-6 weeks after the month and revised: use with lag or ALFRED vintages. ICE spreads on FRED only cover the last 3 years: use HYG/IEF and LQD/IEF price ratios for history.",
       "coverage": "33 series",
       "schedule": "daily 08:00 KST; weekly series Friday; monthly series after release",
-      "status": "active"
+      "legacy_pit_rule": "Daily market series: date + 1 business day. Weekly claims: Thursday release for the prior week. Monthly CPI/payrolls: about 2-6 weeks after the month and revised: use with lag or ALFRED vintages. ICE spreads on FRED only cover the last 3 years: use HYG/IEF and LQD/IEF price ratios for history.",
+      "legacy_status": "active",
+      "requirement": "D10",
+      "layer": [
+        "L5"
+      ],
+      "pit_rule": "Use release time and original vintage, linked execution required. Monitoring only.",
+      "history_from": "2013-01-01",
+      "coverage_gate": "Verified catalog, execution and reports for the exact generation.",
+      "coverage_measured": "24 public CSV files. Current revisions only.",
+      "coverage_evidence_sha256": "0a4688bb18e639bd785a08ef4d90c274e860a177efaa2b14a0236989767348dd",
+      "status": "BLOCKED"
     }
   ],
   "existing_system_datasets": [
@@ -86,55 +150,162 @@
       "id": "sec_companyfacts_bulk",
       "where": "Drive data_raw/free/sec/companyfacts.zip",
       "collector": "free_data_daily_update workflow (sec_companyfacts=true)",
-      "status": "stale: 2026-06-16 snapshot (DATA_AUDIT_20261206)",
-      "pit_rule": "use the filed date of each fact"
+      "legacy_pit_rule": "use the filed date of each fact",
+      "legacy_status": "stale: 2026-06-16 snapshot (DATA_AUDIT_20261206)",
+      "requirement": "D4",
+      "layer": [
+        "L2"
+      ],
+      "pit_rule": "Join the accession by acceptance and actual availability. Restatements start at their own acceptance.",
+      "history_from": "2014-01-01",
+      "coverage_gate": "Annual comparison and original accession must be available at signal.",
+      "coverage_measured": "19922 ZIP members. Latest member date 2026-06-15.",
+      "coverage_evidence_sha256": "0a4688bb18e639bd785a08ef4d90c274e860a177efaa2b14a0236989767348dd",
+      "status": "PARTIAL"
     },
     {
       "id": "sec_fsds_quarterly",
       "where": "Drive cache_fsds",
-      "status": "through 2026q1"
+      "legacy_status": "through 2026q1",
+      "requirement": "D4",
+      "layer": [
+        "L2"
+      ],
+      "pit_rule": "Join the accession by acceptance and actual availability. Restatements start at their own acceptance.",
+      "history_from": "2014-01-01",
+      "coverage_gate": "Annual comparison and original accession must be available at signal.",
+      "coverage_measured": "44 archive names, 2015Q2 to 2026Q1. Latest archive opened.",
+      "coverage_evidence_sha256": "0a4688bb18e639bd785a08ef4d90c274e860a177efaa2b14a0236989767348dd",
+      "status": "PARTIAL"
     },
     {
       "id": "sec_form4_insider",
       "where": "Drive",
       "collector": "sec_form4_daily_refresh workflow",
-      "status": "current (12/05)"
+      "legacy_status": "current (12/05)",
+      "requirement": "D6",
+      "layer": [
+        "L2"
+      ],
+      "pit_rule": "Use Form 4 acceptance and receipt, including amendment time.",
+      "history_from": "2015-01-01",
+      "coverage_gate": "Verified transaction class, owner and accession per event.",
+      "coverage_measured": "223116 transaction rows. See form4.",
+      "coverage_evidence_sha256": "0a4688bb18e639bd785a08ef4d90c274e860a177efaa2b14a0236989767348dd",
+      "status": "PARTIAL"
     },
     {
       "id": "sec_13f",
       "where": "Drive",
-      "status": "partial; 2026Q3 parse coverage 14.7%"
+      "legacy_status": "partial; 2026Q3 parse coverage 14.7%",
+      "requirement": "D7",
+      "layer": [
+        "L2"
+      ],
+      "pit_rule": "Use 13F acceptance and receipt, never quarter end plus a fixed lag.",
+      "history_from": "2015-01-01",
+      "coverage_gate": "Selected manager coverage >=80%, per filing mapped rows >=20% and value >=50%.",
+      "coverage_measured": "2026Q3 mapped manager gate 5/34. See 13f.",
+      "coverage_evidence_sha256": "0a4688bb18e639bd785a08ef4d90c274e860a177efaa2b14a0236989767348dd",
+      "status": "BLOCKED"
     },
     {
       "id": "etf_nport_holdings_multi",
       "where": "Drive",
       "collector": "tools/build_etf_nport_history.py (PR #876 fixes)",
-      "status": "current (12/02)"
+      "legacy_status": "current (12/02)",
+      "requirement": "D11",
+      "layer": [
+        "L2",
+        "L4"
+      ],
+      "pit_rule": "Dated classifications and trailing observations available by the signal.",
+      "history_from": "2013-01-01",
+      "coverage_gate": "Frozen 20 ETF set, >=120 returns and >=100 common observations.",
+      "coverage_measured": "2782 holdings rows. Exposure inputs still incomplete.",
+      "coverage_evidence_sha256": "0a4688bb18e639bd785a08ef4d90c274e860a177efaa2b14a0236989767348dd",
+      "status": "PARTIAL"
     },
     {
       "id": "earnings_estimates",
       "where": "Drive",
-      "status": "broken since 10/29; no point-in-time history before collection began"
+      "legacy_status": "broken since 10/29; no point-in-time history before collection began",
+      "requirement": "D9",
+      "layer": [
+        "L2"
+      ],
+      "pit_rule": "Forward snapshots only. No reconstruction before first receipt.",
+      "history_from": "2015-01-01",
+      "coverage_gate": "Historical training excluded pending licensed as-of vintages.",
+      "coverage_measured": "698 flagged rows of 4677. Forward only.",
+      "coverage_evidence_sha256": "0a4688bb18e639bd785a08ef4d90c274e860a177efaa2b14a0236989767348dd",
+      "status": "BLOCKED"
     },
     {
       "id": "a4_primary_macro",
       "where": "Drive research/macro_technical_evidence/v1",
-      "status": "daily to 12/05; hash blobs, not engine tables"
+      "legacy_status": "daily to 12/05; hash blobs, not engine tables",
+      "requirement": "D10",
+      "layer": [
+        "L5"
+      ],
+      "pit_rule": "Use release time and original vintage, linked execution required. Monitoring only.",
+      "history_from": "2013-01-01",
+      "coverage_gate": "Verified catalog, execution and reports for the exact generation.",
+      "coverage_measured": null,
+      "coverage_evidence_sha256": "0a4688bb18e639bd785a08ef4d90c274e860a177efaa2b14a0236989767348dd",
+      "status": "BLOCKED"
     },
     {
       "id": "alfred_long_history",
       "where": "Drive long-history-v1",
-      "status": "partial"
+      "legacy_status": "partial",
+      "requirement": "D10",
+      "layer": [
+        "L5"
+      ],
+      "pit_rule": "Use release time and original vintage, linked execution required. Monitoring only.",
+      "history_from": "2013-01-01",
+      "coverage_gate": "Verified catalog, execution and reports for the exact generation.",
+      "coverage_measured": "No matching execution in generation 49.",
+      "coverage_evidence_sha256": "0a4688bb18e639bd785a08ef4d90c274e860a177efaa2b14a0236989767348dd",
+      "status": "BLOCKED"
     },
     {
       "id": "alpaca_sip_managed_ohlcv",
       "where": "Drive",
-      "status": "80 ledger names; gated by Source approval"
+      "legacy_status": "80 ledger names; gated by Source approval",
+      "requirement": "D2",
+      "layer": [
+        "L0",
+        "L1",
+        "L2",
+        "L5"
+      ],
+      "pit_rule": "Exact final session, quote vintage, receipt and split lineage at cutoff. ETFs from 2013 and SIP from 2016-01-04.",
+      "history_from": "2015-01-01",
+      "coverage_gate": "Joint dated identity and usable prices >=98% of each full equity subtotal plus complete required benchmark windows.",
+      "coverage_measured": null,
+      "coverage_evidence_sha256": "0a4688bb18e639bd785a08ef4d90c274e860a177efaa2b14a0236989767348dd",
+      "status": "BLOCKED"
     },
     {
       "id": "legacy_price_cache",
       "where": "Drive cache_prices",
-      "status": "993 tickers from 2016, common end 2026-07-02, no delisted names"
+      "legacy_status": "993 tickers from 2016, common end 2026-07-02, no delisted names",
+      "requirement": "D2",
+      "layer": [
+        "L0",
+        "L1",
+        "L2",
+        "L5"
+      ],
+      "pit_rule": "Exact final session, quote vintage, receipt and split lineage at cutoff. ETFs from 2013 and SIP from 2016-01-04.",
+      "history_from": "2015-01-01",
+      "coverage_gate": "Joint dated identity and usable prices >=98% of each full equity subtotal plus complete required benchmark windows.",
+      "coverage_measured": null,
+      "coverage_evidence_sha256": "0a4688bb18e639bd785a08ef4d90c274e860a177efaa2b14a0236989767348dd",
+      "status": "BLOCKED"
     }
   ],
   "wanted_next": [
@@ -142,37 +313,277 @@
       "id": "sec_8k_earnings_dates",
       "what": "Point-in-time earnings release dates from 8-K Item 2.02 in data.sec.gov submissions JSON",
       "cost": "free",
-      "priority": 1
+      "priority": 1,
+      "requirement": "D5",
+      "layer": [
+        "L2"
+      ],
+      "pit_rule": "Item 2.02 acceptance, never the fiscal period. Public earnings time needs separate proof.",
+      "history_from": "2015-01-01",
+      "coverage_gate": "Exact source clock and item for every included event.",
+      "coverage_measured": "0 8-K forms in the inspected index.",
+      "coverage_evidence_sha256": "0a4688bb18e639bd785a08ef4d90c274e860a177efaa2b14a0236989767348dd",
+      "status": "BLOCKED"
     },
     {
       "id": "sec_companyfacts_pit_panel",
       "what": "Quarterly fundamentals keyed by filed date (refresh companyfacts first)",
       "cost": "free",
-      "priority": 1
+      "priority": 1,
+      "requirement": "D4",
+      "layer": [
+        "L2"
+      ],
+      "pit_rule": "Join the accession by acceptance and actual availability. Restatements start at their own acceptance.",
+      "history_from": "2014-01-01",
+      "coverage_gate": "Annual comparison and original accession must be available at signal.",
+      "coverage_measured": null,
+      "coverage_evidence_sha256": "0a4688bb18e639bd785a08ef4d90c274e860a177efaa2b14a0236989767348dd",
+      "status": "BLOCKED"
     },
     {
       "id": "finra_short_interest",
       "what": "Bi-monthly short interest",
       "cost": "free",
-      "priority": 2
+      "priority": 2,
+      "requirement": "D8",
+      "layer": [
+        "L2"
+      ],
+      "pit_rule": "Use dissemination and receipt, never settlement date alone.",
+      "history_from": "2015-01-01",
+      "coverage_gate": "Dated short interest and dated denominator.",
+      "coverage_measured": null,
+      "coverage_evidence_sha256": "0a4688bb18e639bd785a08ef4d90c274e860a177efaa2b14a0236989767348dd",
+      "status": "BLOCKED"
     },
     {
       "id": "cftc_cot",
       "what": "Futures positioning (S&P, Nasdaq, Treasuries)",
       "cost": "free",
-      "priority": 3
+      "priority": 3,
+      "requirement": "D10",
+      "layer": [
+        "L5"
+      ],
+      "pit_rule": "Use release time and original vintage, linked execution required. Monitoring only.",
+      "history_from": "2013-01-01",
+      "coverage_gate": "Verified catalog, execution and reports for the exact generation.",
+      "coverage_measured": null,
+      "coverage_evidence_sha256": "0a4688bb18e639bd785a08ef4d90c274e860a177efaa2b14a0236989767348dd",
+      "status": "BLOCKED"
     },
     {
       "id": "delisted_prices",
       "what": "Survivorship-free daily prices for delisted issuers",
       "cost": "paid (about USD 20-50 per month: EODHD, Norgate, Nasdaq Data Link/Sharadar)",
-      "priority": 1
+      "priority": 1,
+      "requirement": "D3",
+      "layer": [
+        "L0",
+        "L1"
+      ],
+      "pit_rule": "Versioned issuer and security interval plus announcement, effective and settlement clocks.",
+      "history_from": "2015-01-01",
+      "coverage_gate": "All affected exits resolved with reviewed proceeds and original prices.",
+      "coverage_measured": null,
+      "coverage_evidence_sha256": "0a4688bb18e639bd785a08ef4d90c274e860a177efaa2b14a0236989767348dd",
+      "status": "BLOCKED"
     },
     {
       "id": "pit_estimates",
       "what": "Historical consensus EPS/revenue estimates as of each date",
       "cost": "paid; free path is forward collection only",
-      "priority": 2
+      "priority": 2,
+      "requirement": "D9",
+      "layer": [
+        "L2"
+      ],
+      "pit_rule": "Forward snapshots only. No reconstruction before first receipt.",
+      "history_from": "2015-01-01",
+      "coverage_gate": "Historical training excluded pending licensed as-of vintages.",
+      "coverage_measured": null,
+      "coverage_evidence_sha256": "0a4688bb18e639bd785a08ef4d90c274e860a177efaa2b14a0236989767348dd",
+      "status": "BLOCKED"
+    }
+  ],
+  "purpose": "INVENTORY_ONLY",
+  "eligible_for_training": false,
+  "coverage_evidence": "docs/learning_coverage_20261210.json",
+  "learning_requirements": [
+    {
+      "id": "D1",
+      "layer": [
+        "L0"
+      ],
+      "pit_rule": "First NYSE session after filing acceptance. Keep the March 2019 vintage until the first September filing is usable.",
+      "history_from": "2015-12-31",
+      "coverage_gate": "Every quarter >=98% of all equity value with both dated identity and usable prices on the same rows.",
+      "coverage_measured": "legacy_rows_candidate_pct_quote_proxy_pct",
+      "coverage_evidence_sha256": "0a4688bb18e639bd785a08ef4d90c274e860a177efaa2b14a0236989767348dd",
+      "status": "PARTIAL"
+    },
+    {
+      "id": "D2",
+      "layer": [
+        "L0",
+        "L1",
+        "L2",
+        "L5"
+      ],
+      "pit_rule": "Exact final session, quote vintage, receipt and split lineage at cutoff. ETFs from 2013 and SIP from 2016-01-04.",
+      "history_from": "2015-01-01",
+      "coverage_gate": "Joint dated identity and usable prices >=98% of each full equity subtotal plus complete required benchmark windows.",
+      "coverage_measured": "nport_session_compatible_n_pct",
+      "coverage_evidence_sha256": "0a4688bb18e639bd785a08ef4d90c274e860a177efaa2b14a0236989767348dd",
+      "status": "BLOCKED"
+    },
+    {
+      "id": "D3",
+      "layer": [
+        "L0",
+        "L1"
+      ],
+      "pit_rule": "Versioned issuer and security interval plus announcement, effective and settlement clocks.",
+      "history_from": "2015-01-01",
+      "coverage_gate": "All affected exits resolved with reviewed proceeds and original prices.",
+      "coverage_measured": "exit_leads_total",
+      "coverage_evidence_sha256": "0a4688bb18e639bd785a08ef4d90c274e860a177efaa2b14a0236989767348dd",
+      "status": "BLOCKED"
+    },
+    {
+      "id": "D4",
+      "layer": [
+        "L2"
+      ],
+      "pit_rule": "Join the accession by acceptance and actual availability. Restatements start at their own acceptance.",
+      "history_from": "2014-01-01",
+      "coverage_gate": "Annual comparison and original accession must be available at signal.",
+      "coverage_measured": "bulk_members_latest_zip_date",
+      "coverage_evidence_sha256": "0a4688bb18e639bd785a08ef4d90c274e860a177efaa2b14a0236989767348dd",
+      "status": "PARTIAL"
+    },
+    {
+      "id": "D5",
+      "layer": [
+        "L2"
+      ],
+      "pit_rule": "Item 2.02 acceptance, never the fiscal period. Public earnings time needs separate proof.",
+      "history_from": "2015-01-01",
+      "coverage_gate": "Exact source clock and item for every included event.",
+      "coverage_measured": "index_rows_8k_item202_verified",
+      "coverage_evidence_sha256": "0a4688bb18e639bd785a08ef4d90c274e860a177efaa2b14a0236989767348dd",
+      "status": "BLOCKED"
+    },
+    {
+      "id": "D6",
+      "layer": [
+        "L2"
+      ],
+      "pit_rule": "Use Form 4 acceptance and receipt, including amendment time.",
+      "history_from": "2015-01-01",
+      "coverage_gate": "Verified transaction class, owner and accession per event.",
+      "coverage_measured": "form4",
+      "coverage_evidence_sha256": "0a4688bb18e639bd785a08ef4d90c274e860a177efaa2b14a0236989767348dd",
+      "status": "PARTIAL"
+    },
+    {
+      "id": "D7",
+      "layer": [
+        "L2"
+      ],
+      "pit_rule": "Use 13F acceptance and receipt, never quarter end plus a fixed lag.",
+      "history_from": "2015-01-01",
+      "coverage_gate": "Selected manager coverage >=80%, per filing mapped rows >=20% and value >=50%.",
+      "coverage_measured": "13f",
+      "coverage_evidence_sha256": "0a4688bb18e639bd785a08ef4d90c274e860a177efaa2b14a0236989767348dd",
+      "status": "BLOCKED"
+    },
+    {
+      "id": "D8",
+      "layer": [
+        "L2"
+      ],
+      "pit_rule": "Use dissemination and receipt, never settlement date alone.",
+      "history_from": "2015-01-01",
+      "coverage_gate": "Dated short interest and dated denominator.",
+      "coverage_measured": null,
+      "coverage_evidence_sha256": "0a4688bb18e639bd785a08ef4d90c274e860a177efaa2b14a0236989767348dd",
+      "status": "BLOCKED"
+    },
+    {
+      "id": "D9",
+      "layer": [
+        "L2"
+      ],
+      "pit_rule": "Forward snapshots only. No reconstruction before first receipt.",
+      "history_from": "2015-01-01",
+      "coverage_gate": "Historical training excluded pending licensed as-of vintages.",
+      "coverage_measured": "estimates",
+      "coverage_evidence_sha256": "0a4688bb18e639bd785a08ef4d90c274e860a177efaa2b14a0236989767348dd",
+      "status": "BLOCKED"
+    },
+    {
+      "id": "D10",
+      "layer": [
+        "L5"
+      ],
+      "pit_rule": "Use release time and original vintage, linked execution required. Monitoring only.",
+      "history_from": "2013-01-01",
+      "coverage_gate": "Verified catalog, execution and reports for the exact generation.",
+      "coverage_measured": "lake",
+      "coverage_evidence_sha256": "0a4688bb18e639bd785a08ef4d90c274e860a177efaa2b14a0236989767348dd",
+      "status": "BLOCKED"
+    },
+    {
+      "id": "D11",
+      "layer": [
+        "L2",
+        "L4"
+      ],
+      "pit_rule": "Dated classifications and trailing observations available by the signal.",
+      "history_from": "2013-01-01",
+      "coverage_gate": "Frozen 20 ETF set, >=120 returns and >=100 common observations.",
+      "coverage_measured": "profiles_with_sic_total",
+      "coverage_evidence_sha256": "0a4688bb18e639bd785a08ef4d90c274e860a177efaa2b14a0236989767348dd",
+      "status": "PARTIAL"
+    },
+    {
+      "id": "D12",
+      "layer": [
+        "L4",
+        "L6"
+      ],
+      "pit_rule": "Estimate trailing dollar volume before orders. Separate execution-day outcomes.",
+      "history_from": "2015-01-01",
+      "coverage_gate": "Positive matched raw price and volume, consistent split units and frozen fees.",
+      "coverage_measured": "prices",
+      "coverage_evidence_sha256": "0a4688bb18e639bd785a08ef4d90c274e860a177efaa2b14a0236989767348dd",
+      "status": "PARTIAL"
+    },
+    {
+      "id": "D13",
+      "layer": [
+        "L6"
+      ],
+      "pit_rule": "Forward only from approved inception. Consume only accepted durable heads.",
+      "history_from": null,
+      "coverage_gate": "Reconciled whole shares, cash, rejects, costs and next-close fills.",
+      "coverage_measured": "paper_manifest_dates",
+      "coverage_evidence_sha256": "0a4688bb18e639bd785a08ef4d90c274e860a177efaa2b14a0236989767348dd",
+      "status": "BLOCKED"
+    },
+    {
+      "id": "D14",
+      "layer": [
+        "L6"
+      ],
+      "pit_rule": "Append from registration. Freeze hash before outcome access.",
+      "history_from": null,
+      "coverage_gate": "Unique experiment, source hash, commit, verdict and family trial count.",
+      "coverage_measured": "inventory_and_exclusions",
+      "coverage_evidence_sha256": "0a4688bb18e639bd785a08ef4d90c274e860a177efaa2b14a0236989767348dd",
+      "status": "PARTIAL"
     }
   ]
 }
