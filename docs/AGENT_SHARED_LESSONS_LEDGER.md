@@ -12995,3 +12995,6 @@ price grid and cannot establish future suspensions.
 - A6 found two SEC audit defects. Read the ZIP from the exact bytes
   verified by SHA-256. Validate logical quoted TSV row widths before
   parsing numeric values so a missing delimiter cannot become a blank.
+- Register a new PR smoke in the A6 proof inventory with its reader and
+  direct parser. Update the independent count and byte-mutation fixtures
+  together. A passing standalone smoke cannot verify packet invalidation.
