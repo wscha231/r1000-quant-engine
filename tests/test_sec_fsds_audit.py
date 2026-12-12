@@ -4,6 +4,7 @@ from pathlib import Path
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 import zipfile
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -19,7 +20,7 @@ class TestArchive(unittest.TestCase):
         self.file = Path(holder.name) / "2025q2.zip"
 
     def make(self, *, period="20250331", orphan=False, duplicate=False, bad_number=False,
-             early="2025-03-31 18:03:42.0", posted="20250401"):
+             early="2025-03-31 18:03:42.0", posted="20250401", truncated=False, quoted=False):
         forms = [("10-Q", period, "2025-05-01 14:05:36.0", "20250501"),
                  ("10-K/A", "20241231", early, posted),
                  ("486BPOS", "", "2025-05-02 19:23:45.0", "20250502")]
@@ -31,7 +32,9 @@ class TestArchive(unittest.TestCase):
             if orphan and not i:
                 key = "0000000001-25-999999"
             value = "inf" if bad_number and not i else "4"
-            num += f"{key}\tAssets\t20250331\t0\tUSD\t{value}\n"
+            tag = '"Total\tAssets"' if quoted else "Assets"
+            tail = "" if truncated and not i else "\t" + value
+            num += f"{key}\t{tag}\t20250331\t0\tUSD{tail}\n"
         if duplicate:
             sub += sub.splitlines(keepends=True)[-1]
         with zipfile.ZipFile(self.file, "w") as z:
@@ -60,6 +63,43 @@ class TestArchive(unittest.TestCase):
         self.make()
         with self.assertRaisesRegex(PreparationError, "source_identity"):
             audit(self.file, "a" * 64)
+
+    def test_truncated_row_is_not_an_empty_field(self):
+        digest = self.make(truncated=True)
+        with self.assertRaisesRegex(PreparationError, "table_row_shape"):
+            audit(self.file, digest)
+
+    def test_quoted_tabs_and_newlines_are_one_field(self):
+        import io
+        from research.sec_fsds_audit import _records
+        raw = b'one\t"embedded\ttab\nand a ""quote"""\r\n'
+        self.assertEqual(list(_records(io.BytesIO(raw))),
+                         [(["one", 'embedded\ttab\nand a "quote"'], raw)])
+        self.assertEqual(audit(self.file, self.make(quoted=True))["all_numeric"], 3)
+
+    def test_reader_uses_checked_image_if_path_changes(self):
+        self.make(orphan=True)
+        replacement = self.file.read_bytes()
+        digest = self.make()
+        original = self.file.read_bytes()
+        opener = zipfile.ZipFile
+        observed = []
+
+        def open_archive(source, *args, **kwargs):
+            if observed:
+                return opener(source, *args, **kwargs)
+            observed.append(True)
+            self.file.write_bytes(replacement)
+            try:
+                return opener(source, *args, **kwargs)
+            finally:
+                self.file.write_bytes(original)
+
+        with patch("research.sec_fsds_audit.zipfile.ZipFile", side_effect=open_archive):
+            result = audit(self.file, digest)
+        self.assertEqual(observed, [True])
+        self.assertEqual(result["all_numeric"], 3)
+        self.assertEqual(sha(self.file), digest)
 
     def test_scope_is_not_an_error_bypass(self):
         for opts in (dict(period=""), dict(period="20250230"), dict(duplicate=True),

@@ -12992,3 +12992,6 @@ price grid and cannot establish future suspensions.
   A successful audit grants no PIT, cache, training or deployment authority.
   For diluted EPS, distinguish the FSDS USD tag convention from Companyfacts
   USD/shares. A mismatched unit filter can erase all per-share evidence.
+- A6 found two SEC audit defects. Read the ZIP from the exact bytes
+  verified by SHA-256. Validate logical quoted TSV row widths before
+  parsing numeric values so a missing delimiter cannot become a blank.

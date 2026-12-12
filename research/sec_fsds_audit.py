@@ -9,7 +9,10 @@ from __future__ import annotations
 
 import argparse
 from collections import Counter
+import csv
 from datetime import datetime, timezone
+import hashlib
+import io
 import json
 from pathlib import Path
 import re
@@ -37,14 +40,14 @@ def _date(text, fmt):
 
 
 def _submissions(stream, requested, now):
-    header = next(stream).rstrip(b"\r\n").split(b"\t")
+    records = _records(stream)
+    header, _ = next(records)
     require(len(header) == len(set(header)), "duplicate_fields")
-    indexes = [header.index(k) for k in (b"adsh", b"form", b"filed", b"accepted", b"period")]
+    indexes = [header.index(k) for k in ("adsh", "form", "filed", "accepted", "period")]
     rows, excluded, inverted = {}, Counter(), 0
-    for line in stream:
-        fields = line.rstrip(b"\r\n").split(b"\t")
+    for fields, _ in records:
         require(len(fields) == len(header), "submission_shape")
-        key, form, filed, accepted, period = (fields[i] for i in indexes)
+        key, form, filed, accepted, period = (fields[i].encode("ascii") for i in indexes)
         require(re.fullmatch(rb"\d{10}-\d{2}-\d{6}", key) and key not in rows, "invalid_accession")
         posted = _date(filed.decode("ascii"), "%Y%m%d")
         require(_quarter(posted) == requested and posted.date() <= now.date(), "filing_quarter")
@@ -64,14 +67,33 @@ def _submissions(stream, requested, now):
     return rows, excluded, inverted
 
 
+def _records(stream):
+    """Validate complete logical TSV records, preserving original bytes for the reader."""
+    physical = []
+
+    def lines():
+        for raw in stream:
+            physical.append(raw)
+            yield raw.decode("utf-8")
+
+    try:
+        for fields in csv.reader(lines(), delimiter="\t", strict=True):
+            raw = b"".join(physical)
+            physical.clear()
+            yield fields, raw
+    except csv.Error as exc:
+        raise ValueError("invalid_tsv") from exc
+
+
 def _copy(stream, tables, rows, counts):
-    header = next(stream)
-    columns = header.rstrip(b"\r\n").split(b"\t")
-    require(columns[0] == b"adsh" and len(columns) == len(set(columns)), "unexpected_table_header")
+    records = _records(stream)
+    columns, header = next(records)
+    require(columns and columns[0] == "adsh" and len(columns) == len(set(columns)), "unexpected_table_header")
     for target in tables.values():
         target.write(header)
-    for line in stream:
-        key = line.split(b"\t", 1)[0]
+    for fields, line in records:
+        require(len(fields) == len(columns), "table_row_shape")
+        key = fields[0].encode("ascii")
         require(key in rows, "orphan_accession")
         q = rows[key]
         counts[q] += 1
@@ -84,13 +106,16 @@ def audit(path, digest):
 
     path = regular_path(path)
     match = re.fullmatch(r"(\d{4})q([1-4])\.zip", path.name)
-    require(match and sha(path) == digest, "source_identity")
+    require(match and re.fullmatch(r"[0-9a-f]{64}", digest), "source_identity")
+    # The ZIP reader must consume exactly the bytes whose digest we checked.
+    snapshot = path.read_bytes()
+    require(hashlib.sha256(snapshot).hexdigest() == digest, "source_identity")
     year, quarter = map(int, match.groups())
     requested = year * 4 + quarter - 1
     now = datetime.now(timezone.utc)
     parts = []
     totals = {}
-    with tempfile.TemporaryDirectory() as scratch, zipfile.ZipFile(path) as original:
+    with tempfile.TemporaryDirectory() as scratch, zipfile.ZipFile(io.BytesIO(snapshot)) as original:
         names = original.namelist()
         require(len(set(names)) == len(names) and {"sub.txt", "num.txt"} <= set(names), "source_members")
         require(original.testzip() is None, "source_crc")
