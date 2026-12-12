@@ -312,12 +312,20 @@ class RcloneTransport:
                       "--cutoff-mode", "HARD")
 
     def read_pack_batch(self, hashes, observation):
+        return self._read_history_files(PACK_PREFIX, hashes, observation)
+
+    def read_chain_batch(self, folder, hashes):
+        """Stage only immutable Lake metadata in a fresh bounded directory."""
+        require(folder in ("commits", "catalogs"), "history_metadata_scope")
+        return self._read_history_files("long-history-v1/" + folder, hashes, {})
+
+    def _read_history_files(self, prefix, hashes, observation):
         def copy_group(names, stage, counts):
             listing = stage.parent / 'packs.txt'
             listing.write_text('\n'.join(names) + '\n', encoding='ascii')
             counts['subprocess_attempts'] += 1
             # Match the existing bounded copy path; no additional Python retry.
-            self.call('copy', self.path(PACK_PREFIX), stage,
+            self.call('copy', self.path(prefix), stage,
                       '--files-from-raw', listing, '--immutable', '--checksum',
                       '--transfers', str(PACK_BATCH_FILES), '--checkers', str(PACK_BATCH_FILES),
                       '--max-transfer', '80M', '--cutoff-mode', 'HARD')

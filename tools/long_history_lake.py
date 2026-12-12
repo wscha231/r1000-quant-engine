@@ -745,6 +745,7 @@ class HybridTransport(RcloneTransport):
     # Keep the original per-pack verification path. The batch subprocess bypasses
     # call(), so it is not silently exempted from the opt-in reservation meter.
     read_pack_batch=None
+    read_chain_batch=None
     def __init__(self, remote, budget):
         self.hybrid_budget=budget
         super().__init__(remote)
@@ -1237,21 +1238,51 @@ class Lake:
             phase_counts['application_bytes']=len(raw)
         return raw
 
+    def _chain_objects(self, folder, hashes):
+        # One fresh stage per group. Do not reuse another restore's validation.
+        batch=getattr(self.transport,'read_chain_batch',None)
+        if not callable(batch):
+            for sha in hashes:
+                yield sha,json.loads(self.read_hash(folder,sha))
+            return
+        for offset in range(0,len(hashes),PACK_BATCH_FILES):
+            group=hashes[offset:offset+PACK_BATCH_FILES]
+            require(all(type(h) is str and re.fullmatch('[a-f0-9]{64}',h)
+                        for h in group),'hash_identity')
+            with _history_phase('REMOTE_HASH_READ') as counts:
+                with batch(folder,group) as stage:
+                    values=[]
+                    size=0
+                    for sha in group:
+                        raw=checked_bytes(stage/sha)
+                        require(digest(raw)==sha,'remote_hash')
+                        size+=len(raw)
+                        values.append((sha,json.loads(raw)))
+                    counts['application_bytes']=size
+            yield from values
+
     def restore_catalog(self):
         with _history_phase('COMMIT_INVENTORY') as phase_counts:
             names=self.transport.names(f'{PREFIX}/commits')
             phase_counts['commits']=len(names)
         require(len(names)==len(set(names)) and len(names)<=20000,'commit_inventory')
-        entries={n:json.loads(self.read_hash('commits',n)) for n in names}
+        entries=dict(self._chain_objects('commits',list(names)))
         parent=None; generation=0; last=None
         pack_dependencies={}
+        chain=[]
         while entries:
             following=[(s,v) for s,v in entries.items() if v.get('parent')==parent]
             require(len(following)==1,'catalog_fork_or_broken_chain')
             parent,last=following[0]
             generation+=1
             require(last.get('generation')==generation and last.get('schema')=='long-history-commit-v1','commit_schema')
-            catalog=json.loads(self.read_hash('catalogs',last['catalog']))
+            chain.append(last['catalog'])
+            del entries[parent]
+        if chain and callable(getattr(self.transport,'read_chain_batch',None)):
+            inventory=self.transport.names(f'{PREFIX}/catalogs')
+            require(len(inventory)==len(set(inventory)) and len(inventory)<=20000
+                    and set(chain).issubset(inventory),'catalog_inventory')
+        for generation,(_,catalog) in enumerate(self._chain_objects('catalogs',chain),1):
             require(catalog.get('schema')==SCHEMA and catalog.get('generation')==generation,'catalog_schema')
             require(catalog.get('eligible_for_selector') is False,'research_only')
             for dataset in catalog['datasets'].values():
@@ -1263,7 +1294,6 @@ class Lake:
                 require(isinstance(obj,str) and re.fullmatch(r'[a-f0-9]{64}',obj),'hash_identity')
                 require(isinstance(pack_id,str) and re.fullmatch(r'[a-f0-9]{64}',pack_id),'hash_identity')
                 pack_dependencies.setdefault(pack_id,set()).add(obj)
-            del entries[parent]
         if last is None:
             return None,dict(schema=SCHEMA,generation=0,datasets={},locations={},eligible_for_selector=False)
         self.verify_pack_dependencies(pack_dependencies)

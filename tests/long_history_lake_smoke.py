@@ -1810,7 +1810,9 @@ class HistoryTest(unittest.TestCase):
             remote.inventories.append(prefix)
             return self.t.names(prefix)
         def call(*args):
-            self.assertEqual(args[0:2],('copy','gdrive:'+PREFIX+'/packs'))
+            self.assertEqual(args[0],'copy')
+            self.assertIn(args[1],['gdrive:'+PREFIX+'/'+f for f in ('packs','commits','catalogs')])
+            source=args[1].removeprefix('gdrive:')
             stage=Path(args[2]);remote.stages.append(stage)
             self.assertEqual(list(stage.iterdir()),[])
             listing=Path(args[args.index('--files-from-raw')+1])
@@ -1823,7 +1825,7 @@ class HistoryTest(unittest.TestCase):
                 self.assertEqual(args[args.index(key)+1],value)
             remote.calls.append(tuple(hashes))
             for sha in reversed(hashes):
-                (stage/sha).write_bytes(self.t.read(PREFIX+'/packs/'+sha))
+                (stage/sha).write_bytes(self.t.read(source+'/'+sha))
                 remote.completed.append(sha)
             if fault:fault(stage,hashes)
             return b''
@@ -1852,6 +1854,7 @@ class HistoryTest(unittest.TestCase):
             def read(_,path):return self.t.read(path)
         legacy=Lake(Legacy(),self.root/'legacy')
         transport=self.batch_transport();batched=Lake(transport,self.root/'batched')
+        self.assertEqual(transport.inventories,[PREFIX+'/'+f for f in ('commits','catalogs','packs')])
         self.assertEqual(legacy.parent,batched.parent)
         self.assertEqual(legacy.catalog,batched.catalog)
         self.assertEqual(legacy.get_records('sec/0000000001'),batched.get_records('sec/0000000001'))

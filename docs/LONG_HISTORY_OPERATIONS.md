@@ -265,6 +265,20 @@ a calculation, not an observed network benchmark. Real runtime/bytes must be
 measured before treating the scheduled design as sustainable. Do not optimize
 this by allowing a warm local cache to conceal deleted or corrupt remote packs.
 
+### Commit and catalog reads — 2026-12-12
+
+Each legacy Drive restore lists commits and checks unique catalog availability.
+Immutable metadata is copied in fresh groups of up to four using the bounded
+pack staging primitive, with separate commit and catalog directories. A restore
+checks every SHA and the complete parent chain, generation, research flags and
+pack dependencies. An invalid stage fails the restore without a cache fallback.
+Hybrid transport keeps single-object reads and existing budget reservations.
+Transport implementations without this capability still use single reads.
+At 51 generations this means 26 metadata copy groups plus the additional
+catalog inventory instead of 102 separate object reads. This count excludes
+the commit inventory and pack transfers. It does not measure API requests or
+guarantee a runtime. No scheduler, runtime limit or recovery authorization changes.
+
 ### Fresh verified pack batches — 2026-11-01
 
 Pack dependency restores use fresh, disposable staging for at most four named

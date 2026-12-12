@@ -12964,3 +12964,10 @@ price grid and cannot establish future suspensions.
   original provider IDs and observation times on reused groups. A new grant,
   complete coverage and durable readback are required before A4 can consume it.
   [Source readback](https://github.com/wscha231/r1000-quant-engine/issues/670#issuecomment-7612956958)
+
+- 2026-12-12 — Long-history G51 replay. Group immutable commit and catalog
+  reads within one restore only. Validate exact stage membership and every
+  content hash. Keep publication rechecks independent and the metered hybrid
+  reader on its per-file path. A matching archive with no execution receipt
+  still cannot supply the selector. Measure remote elapsed time separately
+  from local copy counts.
