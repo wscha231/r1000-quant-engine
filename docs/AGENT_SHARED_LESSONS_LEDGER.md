@@ -12965,14 +12965,23 @@ price grid and cannot establish future suspensions.
   complete coverage and durable readback are required before A4 can consume it.
   [Source readback](https://github.com/wscha231/r1000-quant-engine/issues/670#issuecomment-7612956958)
 
+- 2026-12-12 — Long-history G51 replay. Group immutable commit and catalog
+  reads within one restore only. Validate exact stage membership and every
+  content hash. Keep publication rechecks independent and the metered hybrid
+  reader on its per-file path. A matching archive with no execution receipt
+  still cannot supply the selector. Measure remote elapsed time separately
+  from local copy counts. A committed catalog can be briefly absent from
+  listings. Bound retries of known names and explicit transient copy errors.
+  Never retry corrupted stages or reuse a prior stage during recovery.
+
+- 2026-12-12 — Manual catalog CI. A changed history reader invalidates
+  historical reuse positives even when the focused history suite passes.
+  Reconstruct the exact catalog operands in the disposable fixture, check
+  both old and modified bytes and leave live reuse pins unchanged.
+
 - 2026-12-12 — G51 finalization cannot repair a failed required study input.
   Before dispatch, replay the existing ALFRED hold reader on the pinned catalog.
   Across 51 archive generations all 60 checks with an end date ahead of the
   Chicago calendar returned HTTP 400. Keep the unpinned legacy collection on
   one common Central date. This association needs live verification in a new
   generation. Do not relabel stale observations or retry the old finalizer.
-
-- 2026-12-12 — Manual catalog CI. A changed history reader invalidates
-  historical reuse positives even when the focused history suite passes.
-  Reconstruct the exact catalog operands in the disposable fixture, check
-  both old and modified bytes and leave live reuse pins unchanged.
