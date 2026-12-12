@@ -12985,3 +12985,10 @@ price grid and cannot establish future suspensions.
   Chicago calendar returned HTTP 400. Keep the unpinned legacy collection on
   one common Central date. This association needs live verification in a new
   generation. Do not relabel stale observations or retry the old finalizer.
+
+- SEC FSDS quarterly archives can include prior-quarter acceptance times
+  and missing periods outside domestic 10-K/Q forms. Preserve both clocks,
+  partition by acceptance for offline reader audits and report exclusions.
+  A successful audit grants no PIT, cache, training or deployment authority.
+  For diluted EPS, distinguish the FSDS USD tag convention from Companyfacts
+  USD/shares. A mismatched unit filter can erase all per-share evidence.
