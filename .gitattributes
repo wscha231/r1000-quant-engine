@@ -62,3 +62,8 @@ tools/a4_flow_price_inputs.py text eol=lf
 tests/a4_flow_relationships_smoke.py text eol=lf
 tools/a4_price_fallback.py text eol=lf
 tests/a4_price_fallback_smoke.py text eol=lf
+
+# Research intake authenticates these schema bytes verbatim.
+research/control_plane/a2_event_handoff_v1.schema.json text eol=lf
+research/control_plane/candidate_data_queue_v1.schema.json text eol=lf
+research/control_plane/matured_outcome_cohort_v1.schema.json text eol=lf
