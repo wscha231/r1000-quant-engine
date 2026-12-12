@@ -12978,3 +12978,10 @@ price grid and cannot establish future suspensions.
   historical reuse positives even when the focused history suite passes.
   Reconstruct the exact catalog operands in the disposable fixture, check
   both old and modified bytes and leave live reuse pins unchanged.
+
+- 2026-12-12 — G51 finalization cannot repair a failed required study input.
+  Before dispatch, replay the existing ALFRED hold reader on the pinned catalog.
+  Across 51 archive generations all 60 checks with an end date ahead of the
+  Chicago calendar returned HTTP 400. Keep the unpinned legacy collection on
+  one common Central date. This association needs live verification in a new
+  generation. Do not relabel stale observations or retry the old finalizer.
