@@ -10,7 +10,7 @@ SEC companyfacts or revised macro histories as historical point-in-time truth.
 from __future__ import annotations
 
 import argparse
-from contextlib import contextmanager
+from contextlib import contextmanager, ExitStack
 import itertools
 from concurrent.futures import ThreadPoolExecutor
 import copy
@@ -1238,6 +1238,22 @@ class Lake:
             phase_counts['application_bytes']=len(raw)
         return raw
 
+    def _check_catalog_inventory(self, chain):
+        # Every required name comes from a hash-verified commit. Drive listings
+        # can lag a successful publication. Never retry invalid or ambiguous data.
+        for attempt in range(7):
+            try:
+                inventory=self.transport.names(f'{PREFIX}/catalogs')
+            except ValueError as exc:
+                if not (is_safe_transport_failure(str(exc)) and str(exc).endswith(':NOT_FOUND')) or attempt==6:
+                    raise
+            else:
+                require(len(inventory)==len(set(inventory)) and len(inventory)<=20000,'catalog_inventory')
+                if set(chain).issubset(inventory):
+                    return
+                require(attempt<6,'catalog_inventory')
+            time.sleep(2**attempt)
+
     def _chain_objects(self, folder, hashes):
         # One fresh stage per group. Do not reuse another restore's validation.
         batch=getattr(self.transport,'read_chain_batch',None)
@@ -1250,7 +1266,17 @@ class Lake:
             require(all(type(h) is str and re.fullmatch('[a-f0-9]{64}',h)
                         for h in group),'hash_identity')
             with _history_phase('REMOTE_HASH_READ') as counts:
-                with batch(folder,group) as stage:
+                with ExitStack() as stack:
+                    for attempt in range(7):
+                        try:
+                            stage=stack.enter_context(batch(folder,group))
+                            break
+                        except ValueError as exc:
+                            retry=(is_safe_transport_failure(str(exc)) and
+                                   str(exc).endswith((':NOT_FOUND',':RATE_LIMIT')))
+                            if not retry or attempt==6:
+                                raise
+                            time.sleep(2**attempt)
                     values=[]
                     size=0
                     for sha in group:
@@ -1279,9 +1305,7 @@ class Lake:
             chain.append(last['catalog'])
             del entries[parent]
         if chain and callable(getattr(self.transport,'read_chain_batch',None)):
-            inventory=self.transport.names(f'{PREFIX}/catalogs')
-            require(len(inventory)==len(set(inventory)) and len(inventory)<=20000
-                    and set(chain).issubset(inventory),'catalog_inventory')
+            self._check_catalog_inventory(chain)
         for generation,(_,catalog) in enumerate(self._chain_objects('catalogs',chain),1):
             require(catalog.get('schema')==SCHEMA and catalog.get('generation')==generation,'catalog_schema')
             require(catalog.get('eligible_for_selector') is False,'research_only')

@@ -274,6 +274,10 @@ checks every SHA and the complete parent chain, generation, research flags and
 pack dependencies. An invalid stage fails the restore without a cache fallback.
 Hybrid transport keeps single-object reads and existing budget reservations.
 Transport implementations without this capability still use single reads.
+For known immutable metadata, allow at most seven attempts for incomplete
+catalog visibility and for explicit copy NOT_FOUND or RATE_LIMIT failures.
+Each copy attempt uses a new empty stage. Never retry a malformed or partial
+stage, a hash mismatch, ambiguity, or cancellation. Pack retries are unchanged.
 At 51 generations this means 26 metadata copy groups plus the additional
 catalog inventory instead of 102 separate object reads. This count excludes
 the commit inventory and pack transfers. It does not measure API requests or

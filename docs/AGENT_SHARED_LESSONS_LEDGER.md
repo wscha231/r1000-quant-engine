@@ -12970,4 +12970,6 @@ price grid and cannot establish future suspensions.
   content hash. Keep publication rechecks independent and the metered hybrid
   reader on its per-file path. A matching archive with no execution receipt
   still cannot supply the selector. Measure remote elapsed time separately
-  from local copy counts.
+  from local copy counts. A committed catalog can be briefly absent from
+  listings. Bound retries of known names and explicit transient copy errors.
+  Never retry corrupted stages or reuse a prior stage during recovery.

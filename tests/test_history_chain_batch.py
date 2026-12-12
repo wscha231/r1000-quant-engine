@@ -3,6 +3,7 @@ import json
 from pathlib import Path
 import tempfile
 import unittest
+from unittest.mock import patch
 
 from tools.long_history_lake import Lake, HybridTransport, RcloneTransport, PREFIX, SCHEMA, digest
 
@@ -53,6 +54,48 @@ class StagedTransport(RcloneTransport):
 
 
 class TestChainBatch(unittest.TestCase):
+    @patch("tools.long_history_lake.time.sleep")
+    def test_delayed_inventory_and_bounded_absence(self, sleep):
+        with tempfile.TemporaryDirectory() as tmp:
+            t = StagedTransport()
+            commits, catalogs = sorted(t.files["commits"]), sorted(t.files["catalogs"])
+            with patch.object(t, "names", side_effect=[commits, catalogs[1:], catalogs]):
+                self.assertEqual(Lake(t, tmp).parent, t.expected)
+            sleep.assert_called_once_with(1)
+            sleep.reset_mock()
+            with patch.object(t, "names", side_effect=[commits] + [catalogs[1:]] * 7):
+                with self.assertRaisesRegex(ValueError, "catalog_inventory"):
+                    Lake(t, tmp)
+            self.assertEqual(sleep.call_count, 6)
+            sleep.reset_mock()
+            with patch.object(t, "names", side_effect=[commits, catalogs * 2]):
+                with self.assertRaisesRegex(ValueError, "catalog_inventory"):
+                    Lake(t, tmp)
+            sleep.assert_not_called()
+
+    @patch("tools.long_history_lake.time.sleep")
+    def test_metadata_only_transport_retries(self, sleep):
+        with tempfile.TemporaryDirectory() as tmp:
+            t = StagedTransport()
+            call = t.call
+            for reason in ("NOT_FOUND", "RATE_LIMIT"):
+                attempts = []
+                def transient(*args):
+                    attempts.append(args[2])
+                    if len(attempts) == 1:
+                        raise ValueError("research_transport_failed:copy:exit_1:" + reason)
+                    return call(*args)
+                with patch.object(t, "call", side_effect=transient):
+                    self.assertEqual(Lake(t, tmp).parent, t.expected)
+                self.assertEqual(len(set(attempts)), 5)
+                self.assertFalse(any(path.exists() for path in attempts))
+            self.assertEqual(sleep.call_count, 2)
+            sleep.reset_mock()
+            with patch.object(t, "call", side_effect=ValueError("research_transport_failed:copy:exit_1:PERMISSION")):
+                with self.assertRaisesRegex(ValueError, "PERMISSION"):
+                    Lake(t, tmp)
+            sleep.assert_not_called()
+
     def test_fresh_and_fail_closed(self):
         with tempfile.TemporaryDirectory() as tmp:
             transport = StagedTransport()
