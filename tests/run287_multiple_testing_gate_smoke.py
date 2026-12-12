@@ -1077,6 +1077,12 @@ def main() -> int:
     test_promotion_overlay_requires_exact_untampered_bundle()
     test_official_promotion_wrapper_ignores_unattested_true_bit()
     test_advanced_state_requires_daily_approved_bundle()
+    # Run the private-NAV adapter's synthetic checks within this registered shard.
+    subprocess.run(
+        [sys.executable, "-B", str(ROOT / "tests" / "clean_v2_nav_diagnostics_smoke.py"), "-v"],
+        cwd=ROOT,
+        check=True,
+    )
     print("run287_multiple_testing_gate_smoke: PASS")
     return 0
 
