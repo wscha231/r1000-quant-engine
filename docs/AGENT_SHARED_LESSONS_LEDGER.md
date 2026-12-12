@@ -12973,3 +12973,8 @@ price grid and cannot establish future suspensions.
   from local copy counts. A committed catalog can be briefly absent from
   listings. Bound retries of known names and explicit transient copy errors.
   Never retry corrupted stages or reuse a prior stage during recovery.
+
+- 2026-12-12 — Manual catalog CI. A changed history reader invalidates
+  historical reuse positives even when the focused history suite passes.
+  Reconstruct the exact catalog operands in the disposable fixture, check
+  both old and modified bytes and leave live reuse pins unchanged.
