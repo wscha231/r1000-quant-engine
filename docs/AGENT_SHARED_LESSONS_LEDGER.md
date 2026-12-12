@@ -12985,3 +12985,16 @@ price grid and cannot establish future suspensions.
   Chicago calendar returned HTTP 400. Keep the unpinned legacy collection on
   one common Central date. This association needs live verification in a new
   generation. Do not relabel stale observations or retry the old finalizer.
+
+- SEC FSDS quarterly archives can include prior-quarter acceptance times
+  and missing periods outside domestic 10-K/Q forms. Preserve both clocks,
+  partition by acceptance for offline reader audits and report exclusions.
+  A successful audit grants no PIT, cache, training or deployment authority.
+  For diluted EPS, distinguish the FSDS USD tag convention from Companyfacts
+  USD/shares. A mismatched unit filter can erase all per-share evidence.
+- A6 found two SEC audit defects. Read the ZIP from the exact bytes
+  verified by SHA-256. Validate logical quoted TSV row widths before
+  parsing numeric values so a missing delimiter cannot become a blank.
+- Register a new PR smoke in the A6 proof inventory with its reader and
+  direct parser. Update the independent count and byte-mutation fixtures
+  together. A passing standalone smoke cannot verify packet invalidation.

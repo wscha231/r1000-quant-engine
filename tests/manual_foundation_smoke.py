@@ -9809,10 +9809,13 @@ class ManualTests(unittest.TestCase):
         # Oracle is the existing runner's actual registry, not the implementation
         # inventory being tested. No runner main/proof procedure is invoked.
         programs = {path for path, _ in registered_validation.DEFAULT_TESTS}
+        programs.update({'research/sec_fsds_audit.py', 'tools/prepare_sec_financial_caches.py'})
         programs.update({'tests/control_plane_agent_contract_smoke.py',
                          'tests/system_state_materializer_smoke.py',
                          'tests/manual_foundation_smoke.py', 'tools/run_pr_validation.py'})
-        self.assertEqual(len(registered_validation.DEFAULT_TESTS), 247)
+        self.assertEqual(len(registered_validation.DEFAULT_TESTS), 248)
+        self.assertEqual(registered_validation.DEFAULT_TESTS.count(
+            ('tests/test_sec_fsds_audit.py', [])), 1)
         self.assertEqual(registered_validation.DEFAULT_TESTS.count(
             ('tests/sec_filing_version_research_smoke.py', [])), 1)
         self.assertIn('tools/sec_filing_version_research.py', manual.A6_FIXED_PROOF_PROGRAMS)
@@ -10320,6 +10323,7 @@ class ManualTests(unittest.TestCase):
     def test_each_registered_a6_program_byte_change_refuses_old_packet(self):
         packet, scope = self.packet('A6_INDEPENDENT_QA')
         programs = {path for path, _ in registered_validation.DEFAULT_TESTS}
+        programs.update({'research/sec_fsds_audit.py', 'tools/prepare_sec_financial_caches.py'})
         programs.update({'tests/control_plane_agent_contract_smoke.py',
                          'tests/system_state_materializer_smoke.py',
                          'tests/manual_foundation_smoke.py', 'tools/run_pr_validation.py',
