@@ -1,5 +1,16 @@
 # Agent Shared Lessons Ledger
 
+### 2026-12-12 — Keep paired turnover diagnostics separate from promotion
+
+- Verify both private NAV hashes, common NYSE sessions, initial capital and
+  matching benchmarks. For a fixed study, use all daily returns for DSR and
+  subtract each book's own control only for the White comparison. Trim the
+  common leading remainder only for equal-length PBO blocks.
+- A candidate can clear its within-book DSR while pooled DSR, family PBO
+  and all White blocks fail. Keep the full experiment history unresolved
+  until earlier selection trials can be aligned. A doubled fee hurdle also
+  changes orders and cannot stand in for accounting on fixed fills.
+
 ### 2026-12-11 — Bind SEC root-form queries to their completion checkpoints
 
 - SEC EFTS interprets a mixed `25,25-NSE,25/A,25-NSE/A` query as root-form

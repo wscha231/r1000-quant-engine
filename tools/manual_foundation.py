@@ -722,6 +722,8 @@ A6_FIXED_PROOF_PROGRAMS = (
     'tests/run287_holding_risk_watch_smoke.py',
     'tests/run287_macro_sidecar_smoke.py',
     'tests/run287_multiple_testing_gate_smoke.py',
+    'tests/clean_v2_nav_diagnostics_smoke.py',
+    'research/clean_v2_nav_diagnostics.py',
     'tests/run287_nasdaq_zeeh_sample_smoke.py',
     'tests/run287_next_scheduled_artifact_gate_smoke.py',
     'tests/run287_next_single_ab_readiness_smoke.py',

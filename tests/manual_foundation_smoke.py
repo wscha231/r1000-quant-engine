@@ -9163,6 +9163,10 @@ class ManualTests(unittest.TestCase):
                          'tests/system_state_materializer_smoke.py',
                          'tests/manual_foundation_smoke.py', 'tools/run_pr_validation.py'})
         self.assertEqual(len(registered_validation.DEFAULT_TESTS), 247)
+        for nav_program in ('tests/clean_v2_nav_diagnostics_smoke.py',
+                            'research/clean_v2_nav_diagnostics.py'):
+            self.assertEqual(manual.A6_FIXED_PROOF_PROGRAMS.count(nav_program), 1)
+            programs.add(nav_program)
         self.assertEqual(registered_validation.DEFAULT_TESTS.count(
             ('tests/sec_filing_version_research_smoke.py', [])), 1)
         self.assertIn('tools/sec_filing_version_research.py', manual.A6_FIXED_PROOF_PROGRAMS)
@@ -9670,6 +9674,8 @@ class ManualTests(unittest.TestCase):
     def test_each_registered_a6_program_byte_change_refuses_old_packet(self):
         packet, scope = self.packet('A6_INDEPENDENT_QA')
         programs = {path for path, _ in registered_validation.DEFAULT_TESTS}
+        programs.update({'tests/clean_v2_nav_diagnostics_smoke.py',
+                         'research/clean_v2_nav_diagnostics.py'})
         programs.update({'tests/control_plane_agent_contract_smoke.py',
                          'tests/system_state_materializer_smoke.py',
                          'tests/manual_foundation_smoke.py', 'tools/run_pr_validation.py',
@@ -9767,7 +9773,8 @@ class ManualTests(unittest.TestCase):
                 target.write_bytes(original)
 
     def test_real_cli_a6_changed_or_omitted_program_returns_blocked_input(self):
-        for name in ('tests/agent_board_smoke.py', 'tests/manual_foundation_smoke.py'):
+        for name in ('tests/agent_board_smoke.py', 'tests/manual_foundation_smoke.py',
+                     'tests/clean_v2_nav_diagnostics_smoke.py', 'research/clean_v2_nav_diagnostics.py'):
             packet, scope = self.packet('A6_INDEPENDENT_QA')
             target = self.root / name
             original = target.read_bytes()
