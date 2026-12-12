@@ -269,7 +269,14 @@ class RcloneTransport:
         return result.stdout
 
     def names(self, prefix):
-        rows = json.loads(self.read_call("lsjson", self.path(prefix), "--files-only"))
+        return self._listed_names(prefix, self.read_call)
+
+    def catalog_names_once(self):
+        # Lake owns the single retry budget for both visibility and throttling.
+        return self._listed_names("long-history-v1/catalogs", self.call)
+
+    def _listed_names(self, prefix, read):
+        rows = json.loads(read("lsjson", self.path(prefix), "--files-only"))
         names = [r["Name"] for r in rows]
         require(len(names) == len(set(names)), "duplicate_remote_names")
         return sorted(names)

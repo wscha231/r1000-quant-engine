@@ -1830,6 +1830,7 @@ class HistoryTest(unittest.TestCase):
             if fault:fault(stage,hashes)
             return b''
         remote.names=names;remote.call=call
+        remote.catalog_names_once=lambda: names(PREFIX+'/catalogs')
         return remote
 
     def test_pack_batch_zero_one_four_five_nine_preserves_fresh_hash_reads(self):

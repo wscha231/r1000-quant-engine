@@ -1243,9 +1243,12 @@ class Lake:
         # can lag a successful publication. Never retry invalid or ambiguous data.
         for attempt in range(7):
             try:
-                inventory=self.transport.names(f'{PREFIX}/catalogs')
+                once=getattr(self.transport,'catalog_names_once',None)
+                inventory=once() if callable(once) else self.transport.names(f'{PREFIX}/catalogs')
             except ValueError as exc:
-                if not (is_safe_transport_failure(str(exc)) and str(exc).endswith(':NOT_FOUND')) or attempt==6:
+                retry=(is_safe_transport_failure(str(exc)) and
+                       str(exc).endswith((':NOT_FOUND',':RATE_LIMIT')))
+                if not retry or attempt==6:
                     raise
             else:
                 require(len(inventory)==len(set(inventory)) and len(inventory)<=20000,'catalog_inventory')

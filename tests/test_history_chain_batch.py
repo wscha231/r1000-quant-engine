@@ -29,6 +29,9 @@ class StagedTransport(RcloneTransport):
     def names(self, prefix):
         return sorted(self.files[prefix.split("/")[-1]])
 
+    def catalog_names_once(self):
+        return self.names(PREFIX + "/catalogs")
+
     def path(self, suffix):
         return suffix
 
@@ -54,6 +57,34 @@ class StagedTransport(RcloneTransport):
 
 
 class TestChainBatch(unittest.TestCase):
+    @patch("tools.long_history_lake.time.sleep")
+    def test_visibility_and_throttling_share_one_budget(self, sleep):
+        with tempfile.TemporaryDirectory() as tmp:
+            for final_visible in (False, True):
+                t = StagedTransport()
+                t.catalog_names_once = RcloneTransport.catalog_names_once.__get__(t)
+                copies = t.call
+                attempts = []
+                def respond(op, path, *args):
+                    if op != "lsjson":
+                        return copies(op, path, *args)
+                    self.assertEqual(path, PREFIX + "/catalogs")
+                    attempts.append(path)
+                    if len(attempts) <= 6:
+                        raise ValueError("research_transport_failed:lsjson:exit_1:RATE_LIMIT")
+                    if len(attempts) == 7 and not final_visible:
+                        return b"[]"
+                    return json.dumps([{"Name": k} for k in t.files["catalogs"]]).encode()
+                with patch.object(t, "call", side_effect=respond):
+                    if final_visible:
+                        self.assertEqual(Lake(t, tmp).parent, t.expected)
+                    else:
+                        with self.assertRaisesRegex(ValueError, "catalog_inventory"):
+                            Lake(t, tmp)
+                self.assertEqual(len(attempts), 7)
+                self.assertEqual(sleep.call_count, 6)
+                sleep.reset_mock()
+
     @patch("tools.long_history_lake.time.sleep")
     def test_delayed_inventory_and_bounded_absence(self, sleep):
         with tempfile.TemporaryDirectory() as tmp:
