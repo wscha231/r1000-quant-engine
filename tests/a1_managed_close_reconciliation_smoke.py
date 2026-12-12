@@ -562,17 +562,18 @@ class ManagedCloseTests(unittest.TestCase):
             self.assertEqual(f.child["cumulative_ceiling"][key] - f.child["opening_usage"][key],
                              f.child["budget_renewal"]["additional_allowance"][key])
 
-    def dec08_unmetered_debit_fixture(self):
+    def unmetered_debit_fixture(self, target_session):
         runtime = close.managed
         f = self.renewal_fixture()
         original, child = f.original, f.child
         renewal, spec = child["budget_renewal"], child["reviewed_close_continuation"]
         original.update(not_before="2026-12-10T03:28:00Z", expires_at="2026-12-10T05:30:00Z")
         child.update(not_before="2026-12-11T03:30:00Z", expires_at="2026-12-11T05:30:00Z")
-        spec["target_session"] = "2026-12-08"
-        parent, debit = f.run, dict(close.DEC08_UNMETERED_DEBIT)
-        parent.update(id=close.DEC08_DEBIT_PARENT_RUN, event="workflow_dispatch",
-                      head_sha=close.DEC08_DEBIT_SOURCE_HEAD, created_at="2026-12-10T03:39:40Z",
+        spec["target_session"] = target_session
+        origin = close.UNMETERED_DEBIT_ORIGINS[target_session]
+        parent, debit = f.run, dict(origin["refusal"])
+        parent.update(id=origin["parent_run_id"], event="workflow_dispatch",
+                      head_sha=origin["head_sha"], created_at="2026-12-10T03:39:40Z",
                       updated_at="2026-12-10T04:15:22Z")
         failed = dict(parent, id=debit["run_id"], event="schedule", conclusion="failure",
                       created_at="2026-12-10T14:39:57Z", updated_at="2026-12-10T14:50:37Z",
@@ -606,9 +607,11 @@ class ManagedCloseTests(unittest.TestCase):
         renewal.update(parent_control_sha256=runtime.sha({k: v for k, v in original.items() if k != "approval_reference"}),
                        post_parent_unmetered_debit=dict(debit))
 
-        f.patch_pins = dict(DEC08_UNMETERED_DEBIT=debit, DEC08_DEBIT_PARENT_CONTROL=renewal["parent_control_sha256"],
-                            DEC08_DEBIT_PARENT_CHECKPOINT=spec["parent_checkpoint"]["sha256"],
-                            DEC08_DEBIT_PARENT_RESERVATION=spec["parent_reservation"]["sha256"])
+        f.debit_origins = {target_session: dict(
+            origin, refusal=debit, parent_control_sha256=renewal["parent_control_sha256"],
+            parent_checkpoint_sha256=spec["parent_checkpoint"]["sha256"],
+            parent_reservation_sha256=spec["parent_reservation"]["sha256"],
+        )}
         f.failed, f.archives = failed, {aid: raw}
         f.comment.update(created_at="2026-12-11T03:31:00Z", updated_at="2026-12-11T03:31:00Z")
 
@@ -632,58 +635,69 @@ class ManagedCloseTests(unittest.TestCase):
         sign_fixture()
         return f
 
-    def test_dec08_unmetered_full_debit_preserves_parent_and_only_adds_one_child_slot(self):
-        f = self.dec08_unmetered_debit_fixture()
-        parent = deepcopy(f.original)
-        renewal = f.child["budget_renewal"]
-        with patch.multiple(close, **f.patch_pins):
-            f.account()
-            self.assertEqual(f.original, parent)
-            for k, amount in renewal["additional_allowance"].items():
-                self.assertEqual(f.child["opening_usage"][k] - parent["cumulative_ceiling"][k], amount)
-                self.assertEqual(f.child["cumulative_ceiling"][k] - f.child["opening_usage"][k], amount)
-            for charged in (0, 2):
-                with self.subTest(charged=charged):
-                    f.sign_fixture(debit_count=charged)
-                    with self.assertRaisesRegex(close.Refused, "^MANAGED_BUDGET_RENEWAL_ACCOUNTING$"):
+    def test_unmetered_full_debit_preserves_parent_and_only_adds_one_child_slot(self):
+        for session in ("2026-12-08", "2026-12-10"):
+            f = self.unmetered_debit_fixture(session)
+            parent = deepcopy(f.original)
+            renewal = f.child["budget_renewal"]
+            with self.subTest(session=session), patch.dict(close.UNMETERED_DEBIT_ORIGINS, f.debit_origins):
+                f.account()
+                self.assertEqual(f.original, parent)
+                for key, amount in renewal["additional_allowance"].items():
+                    self.assertEqual(f.child["opening_usage"][key] - parent["cumulative_ceiling"][key], amount)
+                    self.assertEqual(f.child["cumulative_ceiling"][key] - f.child["opening_usage"][key], amount)
+                for charged in (0, 2):
+                    with self.subTest(charged=charged):
+                        f.sign_fixture(debit_count=charged)
+                        with self.assertRaisesRegex(close.Refused, "^MANAGED_BUDGET_RENEWAL_ACCOUNTING$"):
+                            f.account()
+
+    def test_unmetered_debit_rejects_missing_duplicate_and_second_child(self):
+        for session in ("2026-12-08", "2026-12-10"):
+            f = self.unmetered_debit_fixture(session)
+            second_child = dict(f.run, id=f.failed["id"] + 1, created_at="2026-12-11T02:30:00Z",
+                                updated_at="2026-12-11T03:00:00Z")
+            for runs, reason in (
+                ([f.run], "MANAGED_BUDGET_RENEWAL_ACCOUNTING"),
+                ([f.run, f.failed, f.failed], "MANAGED_REVIEWED_CLOSE_ACCOUNTING"),
+                ([f.run, f.failed, second_child], "MANAGED_BUDGET_RENEWAL_ACCOUNTING"),
+                ([f.run, dict(f.failed, run_attempt=2)], "MANAGED_REVIEWED_CLOSE_ACCOUNTING"),
+                ([f.run, dict(f.failed, created_at="2026-12-10T05:00:00Z")], "MANAGED_BUDGET_RENEWAL_ACCOUNTING"),
+            ):
+                with self.subTest(session=session, reason=reason, runs=len(runs)):
+                    with patch.dict(close.UNMETERED_DEBIT_ORIGINS, f.debit_origins):
+                        f.history.update(workflow_runs=runs, total_count=len(runs))
+                        f.sign_fixture()
+                        with self.assertRaisesRegex(close.Refused, f"^{reason}$"):
+                            f.account()
+
+    def test_unmetered_debit_binds_target_artifact_and_owner(self):
+        for session, other_session in (("2026-12-08", "2026-12-10"), ("2026-12-10", "2026-12-08")):
+            f = self.unmetered_debit_fixture(session)
+            renewal, spec = f.child["budget_renewal"], f.child["reviewed_close_continuation"]
+            proof = renewal["post_parent_unmetered_debit"]
+            with self.subTest(session=session), patch.dict(close.UNMETERED_DEBIT_ORIGINS, f.debit_origins):
+                with patch.dict(spec, target_session=other_session):
+                    with self.assertRaisesRegex(close.Refused, "^MANAGED_BUDGET_RENEWAL_UNMETERED_DEBIT$"):
                         f.account()
-
-    def test_dec08_unmetered_debit_rejects_missing_duplicate_and_second_child(self):
-        f = self.dec08_unmetered_debit_fixture()
-        second_child = dict(f.run, id=f.failed["id"] + 1, created_at="2026-12-11T02:30:00Z",
-                            updated_at="2026-12-11T03:00:00Z")
-        for runs, reason in (
-            ([f.run], "MANAGED_BUDGET_RENEWAL_ACCOUNTING"),
-            ([f.run, f.failed, f.failed], "MANAGED_REVIEWED_CLOSE_ACCOUNTING"),
-            ([f.run, f.failed, second_child], "MANAGED_BUDGET_RENEWAL_ACCOUNTING"),
-            ([f.run, dict(f.failed, run_attempt=2)], "MANAGED_REVIEWED_CLOSE_ACCOUNTING"),
-            ([f.run, dict(f.failed, created_at="2026-12-10T05:00:00Z")], "MANAGED_BUDGET_RENEWAL_ACCOUNTING"),
-        ):
-            with self.subTest(reason=reason, runs=len(runs)), patch.multiple(close, **f.patch_pins):
-                f.history.update(workflow_runs=runs, total_count=len(runs))
-                f.sign_fixture()
-                with self.assertRaisesRegex(close.Refused, f"^{reason}$"):
-                    f.account()
-
-    def test_dec08_unmetered_debit_binds_target_artifact_and_owner(self):
-        f = self.dec08_unmetered_debit_fixture()
-        renewal, spec = f.child["budget_renewal"], f.child["reviewed_close_continuation"]
-        aid = close.DEC08_UNMETERED_DEBIT["artifact_id"]
-        with patch.multiple(close, **f.patch_pins):
-            with patch.dict(spec, target_session="2026-12-09"):
-                with self.assertRaisesRegex(close.Refused, "^MANAGED_BUDGET_RENEWAL_UNMETERED_DEBIT$"):
-                    f.account()
-            with patch.dict(renewal, post_parent_refusal=renewal["post_parent_unmetered_debit"]):
-                with self.assertRaisesRegex(close.Refused, "^MANAGED_BUDGET_RENEWAL_REFUSAL$"):
-                    f.account()
-            with patch.dict(f.archives, {aid: b"modified artifact"}):
-                with self.assertRaisesRegex(close.Refused, "^A1_CLOSE_METER_HASH$"):
-                    f.account()
-            with patch.dict(f.record):
-                f.record.pop("budget_renewal_sha256")
-                f.comment["body"] = close.managed.TAG + close.encoded(f.record).decode()
-                with self.assertRaisesRegex(close.Refused, "^MANAGED_OWNER_SCOPE$"):
-                    f.account()
+                for ref_key in ("parent_reservation", "parent_checkpoint"):
+                    with patch.dict(spec[ref_key], sha256="f" * 64):
+                        with self.assertRaisesRegex(close.Refused, "^MANAGED_BUDGET_RENEWAL_UNMETERED_DEBIT$"):
+                            f.account()
+                with patch.dict(proof, job_id=proof["job_id"] + 1):
+                    with self.assertRaisesRegex(close.Refused, "^MANAGED_BUDGET_RENEWAL_UNMETERED_DEBIT$"):
+                        f.account()
+                with patch.dict(renewal, post_parent_refusal=proof):
+                    with self.assertRaisesRegex(close.Refused, "^MANAGED_BUDGET_RENEWAL_REFUSAL$"):
+                        f.account()
+                with patch.dict(f.archives, {proof["artifact_id"]: b"modified artifact"}):
+                    with self.assertRaisesRegex(close.Refused, "^A1_CLOSE_METER_HASH$"):
+                        f.account()
+                with patch.dict(f.record):
+                    f.record.pop("budget_renewal_sha256")
+                    f.comment["body"] = close.managed.TAG + close.encoded(f.record).decode()
+                    with self.assertRaisesRegex(close.Refused, "^MANAGED_OWNER_SCOPE$"):
+                        f.account()
 
     def test_renewal_through_native_complete_parent_owner_meter_and_lifecycle(self):
         f = self.renewal_complete_fixture()

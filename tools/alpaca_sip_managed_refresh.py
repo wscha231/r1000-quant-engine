@@ -156,7 +156,7 @@ def budget_renewal(control):
                 "MANAGED_BUDGET_RENEWAL")
     spec = control.get("reviewed_close_continuation")
     from tools.reconcile_a1_managed_close import (
-        continuation_spec, same_session_spec, validate_dec08_unmetered_debit,
+        continuation_spec, same_session_spec, validate_unmetered_debit,
     )
     continuation_spec(spec)
     require("parent_control" in spec, "MANAGED_BUDGET_RENEWAL_SCOPE")
@@ -169,7 +169,7 @@ def budget_renewal(control):
         proofs.extend(followups.values())
     if "post_parent_unmetered_debit" in value:
         require(not proofs and recovery is None, "MANAGED_BUDGET_RENEWAL_REFUSAL")
-        validate_dec08_unmetered_debit(value, spec)
+        validate_unmetered_debit(value, spec)
         proofs.append(value["post_parent_unmetered_debit"])
     for proof in proofs:
         ids = ("run_id", "job_id", "artifact_id")

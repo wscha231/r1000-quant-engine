@@ -12964,3 +12964,12 @@ price grid and cannot establish future suspensions.
   original provider IDs and observation times on reused groups. A new grant,
   complete coverage and durable readback are required before A4 can consume it.
   [Source readback](https://github.com/wscha231/r1000-quant-engine/issues/670#issuecomment-7612956958)
+
+### 2026-12-12 — Reconcile the December 10 unmetered Source follow-up
+
+- Bind the exact successful parent and its one after-window refusal in the
+  same history digest. Verify the hosted job and result-only ZIP before
+  accepting a separate full debit. A missing meter supports no usage refund.
+- Keep the parent's full reservation and the child's new one-slot grant
+  distinct. Repeated history, another child, a changed ZIP or a refusal
+  from a different session still blocks the renewal.
