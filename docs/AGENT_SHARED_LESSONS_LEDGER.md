@@ -12964,3 +12964,10 @@ price grid and cannot establish future suspensions.
   original provider IDs and observation times on reused groups. A new grant,
   complete coverage and durable readback are required before A4 can consume it.
   [Source readback](https://github.com/wscha231/r1000-quant-engine/issues/670#issuecomment-7612956958)
+
+- 2026-12-12 — G51 finalization cannot repair a failed required study input.
+  Before dispatch, replay the existing ALFRED hold reader on the pinned catalog.
+  Across 51 archive generations all 60 checks with an end date ahead of the
+  Chicago calendar returned HTTP 400. Keep the unpinned legacy collection on
+  one common Central date. This association needs live verification in a new
+  generation. Do not relabel stale observations or retry the old finalizer.

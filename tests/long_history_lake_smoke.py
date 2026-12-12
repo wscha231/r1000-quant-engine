@@ -26,6 +26,37 @@ def source():
     return dict(cik=1,facts={'us-gaap':{'Revenues':{'units':{'USD':[base,amendment]}}}})
 
 
+class LegacyCalendarTest(unittest.TestCase):
+    def test_archive_date_before_central_midnight(self):
+        from tools.long_history_lake import legacy_history_through
+        for clock, expected in [
+            ('2026-09-25T01:26:03+00:00','2026-09-24'),
+            ('2026-10-09T03:33:36+00:00','2026-10-08'),
+            ('2026-12-02T04:04:48+00:00','2026-12-01'),
+            ('2026-12-11T00:12:19+00:00','2026-12-10'),
+            ('2026-12-12T00:37:19+00:00','2026-12-11'),
+            ('2026-12-12T09:37:19+09:00','2026-12-11'),
+        ]:
+            self.assertEqual(legacy_history_through(datetime.fromisoformat(clock)),expected)
+
+    def test_standard_and_daylight_time_boundaries(self):
+        from tools.long_history_lake import legacy_history_through
+        for clock, expected in [
+            ('2026-07-01T04:59:59+00:00','2026-06-30'),
+            ('2026-07-01T05:00:00+00:00','2026-07-01'),
+            ('2026-12-12T05:59:59+00:00','2026-12-11'),
+            ('2026-12-12T06:00:00+00:00','2026-12-12'),
+            ('2027-01-01T01:00:00+00:00','2026-12-31'),
+            ('2026-12-09T22:21:36+00:00','2026-12-09'),
+        ]:
+            self.assertEqual(legacy_history_through(datetime.fromisoformat(clock)),expected)
+
+    def test_naive_clock_is_rejected(self):
+        from tools.long_history_lake import legacy_history_through
+        with self.assertRaisesRegex(ValueError,'history_clock_required'):
+            legacy_history_through(datetime(2026,12,12))
+
+
 class HistoryTest(unittest.TestCase):
     def setUp(self):
         self.tmp=tempfile.TemporaryDirectory(); self.addCleanup(self.tmp.cleanup)

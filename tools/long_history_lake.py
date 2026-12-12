@@ -2442,6 +2442,12 @@ def run_hybrid(args, request, request_sha256, *, auto=None):
             historical_pit_certified=False,economic_authority=False)))
 
 
+def legacy_history_through(clock):
+    """Use one US Central calendar day for the unpinned legacy history bundle."""
+    require(isinstance(clock,datetime) and clock.utcoffset() is not None,'history_clock_required')
+    return clock.astimezone(ZoneInfo('America/Chicago')).date().isoformat()
+
+
 def main():
     p=argparse.ArgumentParser()
     p.add_argument('--remote',required=True)
@@ -2517,7 +2523,9 @@ def main():
             consumer=Lake(transport,Path(args.workspace)/'clean-consumer')
         return complete_consumer(consumer,result,reports,args.workspace,run_id=args.run_id,
             macro_start=config['macro_start'],through=config['through'],report=report)
-    through=date.today().isoformat()
+    # UTC midnight can still be the preceding US day. Keep current, revisions
+    # and the catalog on one window, without changing any explicit input pins.
+    through=legacy_history_through(datetime.now(timezone.utc))
     config=dict(macro_start=args.macro_start,financial_start=args.financial_start,through=through,
         cohort_sha256=COHORT_SHA,archives=list(ARCHIVES),countries=list(COUNTRIES),
         worldbank_indicators=list(WB_INDICATORS),registry_sha256=digest(encoded(registry())))
