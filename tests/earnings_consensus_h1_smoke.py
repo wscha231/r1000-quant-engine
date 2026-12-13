@@ -329,6 +329,7 @@ class AdmissionTests(unittest.TestCase):
             with self.subTest(damage=damage), tempfile.TemporaryDirectory() as temp:
                 root=Path(temp); remote=root/'remote'; output=root/'inspection'
                 archive,preset,members=self.legacy_handoff_archive(root)
+                (remote/'research_state').mkdir(parents=True)
                 for name,raw in members.items():
                     if name.startswith(drive.ARCHIVE+'/') or name in (drive.SIGNALS,
                             drive.DAILY+'/summary.json',drive.DAILY+'/collection_queue.csv',drive.DAILY+'/archive_manifest.json'):
@@ -342,6 +343,8 @@ class AdmissionTests(unittest.TestCase):
                 def transfer(command,left,right=None,*options,**kwargs):
                     nonlocal head_reads,archive_reads
                     self.assertIn(command,('lsjson','lsf','copy','copyto'))
+                    if left=='gdrive:':
+                        return json.dumps([dict(Name='fixture',Path='fixture',ID='root-id',IsDir=True)])
                     self.assertTrue(str(left).startswith('gdrive:fixture/'))
                     source=remote/str(left).removeprefix('gdrive:fixture/')
                     calls.append(command)
@@ -351,7 +354,7 @@ class AdmissionTests(unittest.TestCase):
                     def stat(path):
                         return dict(Name=path.name,Path=path.name,IsDir=path.is_dir(),
                             Size=-1 if path.is_dir() else path.stat().st_size,
-                            ID=('SOURCE_FOLDER_12345' if path.is_dir() else 'file_'+path.name))
+                            ID=('SOURCE_FOLDER_12345' if path.name=='earnings_estimates' else 'file_'+path.name))
                     if command=='lsjson':
                         if '--stat' in options: return json.dumps(stat(source))
                         rows=[stat(p) for p in source.iterdir()]
@@ -396,9 +399,12 @@ class AdmissionTests(unittest.TestCase):
                         self.assertNotIn('copy',calls)
 
 
-    def forward_fixture(self,root):
+    def forward_fixture(self,root,drive_proof=False):
         from tools import earnings_estimate_drive_generation as drive
         archive,preset,members=self.legacy_handoff_archive(root)
+        if drive_proof:
+            members[drive.ARCHIVE+'/collection_universe.csv']=b'ticker\nMU\n'
+            preset['source_files']+=1
         frame=pd.read_parquet(io.BytesIO(members[drive.ARCHIVE+'/estimates_20260401.parquet']))
         frame['ticker']='MU'; buffer=io.BytesIO();frame.to_parquet(buffer)
         members[drive.ARCHIVE+'/estimates_20260401.parquet']=buffer.getvalue()
@@ -410,6 +416,7 @@ class AdmissionTests(unittest.TestCase):
             for name,raw in members.items():output.writestr(name,raw)
         raw=archive.read_bytes();preset.update(zip_bytes=len(raw),zip_sha256=hashlib.sha256(raw).hexdigest())
         remote=root/'remote';records={}
+        (remote/'research_state').mkdir(parents=True)
         for name,raw in members.items():
             if name.startswith(drive.ARCHIVE+'/') or name in (drive.SIGNALS,
                     drive.DAILY+'/summary.json',drive.DAILY+'/collection_queue.csv',drive.DAILY+'/archive_manifest.json'):
@@ -435,15 +442,34 @@ class AdmissionTests(unittest.TestCase):
             calls.append((command,str(left),str(right)))
             def local(p):
                 return remote/str(p).removeprefix('gdrive:fixture/') if str(p).startswith('gdrive:fixture/') else Path(p)
+            if left=='gdrive:':
+                return json.dumps([dict(Name='fixture',Path='fixture',ID='root-id',IsDir=True)])
             source=local(left)
             if command=='lsf':return '\n'.join(p.name for p in source.iterdir() if p.is_file()) if source.exists() else ''
             def stat(p):
                 return dict(Name=p.name,Path=p.name,IsDir=p.is_dir(),Size=-1 if p.is_dir() else p.stat().st_size,
-                    ID='SOURCE_FOLDER_12345' if p.is_dir() else 'file_'+p.name)
-            if command=='lsjson':return json.dumps(stat(source) if '--stat' in options else [stat(p) for p in source.iterdir()])
-            self.assertIn('--max-transfer',options);self.assertIn('--cutoff-mode',options)
+                    ID='SOURCE_FOLDER_12345' if p.name=='earnings_estimates' else 'file_'+p.name)
+            if command=='lsjson':
+                if '--stat' in options:
+                    return json.dumps(stat(source))
+                rows=[stat(p) for p in source.iterdir()]
+                stage=sum(cmd=='lsjson' and name==str(left) for cmd,name,_ in calls)
+                for row in list(rows):
+                    if row['Name']=='earnings_estimates_daily' and damage=='duplicate_daily_parent' and stage>=3:
+                        rows.append(dict(row,ID='ambiguous_parent'))
+                    if row['Name']=='events' and damage=='switch_events_id' and stage>=5:
+                        row['ID']='different_events'
+                    if row['Name']=='summary.json' and damage=='switch_parent_id' and stage>=3:
+                        row['ID']='different_summary'
+                    if row['Name']=='summary.json' and damage=='duplicate_before_head' and stage>=5:
+                        rows.append(dict(row,ID='ambiguous'))
+                return json.dumps(rows)
+            self.assertIn('--max-transfer',options)
+            if 'timeout' in kwargs:self.assertIn('--cutoff-mode',options)
             target=local(right)
             upload=str(right).startswith('gdrive:fixture/')
+            if command=='copy' and (str(left).endswith('/payload') or str(right).endswith('/payload')):
+                self.assertEqual(options[options.index('--transfers')+1],'1')
             if damage=='partial_upload' and upload and str(right).endswith('/payload'):
                 target.mkdir(parents=True);(target/'partial').write_bytes(b'not accepted')
                 raise RuntimeError('generation_transfer_failed:copy:exit9')
@@ -491,12 +517,71 @@ class AdmissionTests(unittest.TestCase):
     def test_bounded_source_forward_real_collector_and_publication_double(self):
         self.run_bounded_forward_case('valid')
 
-    def run_bounded_forward_case(self,damage):
+    def test_drive_pin_forward_and_recheck(self):
+        self.run_bounded_forward_case('valid', drive_proof=True)
+        self.run_bounded_forward_case('parent_changed', drive_proof=True)
+
+    def test_drive_component_ambiguity_and_identity_changes(self):
+        from tools import earnings_estimate_drive_generation as drive
+        for leaf in ('fixture','data_pit','events','outputs','earnings_estimates_daily','research_state',
+                     'summary.json','collection_queue.csv','archive_manifest.json',
+                     'earnings_revision_signals.parquet'):
+            for damage in ('duplicate','no_id','replaced','shared_id'):
+                with self.subTest(leaf=leaf,damage=damage),tempfile.TemporaryDirectory() as temp:
+                    root=Path(temp)
+                    _,preset,remote,_,inventory,*_=self.forward_fixture(root,drive_proof=True)
+                    transfer,_=self.forward_doubles(remote,'valid',[])
+                    state=[]
+                    def contaminated(verb,src,*opts,**kw):
+                        raw=transfer(verb,src,*opts,**kw)
+                        if verb!='lsjson' or '--stat' in opts:
+                            return raw
+                        rows=json.loads(raw)
+                        for row in list(rows):
+                            if row['Name']!=leaf:
+                                continue
+                            state.append(1)
+                            if damage=='duplicate':
+                                rows.append(dict(row,ID='second'))
+                            if damage=='no_id':
+                                row.pop('ID')
+                            if damage=='replaced' and len(state)>1:
+                                row['ID']='replacement'
+                            if damage=='shared_id':
+                                rows.append(dict(row,Name='other',Path='other'))
+                        return json.dumps(rows)
+                    with patch.object(drive,'LEGACY_20261003',preset),patch.object(
+                            drive,'FORWARD_INVENTORY',inventory),patch.object(drive,'transfer',side_effect=contaminated):
+                        result=drive.preflight_legacy_base('gdrive:fixture/',None,root/'inspection','SOURCE_FOLDER_12345')
+                    self.assertEqual(len(state),2 if damage=='replaced' else 1, result)
+                    self.assertEqual(result['reason'],{'duplicate':'source_preflight_component_ambiguous',
+                        'replaced':'source_preflight_archive_changed_during_read'}.get(
+                            damage,'source_preflight_component_identity'),result)
+                    self.assertFalse(result['legacy_bytes_verified'],result)
+                    self.assertFalse(result['canonical_write_performed'])
+        for damage in ('duplicate_before_head','switch_parent_id','duplicate_daily_parent','switch_events_id'):
+            result=self.run_bounded_forward_case(damage,drive_proof=True)
+            self.assertFalse(result['meter']['head_write_attempted'])
+
+    def test_drive_pin_refuses_altered_bytes_before_preparation(self):
+        from tools import earnings_estimate_drive_generation as drive
+        with tempfile.TemporaryDirectory() as temp:
+            root=Path(temp)
+            _,preset,remote,_,inventory,*_=self.forward_fixture(root,drive_proof=True)
+            with patch.object(drive,'LEGACY_20261003',preset),patch.object(drive,'FORWARD_INVENTORY',inventory):
+                path=remote/drive.SIGNALS
+                raw=path.read_bytes()
+                path.write_bytes(raw[:-1]+bytes([raw[-1]^1]))
+                with self.assertRaisesRegex(ValueError, 'legacy_drive_inventory_mismatch'):
+                    drive._prepare_drive_inventory(remote,root/'candidate')
+                self.assertFalse((root/'candidate').exists())
+
+    def run_bounded_forward_case(self,damage,drive_proof=False):
         from tools import earnings_estimate_drive_generation as drive
         from datetime import datetime,timezone
         with tempfile.TemporaryDirectory() as temp:
             root=Path(temp)
-            archive,preset,remote,records,inventory,contract,path,environment=self.forward_fixture(root)
+            archive,preset,remote,records,inventory,contract,path,environment=self.forward_fixture(root,drive_proof)
             if damage=='drip':
                 contract['budget']['active_seconds']=1;path.write_bytes(drive.encoded(contract))
             if damage=='response_cap':
@@ -510,7 +595,7 @@ class AdmissionTests(unittest.TestCase):
                  patch.object(drive,'forward_now',return_value=datetime(2026,7,1,18,tzinfo=timezone.utc)), \
                  patch.dict(os.environ,environment),patch.object(drive,'transfer',side_effect=transfer), \
                  patch.object(c.requests.adapters.HTTPAdapter,'send',send):
-                result=drive.bounded_forward_legacy('gdrive:fixture/',archive,root/'attempt',path,drive.sha256_file(path))
+                result=drive.bounded_forward_legacy('gdrive:fixture/',None if drive_proof else archive,root/'attempt',path,drive.sha256_file(path))
                 if damage=='valid':
                     self.assertTrue(result['source_published'],result)
                     self.assertEqual(result['status'],'SOURCE_PERSISTED_READBACK_VERIFIED_RESEARCH_ONLY')
@@ -642,6 +727,40 @@ class AdmissionTests(unittest.TestCase):
         self.assertFalse(result['provider_response_security_identity_verified'])
         self.assertEqual(drive.forward_response_ticker_evidence(b'[{"symbol":"MU"}]'),
             'EXPLICIT_TICKER_MATCH_ONLY_NOT_SECURITY_VERIFIED')
+
+    def test_head_needs_both_readback_reservations_before_write(self):
+        from tools import earnings_estimate_drive_generation as drive
+        from datetime import datetime, timezone
+        with tempfile.TemporaryDirectory() as temp, patch.object(
+                drive,'forward_now',return_value=datetime(2026,7,1,18,tzinfo=timezone.utc)):
+            root=Path(temp)
+            head=root/'head.json';head.write_bytes(b'{}')
+            dest='gdrive:fixture/'+drive.HEAD
+            for processes,nbytes in ((1,6),(2,5),(2,6)):
+                contract=dict(expires_at='2026-07-01T19:00:00Z',
+                              budget=dict(drive.FORWARD_CEILINGS,drive_processes=processes,
+                                          transfer_reservation_bytes=nbytes))
+                meter=drive.ForwardBudget(contract,root)
+                meter.publication_bytes=4096
+                calls=[]
+                def stub(*args,**kwargs):
+                    calls.append(args)
+                if processes<2 or nbytes<6:
+                    with self.assertRaisesRegex(ValueError,'source_forward_budget_'):
+                        meter.transfer(stub,'copyto',head,dest)
+                    self.assertEqual(calls,[])
+                    self.assertFalse(meter.usage['head_write_attempted'])
+                    continue
+                meter.transfer(stub,'copyto',head,dest)
+                self.assertEqual(meter.usage['drive_processes'],2)
+                self.assertEqual(meter.usage['transfer_reservation_bytes'],6)
+                meter.transfer(stub,'copyto',dest,root/'result')
+                with self.assertRaisesRegex(ValueError,'head_readback_binding'):
+                    meter.transfer(stub,'copyto',dest,root/'another')
+                self.assertEqual(len(calls),2)
+                for args in calls:
+                    self.assertEqual(args[args.index('--max-transfer')+1],'3B')
+                    self.assertEqual(args[args.index('--cutoff-mode')+1],'HARD')
 
     def test_bounded_source_forward_budget_reservations_fail_before_next_operation(self):
         from tools import earnings_estimate_drive_generation as drive

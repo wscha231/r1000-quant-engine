@@ -372,7 +372,7 @@ Fixture-directory collection is forbidden in this entry. Scheduled workflow
 inputs and the default planner are unchanged; they do not opt in automatically.
 
 The receipt must bind the exact prepared directory/component paths and current
-helper code. The verifier revalidates the pinned original ZIP, all63 snapshots,
+helper code. The verifier revalidates the selected baseline, all 63 snapshots,
 and the candidate's entire70-file inventory before any planning write. Changed,
 relocated, already consumed, extra-member or forged candidates fail before
 provider calls. The local plan preserves original checkpoint counters/clocks
@@ -407,11 +407,20 @@ paths. Do not use an intentionally invalid collection date to probe that job.
 The existing daily workflow has an explicit manual read_only_source_preflight
 input, default false. True runs only source_preflight; the entire archive job
 is skipped. Normal scheduled/manual defaults retain their previous archive
-behavior and global writer concurrency. The preflight job loads only the
-existing Drive read credentials, never provider keys, and downloads the exact
-retained Actions artifact11266510471. Its download blocks if the artifact is
-expired/missing; preparation rejects changed bytes. There is no alternative
-artifact/cache fallback in this diagnostic job.
+behavior and global writer concurrency. The preflight job loads only existing Drive
+credentials. The original artifact 11266510471 returned HTTP 404. Both explicit
+workflow recovery modes now select --pinned-drive-inventory. This mode checks
+all 70 files against the independently frozen SHA-256
+997d8b2881ca3eeb495fa3a961d59507ac28022d8f801c5e630d686ca6bc5db5.
+It never derives the expected digest from the observed bytes. The original
+ZIP path remains a separate, mutually exclusive choice for offline verification.
+The prepared handoff records which evidence was used. Neither path infers a
+missing transaction marker or refreshes the original clocks.
+
+The workflow input and receipt include the folder identifier. Where it must
+stay private, use the same reviewed preflight-legacy command privately and
+publish only aggregate counts and hashes. A local check establishes only
+the connection it used. It cannot establish Actions connection equivalence.
 
 The operator supplies expected_archive_folder_id from an independently grounded
 connected Drive read. preflight-legacy compares it with the actual folder ID
@@ -422,11 +431,10 @@ component sizes, reads Source bytes only into a new absolute local directory,
 and compares all70 Source files to the pinned original. Archive metadata and
 head absence are checked again after the read. No cache, consumer restore,
 collection, marker creation, publication or Paper consumer/restore/mutation is
-performed. Whole-ZIP CRC validation may visit unrelated archived members; only
-Source files are extracted, and archived Paper bytes are not consumed as state.
+performed. The inventory route reads no ZIP or archived Paper data.
 
 The job uses at most15 minutes, remote-to-local copies with existing checksums,
-one transfer/checker, a16MiB archive read cap and2MiB component caps. These are
+one transfer/checker, a 4 MiB archive read cap and 2 MiB component caps. These are
 diagnostic I/O bounds, not a provider collection budget. The diagnostic receipt
 retains the actual repository/code/run/attempt, folder binding, Source hashes
 and original clocks/status. Failure diagnostics are preserved with always();
@@ -479,6 +487,11 @@ retained rather than reset. drive_processes counts conservative reserved process
 attempts, not backend HTTP requests; drive_http_requests stays null. Do not claim
 actual Drive API-cost reconciliation from this meter. Unresolved actual account
 or campaign cost scope must be settled before dispatch, not inferred from caps.
+
+The bounded path serializes payload copies and reserves 64 KiB of headroom
+per payload transfer. Individual publication objects reserve one extra byte
+for rclone HARD limits. Both head operations are debited before head advancement.
+An uncertain response requires reconciliation before any further attempt.
 
 forward-legacy freshly reuses preflight-legacy to check the namespace, head
 absence and all70 original files. Its existing prepared candidate is handed to

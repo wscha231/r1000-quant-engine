@@ -13007,3 +13007,51 @@ price grid and cannot establish future suspensions.
 - Carry the parent's full reservation and charge one separate full debit
   per refusal. Require an exact new OWNER grant for the unchanged child
   allowance. Missing, mixed, repeated or additional runs block renewal.
+
+
+## 2026-12-13 — Preserve the original earnings state when the recovery ZIP is unavailable
+
+The daily archive failed before provider access. Its markerless baseline has 63 snapshots
+and a 993-row queue. The original Actions artifact returned HTTP 404. The 70 individual
+Source files still matched the aggregate inventory pinned before this failure. Compare the
+entire independently pinned inventory before parsing or preparing any candidate. Check the
+same inventory again before collector entry and re-read the parent before publication.
+Matching legacy bytes do not refresh clocks, repair the missing transaction, authorize
+a provider call or permit any Paper action. Only a genuine approved forward transaction
+can replace the old state.
+
+
+## 2026-12-13 — Check companion file identities throughout earnings recovery
+
+A6 reproduced an ambiguous Drive summary with one matching file and a duplicate.
+Enumerate the parents before and after reading, require one unique object per
+companion and compare the object-set digest again before publication and before
+head advancement. A single-file stat plus a matching digest can hide ambiguity.
+
+
+## 2026-12-13 — Verify ancestor folders before reading the earnings archive
+
+A6 demonstrated that a duplicate daily parent can hide an entire second file set.
+Resolve every Source ancestor by parent census, bind IDs across reads, and keep the
+filtered daily copy inside the existing budget. Test the actual refusal reason so
+a failed mock transport cannot be mistaken for a successful identity check.
+
+
+## 2026-12-13 — Reserve the earnings head readback before publication
+
+The pinned parent fit three identity checks but the previous transfer ceilings could
+exhaust the byte budget after advancing the head. With HARD limits even a 100% progress
+report can accompany a failed parallel copy. Serialize payload transfers, meter their
+headroom and bound the pinned archive at 4 MiB. Debit both head operations before
+advancement, even when an approved cap is smaller. A local replay with a synthetic
+provider only tests mechanics and cannot admit any estimates for research.
+
+
+## 2026-12-13 — Recheck group_556 with the actual earnings helper
+
+PR validation 49060615079 exposed catalog_dependency_changed in two manual
+positives. A passing collector suite alone does not exercise the reuse lookup.
+Verify the two shared-config and import tests with the complete static proof inputs.
+Bind only the reviewed helper and its updated contract in group_556. Keep the
+historical configuration pin, unrelated catalog entries and refusal logic intact.
+Local identity checks do not prove the connection used by Actions.
