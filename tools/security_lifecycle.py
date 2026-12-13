@@ -130,6 +130,7 @@ class SecurityLifecycleSnapshot:
     provider_symbol_overrides: dict[str, str]
     provider_symbol_links: dict[str, dict[str, Any]]
     snapshot_hash: str
+    settlement_payload: dict[str, Any] | None = None
 
     def audit(self) -> dict[str, Any]:
         return {
@@ -611,14 +612,13 @@ def resolve_security_lifecycle(
                 "source_sha256": row["source_sha256"],
             }
         )
-    snapshot_hash = canonical_hash(
-        {
-            "schema_version": SCHEMA_VERSION,
-            "session_date": session.date().isoformat(),
-            "events": audit_rows,
-            **({"active_security_ids": bindings} if bindings else {}),
-        }
-    )
+    payload = {
+        "schema_version": SCHEMA_VERSION,
+        "session_date": session.date().isoformat(),
+        "events": audit_rows,
+        **({"active_security_ids": bindings} if bindings else {}),
+    }
+    snapshot_hash = canonical_hash(payload)
     return SecurityLifecycleSnapshot(
         source_path=source,
         source_sha256=file_sha256(source),
@@ -631,6 +631,7 @@ def resolve_security_lifecycle(
         provider_symbol_overrides=overrides,
         provider_symbol_links=links,
         snapshot_hash=snapshot_hash,
+        settlement_payload=payload if not relevant_terminals.empty else None,
     )
 
 

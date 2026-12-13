@@ -1311,7 +1311,86 @@ def test_materialized_reserve_does_not_inherit_stock_identity() -> None:
                     assert security_bindings(rows) == {"AAA": "SECURITY:AAA", "BBB": "SECURITY:BBB"}
 
 
+def test_verified_zero_settlement_survives_restore_only_with_receipt() -> None:
+    from unittest import TestCase
+
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        cache = root / "cache_prices"
+        cache.mkdir()
+        for ticker in ("AAA", "BBB"):
+            write_prices(cache, ticker, [100., 101., 102.])
+        events = root / "events.csv"
+        write_lifecycle(events, event_type="delisting")
+        data = pd.read_csv(events, keep_default_na=False)
+        data["delisting_proceeds"] = 0.
+        data.to_csv(events, index=False)
+        portfolios = ("main", "concentrated")
+        for portfolio in portfolios:
+            write_seed(root / "seed" / f"{portfolio}.json", portfolio)
+            write_target(root / "targets" / f"{portfolio}.csv")
+        run(args_for(root, "2026-01-05", str(events)))
+        run(args_for(root, "2026-01-06", str(events)))
+        path = cache / px_cache_name("BBB")
+        prices = pd.read_parquet(path)
+        prices.loc[pd.Timestamp("2026-01-07")] = prices.iloc[-1]
+        prices.to_parquet(path)
+        run(args_for(root, "2026-01-07", str(events)))
+        for portfolio in portfolios:
+            directory = root / "paper" / portfolio
+            seed = root / "seed" / f"{portfolio}.json"
+            validate_restored_snapshot(directory, portfolio, bootstrap_path=seed)
+            fills = pd.read_csv(directory / "fills.csv")
+            settled = fills.loc[fills.event_type == "LIFECYCLE_SETTLEMENT"]
+            assert settled.ticker.tolist() == ["AAA"]
+            assert settled.cash_delta.tolist() == [0.]
+            assert settled.shares_after.tolist() == [0.]
+            assert (fills.loc[fills.event_type == "FILL", "fill_price"] > 0).all()
+            path = directory / "manifest.json"
+            record = json.loads(path.read_bytes())
+            proof = next(iter(record["settlement_receipts"].values()))
+            proof["events"][0]["verified_proceeds"] = 10.
+            path.write_text(json.dumps(record), encoding="utf-8")
+            with TestCase().assertRaisesRegex(PaperLedgerIntegrityError, "lifecycle_fill_contract_invalid"):
+                validate_restored_snapshot(directory, portfolio, bootstrap_path=seed)
+
+
+def test_prior_positive_settlement_requires_exact_reconstruction() -> None:
+    from unittest import TestCase
+    from tools.run_daily_simulated_fill_ledger import _settlement_history
+    from tools.security_lifecycle import resolve_security_lifecycle
+
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        events = root / "events.csv"
+        write_lifecycle(events)
+        original = resolve_security_lifecycle(
+            events, session_date=pd.Timestamp("2026-01-06"),
+            decision_time_utc=pd.Timestamp("2026-01-06T23:00Z"), active_tickers={"AAA", "BBB"},
+        )
+        later = resolve_security_lifecycle(
+            events, session_date=pd.Timestamp("2026-01-07"),
+            decision_time_utc=pd.Timestamp("2026-01-07T23:00Z"), active_tickers={"BBB"},
+        )
+        directory = root / "main"
+        directory.mkdir()
+        (root / "summary.json").write_text(json.dumps({"security_lifecycle": original.audit()}))
+        (directory / "manifest.json").write_text(json.dumps({
+            "as_of_date": original.session_date,
+            "security_lifecycle_source_sha256": original.source_sha256,
+            "security_lifecycle_snapshot_hash": original.snapshot_hash,
+        }))
+        fills = pd.DataFrame([dict(event_type="LIFECYCLE_SETTLEMENT", target_hash=original.snapshot_hash)])
+        receipts = _settlement_history(directory, fills, later)
+        assert receipts == {original.snapshot_hash: original.settlement_payload}
+        (root / "summary.json").write_text("{}")
+        with TestCase().assertRaisesRegex(PaperLedgerIntegrityError, "unbound prior settlement"):
+            _settlement_history(directory, fills, later)
+
+
 def main() -> int:
+    test_prior_positive_settlement_requires_exact_reconstruction()
+    test_verified_zero_settlement_survives_restore_only_with_receipt()
     test_successor_is_not_an_exchange_instruction()
     test_materialized_reserve_does_not_inherit_stock_identity()
     test_rename_during_fill_and_new_buy_binding()

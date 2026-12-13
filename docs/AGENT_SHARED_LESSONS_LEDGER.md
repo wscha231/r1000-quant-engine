@@ -13103,3 +13103,20 @@ When a predecessor changes security ID, do not include its obsolete link in
 the chain of a directly identified successor. If the ticker did not change
 at the cross-ID event, block symbol-only price history even when the current
 ID is verified. A current binding says nothing about the historical prefix.
+
+
+### Preserve the decision behind terminal proceeds
+
+For reviewed delistings, zero recovery is a real loss. Ordinary fills must
+still have positive prices. Persist the hashed settlement evidence at the
+decision that extinguished the holding and verify it on later restores.
+Test both portfolios through the following session and reject changed proof.
+
+
+### Restore legacy decisions before advancing a settlement
+
+A prior positive settlement could pass its first read but lose its hash
+when the next manifest replaced it. Reconstruct the exact reviewed snapshot
+from the prior session, clock and matching source hash, then replay the
+staged result before publication. A changed or unavailable source blocks
+advancement without modifying the accepted parent.

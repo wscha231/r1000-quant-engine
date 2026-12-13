@@ -2130,6 +2130,76 @@ def _validate_execution_price_source(
     return relative
 
 
+def _settlement_history(directory: Path, fills: pd.DataFrame, lifecycle: SecurityLifecycleSnapshot) -> dict:
+    """Recover prior positive settlements only from an exact archived decision."""
+    prior = read_json(directory / "manifest.json")
+    receipts = dict(prior.get("settlement_receipts", {}))
+    for row in fills.to_dict("records"):
+        if row.get("event_type") != "LIFECYCLE_SETTLEMENT":
+            continue
+        digest = str(row["target_hash"])
+        if digest in receipts:
+            continue
+        if digest == lifecycle.snapshot_hash:
+            proof = lifecycle.settlement_payload
+        else:
+            old = read_json(directory.parent / "summary.json").get("security_lifecycle", {})
+            if (old.get("snapshot_hash") != digest
+                    or prior.get("security_lifecycle_snapshot_hash") != digest
+                    or old.get("session_date") != prior.get("as_of_date")
+                    or old.get("source_sha256") != lifecycle.source_sha256
+                    or prior.get("security_lifecycle_source_sha256") != lifecycle.source_sha256
+                    or not lifecycle.source_path or not old.get("decision_time_utc")):
+                raise PaperLedgerIntegrityError("BLOCKED_LIFECYCLE_EVIDENCE", "unbound prior settlement")
+            recovered = resolve_security_lifecycle(
+                lifecycle.source_path, session_date=pd.Timestamp(old["session_date"]),
+                decision_time_utc=pd.Timestamp(old["decision_time_utc"]),
+                active_tickers=set(old["terminal_tickers"]) | set(old["provider_symbol_links"]),
+                require_economic_continuity=True,
+            )
+            if recovered.source_sha256 != old["source_sha256"]:
+                raise PaperLedgerIntegrityError("BLOCKED_LIFECYCLE_EVIDENCE", "prior settlement source changed")
+            proof = recovered.settlement_payload
+        if proof is None or canonical_hash(proof) != digest:
+            raise PaperLedgerIntegrityError("BLOCKED_LIFECYCLE_EVIDENCE", "missing settlement evidence")
+        receipts[digest] = proof
+    return receipts
+
+
+def _settlement_proof(row: dict, manifest: dict, event_date: pd.Timestamp, price: float) -> bool:
+    """Bind a non-trade settlement to its own reviewed decision, even on later restores."""
+    digest = str(row.get("target_hash") or "")
+    receipt = manifest.get("settlement_receipts", {}).get(digest)
+    if receipt is None:
+        # Prior archives only attested positive proceeds for the current decision.
+        return price > 0 and digest == manifest.get("security_lifecycle_snapshot_hash")
+    if not isinstance(receipt, dict) or canonical_hash(receipt) != digest:
+        return False
+    day = event_date.date().isoformat()
+    if (receipt.get("schema_version") != "run287-security-lifecycle-v1"
+            or receipt.get("session_date") != day
+            or (day == manifest["as_of_date"] and digest != manifest["security_lifecycle_snapshot_hash"])):
+        return False
+    matches = [e for e in receipt["events"] if e["stable_event_id"] == row["idempotency_key"]]
+    if len(matches) != 1:
+        return False
+    event = matches[0]
+    ticker = clean_ticker(row["ticker"])
+    expected = receipt.get("active_security_ids", {}).get(ticker, event["stable_security_id"])
+    return (
+        ticker in event["aliases_normalized"].split("|")
+        and expected == event["stable_security_id"]
+        and event["event_type"] == row["reason"]
+        and event["event_type"] in {"cash_merger", "delisting", "liquidation", "bankruptcy"}
+        and (event["event_type"] != "cash_merger" or price > 0)
+        and event["currency"] == "USD"
+        and event["last_trading_date"] <= event["effective_date"] <= day
+        and pd.Timestamp(event["available_from"]) == pd.Timestamp(row["signal_date"])
+        and _valid_sha256_text(event["source_sha256"])
+        and _strict_number(event["verified_proceeds"], "verified_proceeds") == price
+    )
+
+
 def _validate_and_replay_events(
     *,
     fills: pd.DataFrame,
@@ -2220,7 +2290,8 @@ def _validate_and_replay_events(
         fill_price = _strict_number(
             row.get("fill_price"), f"{label}.fill_price"
         )
-        if fill_price <= 0:
+        settlement = event_type == "LIFECYCLE_SETTLEMENT"
+        if fill_price < 0 or (not settlement and fill_price == 0):
             raise ValueError(f"{label}:fill_price_positive_required")
         observed = {
             field: _strict_number(row.get(field), f"{label}.{field}")
@@ -2232,7 +2303,8 @@ def _validate_and_replay_events(
                 "shares_after",
             )
         }
-        if observed["gross_value"] <= 0 or observed["fee_usd"] < 0:
+        if (observed["gross_value"] < 0 or observed["fee_usd"] < 0
+                or (observed["gross_value"] == 0) != (settlement and fill_price == 0)):
             raise ValueError(f"{label}:fill_value_domain_invalid")
         if event_type == "FILL":
             if side not in {"BUY", "SELL"}:
@@ -2312,8 +2384,7 @@ def _validate_and_replay_events(
                     0.0,
                 )
                 or str(row.get("order_batch_id") or "") != "LIFECYCLE"
-                or str(row.get("target_hash") or "")
-                != str(manifest.get("security_lifecycle_snapshot_hash") or "")
+                or not _settlement_proof(row, manifest, event_date, fill_price)
             ):
                 raise ValueError(f"{label}:lifecycle_fill_contract_invalid")
             held = float(replay_state.shares.get(ticker, 0.0))
@@ -6153,7 +6224,9 @@ def run_portfolio(
         }
     )
     write_json(portfolio_dir / "state_meta.json", meta)
+    receipts = _settlement_history(portfolio_dir, fills, lifecycle)
     manifest = {
+        **({"settlement_receipts": receipts} if receipts else {}),
         "schema_version": "daily-simulated-fill-ledger-manifest-v2",
         "portfolio_kind": portfolio,
         "as_of_date": as_of_date.date().isoformat(),
@@ -6195,6 +6268,8 @@ def run_portfolio(
         "result_status": "GENESIS" if seeded else "RESTORED_CONTINUATION",
     }
     write_json(portfolio_dir / "manifest.json", manifest)
+    if receipts:
+        validate_restored_snapshot(portfolio_dir, portfolio, bootstrap_path=bootstrap_path)
     return manifest
 
 
