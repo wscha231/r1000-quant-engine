@@ -1,5 +1,14 @@
 # Agent Shared Lessons Ledger
 
+### 2026-12-14 - Create the benchmark meter directory in the capture job
+
+- Actions jobs start with separate checkouts. In run 49123442867, capture
+  tried to open the atomic meter file before its parent existed and stopped
+  before contacting the provider or Drive.
+- Create the meter parent in capture before constructing the runtime meter.
+  Exercise a missing nested output path with the real meter in the offline
+  smoke test.
+
 ### 2026-12-13 — Keep one-shot benchmark supplements outside daily deployment pins
 
 - The December benchmark supplement needs four distinct price requests and two

@@ -399,7 +399,9 @@ def run(args, *, gh=campaign.gh_json, drive_factory=OwnerDrive, clock=campaign.u
                     parent_checkpoint_sha256=None, examined_before=0,
                     benchmark_schedule_checked_at=checked.isoformat(),
                     managed_worker_started_at=started.isoformat(), managed_worker_deadline=deadline.isoformat())
-    meter = meter_factory(CAPS, args.meter, deadline.isoformat(), identity, clock=clock, asset_symbols=SYMBOLS)
+    meter_path = Path(args.meter)
+    meter_path.parent.mkdir(parents=True, exist_ok=True)
+    meter = meter_factory(CAPS, meter_path, deadline.isoformat(), identity, clock=clock, asset_symbols=SYMBOLS)
     try:
         with meter.process_deadline(), tempfile.TemporaryDirectory(prefix="a1-benchmark-repair-") as temp:
             drive = drive_factory(control["private_root_folder_id"], temp, meter=meter)
