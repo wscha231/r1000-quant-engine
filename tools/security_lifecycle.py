@@ -333,13 +333,25 @@ def _matches_id(candidate: str, expected: str) -> bool:
 
 
 def _relevant_events(known: pd.DataFrame, active: set[str] | None,
-                     bindings: dict[str, str], *, scoring: bool) -> pd.DataFrame:
+                     bindings: dict[str, str], *, scoring: bool, economic: bool) -> pd.DataFrame:
     selected = set()
     ids = set()
     identities = {}
     for index, row in known.iterrows():
         aliases = set(row.aliases_normalized.split("|")) | {row.successor_ticker}
-        for symbol in (aliases - {""}) if active is None else (aliases & active):
+        candidates = aliases - {""} if active is None else aliases & active
+        if (candidates and row.event_type == "security_successor"
+                and row.predecessor_security_id != row.successor_security_id
+                and (scoring or economic)):
+            successor = row.successor_ticker
+            if successor == row.ticker and scoring:
+                raise SecurityLifecycleError(f"reused_symbol_price_history_unverified:{successor}")
+            if candidates == {successor} and bindings.get(successor) == row.successor_security_id:
+                # A directly identified successor has its own chain. Following
+                # the predecessor would import an unrelated issuer and history.
+                continue
+            raise SecurityLifecycleError("successor_requires_economic_terms")
+        for symbol in candidates:
             expected = (row.successor_security_id if symbol == row.successor_ticker
                         else row.stable_security_id)
             if symbol not in bindings or _matches_id(bindings[symbol], expected):
@@ -504,7 +516,10 @@ def resolve_security_lifecycle(
             "duplicate_active_terminal_events:" + ",".join(sorted(map(str, duplicate_ids)))
         )
 
-    relevant = _relevant_events(known, active, bindings, scoring=require_bound_price_history)
+    relevant = _relevant_events(
+        known, active, bindings, scoring=require_bound_price_history,
+        economic=require_economic_continuity,
+    )
     if relevant.empty:
         base = empty_snapshot(session_date=session, decision_time_utc=decision)
         return SecurityLifecycleSnapshot(
@@ -560,10 +575,7 @@ def resolve_security_lifecycle(
         for row in identity.itertuples(index=False):
             if row.event_type != "security_successor":
                 continue
-            predecessors = set(row.aliases_normalized.split("|")) - {row.successor_ticker}
-            if (row.predecessor_security_id != row.stable_security_id
-                    or (row.predecessor_security_id != row.successor_security_id
-                        and (active is None or predecessors.intersection(active)))):
+            if not (row.predecessor_security_id == row.stable_security_id == row.successor_security_id):
                 # The approved mapping is evidence of a successor, not an
                 # exchange ratio, a cash settlement or an instruction to buy.
                 raise SecurityLifecycleError("successor_requires_economic_terms")

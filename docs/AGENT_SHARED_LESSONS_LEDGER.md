@@ -13095,3 +13095,11 @@ new buy. Require economic continuity at scoring, preview and ledger entry.
 Block cross-ID predecessor actions before enqueue or pending execution and
 retain the preceding verified account unchanged. A directly identified
 successor can still be evaluated independently.
+
+
+### Keep a successor's own renames independent
+
+When a predecessor changes security ID, do not include its obsolete link in
+the chain of a directly identified successor. If the ticker did not change
+at the cross-ID event, block symbol-only price history even when the current
+ID is verified. A current binding says nothing about the historical prefix.

@@ -197,7 +197,28 @@ def test_ticker_rename_and_predecessor_successor_are_linked_only_when_known() ->
             snapshot.source_path, active_tickers={"POST"}, active_security_ids={"POST": "SECURITY:POST"},
             require_economic_continuity=True, **args,
         )
-        assert "POST" not in post.provider_symbol_overrides
+        assert not post.provider_symbol_overrides
+        next_name = dict(
+            rename, ticker="POST", aliases="POST|NEXT", successor_ticker="NEXT",
+            stable_security_id="SECURITY:POST", stable_issuer_id="ISSUER:POST",
+            predecessor_security_id="SECURITY:POST", successor_security_id="SECURITY:POST",
+            last_trading_date="2026-01-06", effective_date="2026-01-07",
+        )
+        later = Path(holder.name) / "successor.csv"
+        pd.DataFrame([successor, next_name]).to_csv(later, index=False)
+        dated = dict(session_date=pd.Timestamp("2026-01-07"),
+                     decision_time_utc=pd.Timestamp("2026-01-07T23:00Z"),
+                     active_tickers={"POST"}, active_security_ids={"POST": "SECURITY:POST"})
+        for mode in ("require_economic_continuity", "require_bound_price_history"):
+            own = resolve_security_lifecycle(later, **dated, **{mode: True})
+            assert own.provider_symbol_overrides == {"POST": "NEXT"}
+        unchanged = dict(successor, ticker="POST", aliases="POST")
+        pd.DataFrame([unchanged]).to_csv(later, index=False)
+        with TestCase().assertRaisesRegex(SecurityLifecycleError, "reused_symbol_price_history_unverified"):
+            resolve_security_lifecycle(later, **dated, require_bound_price_history=True)
+        with TestCase().assertRaisesRegex(SecurityLifecycleError, "successor_requires_economic_terms"):
+            resolve_security_lifecycle(later, **dict(dated, active_security_ids={}),
+                                       require_economic_continuity=True)
         assert snapshot.provider_symbol_links["OLD"] == {
             "stable_event_id": "EVENT:REN:20260106",
             "predecessor_ticker": "OLD",
