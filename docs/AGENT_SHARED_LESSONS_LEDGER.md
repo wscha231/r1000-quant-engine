@@ -13137,3 +13137,7 @@ one decision. Resolve the original target hashes before evaluating the
 issuer links. Require exact evidence and an unchanged prior decision digest.
 
 - Run287 settlement restore (#914). A verified per-share amount may exceed the 12 decimals sealed in the event CSV. Match the exact CSV-normalized price and replay cash and P&L from the unrounded, digest-bound receipt. Exercise both books across another session and reject even a one-unit change at the last stored decimal.
+
+- Run287 A6 follow-up. Never infer a zero recovery from a stored zero unit price. Derive the total from the verified proceeds and whole shares before applying CSV rounding. Verify gross and cash independently when unit precision is exhausted.
+
+- A6 also reproduced a one-ULP drift in large settlements. Parse the reviewed proceeds once at float precision and read event-chain CSVs with round-trip precision. Do not change target parsing or relax event hash comparisons.

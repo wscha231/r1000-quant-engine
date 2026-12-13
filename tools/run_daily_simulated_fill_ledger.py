@@ -489,6 +489,10 @@ def read_csv(path: Path) -> pd.DataFrame:
     if not path.exists() or path.stat().st_size == 0:
         return pd.DataFrame()
     try:
+        # Reconstruct the same floats used to seal the event chain. The
+        # default parser can move a large gross amount by one ULP.
+        if path.name in {"fills.csv", "rejections.csv"}:
+            return pd.read_csv(path, low_memory=False, float_precision="round_trip")
         return pd.read_csv(path, low_memory=False)
     except pd.errors.EmptyDataError:
         return pd.DataFrame()
@@ -2222,7 +2226,7 @@ def _settlement_proof(row: dict, manifest: dict, event_date: pd.Timestamp, price
         and expected == event["stable_security_id"]
         and event["event_type"] == row["reason"]
         and event["event_type"] in {"cash_merger", "delisting", "liquidation", "bankruptcy"}
-        and (event["event_type"] != "cash_merger" or price > 0)
+        and (event["event_type"] != "cash_merger" or proceeds > 0)
         and event["currency"] == "USD"
         and event["last_trading_date"] <= event["effective_date"] <= day
         and pd.Timestamp(event["available_from"]) == pd.Timestamp(row["signal_date"])
@@ -2338,7 +2342,7 @@ def _validate_and_replay_events(
             )
         }
         if (observed["gross_value"] < 0 or observed["fee_usd"] < 0
-                or (observed["gross_value"] == 0) != (settlement and fill_price == 0)):
+                or (not settlement and observed["gross_value"] == 0)):
             raise ValueError(f"{label}:fill_value_domain_invalid")
         if event_type == "FILL":
             if side not in {"BUY", "SELL"}:
@@ -2430,6 +2434,14 @@ def _validate_and_replay_events(
             ):
                 raise ValueError(f"{label}:lifecycle_position_mismatch")
             gross = float(quantity) * proceeds
+            # Unit price and total are rounded independently. A sealed zero
+            # price can still represent a positive total for several shares.
+            if row["target_hash"] in manifest.get("settlement_receipts", {}):
+                sealed_total = csv_stable_event_row({"gross_value": gross})["gross_value"]
+                if observed["gross_value"] != sealed_total or observed["cash_delta"] != sealed_total:
+                    raise ValueError(f"{label}:lifecycle_total_mismatch")
+            elif observed["gross_value"] == 0:
+                raise ValueError(f"{label}:fill_value_domain_invalid")
             basis = float(replay_state.cost_basis.get(ticker, proceeds))
             replay_state.cash += gross
             replay_state.realized_pnl[ticker] = float(
