@@ -13141,3 +13141,5 @@ issuer links. Require exact evidence and an unchanged prior decision digest.
 - Run287 A6 follow-up. Never infer a zero recovery from a stored zero unit price. Derive the total from the verified proceeds and whole shares before applying CSV rounding. Verify gross and cash independently when unit precision is exhausted.
 
 - A6 also reproduced a one-ULP drift in large settlements. Parse the reviewed proceeds once at float precision and read event-chain CSVs with round-trip precision. Do not change target parsing or relax event hash comparisons.
+
+- Pre-receipt settlements (#914). A parser change can alter an archived decision digest even on unchanged CSV bytes. Only reconstruct prior amounts against the pinned source, unchanged identity and timing evidence, and exact archived digest. Never apply historical rounding to a new settlement.

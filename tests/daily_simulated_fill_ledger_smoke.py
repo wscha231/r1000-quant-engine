@@ -1385,6 +1385,31 @@ def _check_verified_settlement(proceeds: float, event_type: str) -> None:
                     validate_restored_snapshot(directory, portfolio, bootstrap_path=seed)
 
 
+def test_legacy_proceeds_require_original_source_and_digest() -> None:
+    from tools.run_daily_simulated_fill_ledger import _prior_settlement_payload
+    from tools.security_lifecycle import resolve_security_lifecycle
+
+    with tempfile.TemporaryDirectory() as tmp:
+        events = Path(tmp) / "events.csv"
+        write_lifecycle(events, cash_consideration="190686.89007910222")
+        current = resolve_security_lifecycle(
+            events, session_date=pd.Timestamp("2026-01-06"),
+            decision_time_utc=pd.Timestamp("2026-01-06T23:00Z"), active_tickers={"AAA", "BBB"},
+        )
+        # Frozen decision from 304262e5, before receipts were persisted.
+        digest = "8e4a8699a809bee7f4aa7e09c6e461d996a8cd9f659f225a408038e4d73a02a6"
+        prior = _prior_settlement_payload(current, digest)
+        assert prior and canonical_hash(prior) == digest
+        assert prior["events"][0]["verified_proceeds"] == 190686.89007910225
+        assert current.settlement_payload["events"][0]["verified_proceeds"] == 190686.89007910222
+        assert current.snapshot_hash == canonical_hash(current.settlement_payload) != digest
+        assert _prior_settlement_payload(current, "f" * 64) is None
+        # Even if the decision amounts would match, raw bytes must be unchanged.
+        with events.open("ab") as handle:
+            handle.write(b"\n")
+        assert _prior_settlement_payload(current, digest) is None
+
+
 def test_prior_positive_settlement_requires_exact_reconstruction() -> None:
     from unittest import TestCase
     from tools.run_daily_simulated_fill_ledger import _settlement_history
@@ -1455,6 +1480,7 @@ def test_prior_positive_settlement_requires_exact_reconstruction() -> None:
 
 
 def main() -> int:
+    test_legacy_proceeds_require_original_source_and_digest()
     test_prior_positive_settlement_requires_exact_reconstruction()
     test_verified_settlement_survives_restore_only_with_receipt()
     test_successor_is_not_an_exchange_instruction()

@@ -2135,6 +2135,43 @@ def _validate_execution_price_source(
     return relative
 
 
+def _prior_settlement_payload(snapshot: SecurityLifecycleSnapshot, digest: str) -> dict | None:
+    """Recover pre-receipt rounding only under the exact original decision hash."""
+    import io
+
+    proof = snapshot.settlement_payload
+    if not proof or snapshot.snapshot_hash == digest:
+        return proof
+    if not snapshot.source_path:
+        return None
+    raw = snapshot.source_path.read_bytes()
+    if sha256_bytes(raw) != snapshot.source_sha256:
+        return None
+    # The old parser converted the full column and then each scalar. Replay
+    # only those amounts, keeping every current identity and timing check.
+    frame = pd.read_csv(io.BytesIO(raw), dtype=str, keep_default_na=False)
+    ids = frame["stable_event_id"].str.strip().str.upper()
+    amounts = {
+        key: pd.to_numeric(frame[key], errors="coerce")
+        for key in ("cash_consideration", "delisting_proceeds")
+    }
+    events = []
+    for item in proof["events"]:
+        event = dict(item)
+        if event["verified_proceeds"] is not None:
+            key = "cash_consideration" if event["event_type"] == "cash_merger" else "delisting_proceeds"
+            selected = amounts[key][ids == event["stable_event_id"]]
+            if len(selected) != 1:
+                return None
+            value = float(pd.to_numeric(str(selected.iloc[0]), errors="coerce"))
+            if not math.isfinite(value) or value < 0 or (value == 0) != (event["verified_proceeds"] == 0):
+                return None
+            event["verified_proceeds"] = value
+        events.append(event)
+    candidate = {**proof, "events": events}
+    return candidate if canonical_hash(candidate) == digest else None
+
+
 def _settlement_history(
     directory: Path, fills: pd.DataFrame, lifecycle: SecurityLifecycleSnapshot,
     *, target_paths: dict[str, Path] | None = None,
@@ -2187,11 +2224,11 @@ def _settlement_history(
                 if changed_target:
                     raise PaperLedgerIntegrityError("BLOCKED_LIFECYCLE_EVIDENCE", "prior target changed") from exc
                 raise
-            if changed_target and recovered.snapshot_hash != digest:
-                raise PaperLedgerIntegrityError("BLOCKED_LIFECYCLE_EVIDENCE", "prior target changed")
             if recovered.source_sha256 != old["source_sha256"]:
                 raise PaperLedgerIntegrityError("BLOCKED_LIFECYCLE_EVIDENCE", "prior settlement source changed")
-            proof = recovered.settlement_payload
+            proof = _prior_settlement_payload(recovered, digest)
+            if changed_target and (not proof or canonical_hash(proof) != digest):
+                raise PaperLedgerIntegrityError("BLOCKED_LIFECYCLE_EVIDENCE", "prior target changed")
         if proof is None or canonical_hash(proof) != digest:
             raise PaperLedgerIntegrityError("BLOCKED_LIFECYCLE_EVIDENCE", "missing settlement evidence")
         receipts[digest] = proof
