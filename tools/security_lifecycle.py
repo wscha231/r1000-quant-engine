@@ -280,6 +280,18 @@ def _terminal_proceeds(row: Any) -> float | None:
     return value if value is not None and value >= 0 else None
 
 
+def _policy_reserve(row: dict, symbol: str) -> bool:
+    """A materialized cash reserve has no equity ID to inherit."""
+    from tools.reserve_asset_policy import RESERVE_MODES, resolve_reserve_asset_policy
+
+    mode = str(row.get("reserve_asset_mode", ""))
+    for name in RESERVE_MODES:
+        policy = resolve_reserve_asset_policy(name)
+        if policy.tradeable and policy.asset_ticker == symbol:
+            return mode == policy.mode or _bool(row.get("reserve_asset"))
+    return False
+
+
 def security_bindings(*frames: pd.DataFrame) -> dict[str, str]:
     """Consistent security IDs from the already selected, dated input rows.
 
@@ -300,6 +312,9 @@ def security_bindings(*frames: pd.DataFrame) -> dict[str, str]:
                 continue
             raw = row["stable_security_id"]
             sid = "" if pd.isna(raw) else _ticker(raw)
+            if not sid and _policy_reserve(row, symbol):
+                unbound.add(symbol)
+                continue
             if not STABLE_ID_RE.fullmatch(sid):
                 raise SecurityLifecycleError(f"invalid_security_binding:{symbol}")
             if bindings.setdefault(symbol, sid) != sid:
@@ -311,13 +326,14 @@ def security_bindings(*frames: pd.DataFrame) -> dict[str, str]:
 
 def _matches_id(candidate: str, expected: str) -> bool:
     # A different ID namespace is not evidence of a different security.
-    if candidate.partition(":")[0] != expected.partition(":")[0]:
+    if (candidate != expected and (":" not in candidate or ":" not in expected
+            or candidate.partition(":")[0] != expected.partition(":")[0])):
         raise SecurityLifecycleError("incomparable_security_ids")
     return candidate == expected
 
 
 def _relevant_events(known: pd.DataFrame, active: set[str] | None,
-                     bindings: dict[str, str]) -> pd.DataFrame:
+                     bindings: dict[str, str], *, scoring: bool) -> pd.DataFrame:
     selected = set()
     ids = set()
     identities = {}
@@ -331,6 +347,10 @@ def _relevant_events(known: pd.DataFrame, active: set[str] | None,
                     raise SecurityLifecycleError(f"ambiguous_symbol_identity:{symbol}")
                 selected.add(index)
                 ids.add(row.stable_security_id)
+            elif scoring:
+                # A bound current ID proves the old event belongs elsewhere.
+                # A symbol-only cache still lacks a verified history start.
+                raise SecurityLifecycleError(f"reused_symbol_price_history_unverified:{symbol}")
     for symbol, sid in bindings.items():
         if sid in set(known.stable_security_id) and symbol not in identities:
             raise SecurityLifecycleError(f"unverified_alias_for_security:{symbol}")
@@ -438,8 +458,7 @@ def intermediate_history(link: dict, read) -> list[pd.DataFrame]:
         if (close not in block or not pd.to_numeric(block[close], errors="coerce").between(
                 0, float("inf"), inclusive="neither").all()):
             raise SecurityLifecycleError("invalid_intermediate_prices")
-        if (block.empty or not block.index.is_unique or not block.index.is_monotonic_increasing
-                or block.index.min() != start or block.index.max() != end):
+        if block.empty:
             raise SecurityLifecycleError("incomplete_intermediate_prices")
         pieces.append(block)
     return pieces
@@ -452,6 +471,7 @@ def resolve_security_lifecycle(
     decision_time_utc: pd.Timestamp,
     active_tickers: Iterable[str] | None = None,
     active_security_ids: dict[str, str] | None = None,
+    require_bound_price_history: bool = False,
 ) -> SecurityLifecycleSnapshot:
     session = pd.Timestamp(session_date).normalize()
     decision = _utc(decision_time_utc)
@@ -483,7 +503,7 @@ def resolve_security_lifecycle(
             "duplicate_active_terminal_events:" + ",".join(sorted(map(str, duplicate_ids)))
         )
 
-    relevant = _relevant_events(known, active, bindings)
+    relevant = _relevant_events(known, active, bindings, scoring=require_bound_price_history)
     if relevant.empty:
         base = empty_snapshot(session_date=session, decision_time_utc=decision)
         return SecurityLifecycleSnapshot(
@@ -603,11 +623,15 @@ def filter_terminal_tickers(
         return frame.loc[~tickers.isin(snapshot.terminal_tickers)].copy()
     terminated = set(snapshot.terminal_events["stable_security_id"])
     keep = []
-    for ticker, raw in zip(tickers, frame["stable_security_id"]):
+    for ticker, row in zip(tickers, frame.to_dict("records")):
+        raw = row["stable_security_id"]
         if ticker in {"CASH", "__CASH__"}:
             keep.append(True)
             continue
         sid = "" if pd.isna(raw) else _ticker(raw)
+        if not sid and _policy_reserve(row, ticker):
+            keep.append(ticker not in snapshot.terminal_tickers)
+            continue
         if not STABLE_ID_RE.fullmatch(sid):
             raise SecurityLifecycleError(f"invalid_security_binding:{ticker}")
         if ticker in snapshot.terminal_tickers and sid not in terminated:

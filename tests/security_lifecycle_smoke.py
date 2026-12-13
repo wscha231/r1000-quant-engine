@@ -326,6 +326,12 @@ def test_reuse_and_dated_chain():
                 active_security_ids=security_bindings(new),
             )
             assert not verified_settlement_by_ticker(current)
+            with check.assertRaisesRegex(SecurityLifecycleError, "reused_symbol_price_history_unverified"):
+                resolve_security_lifecycle(
+                    snapshot.source_path, session_date=pd.Timestamp(args["session"]),
+                    decision_time_utc=pd.Timestamp(args["decision"]), active_tickers={"ACQ"},
+                    active_security_ids=security_bindings(new), require_bound_price_history=True,
+                )
 
     first, second = rename_pair()
     holder, snapshot = resolve([second, first], **args)

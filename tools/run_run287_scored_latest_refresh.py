@@ -293,6 +293,16 @@ def validate_ticker_identity(
     return audit
 
 
+def scoring_cache_tickers(tickers: list[str], lifecycle) -> list[str]:
+    """Fingerprint intermediate histories without expanding the scored universe."""
+    intermediate = {
+        step["successor_ticker"]
+        for ticker in tickers
+        for step in lifecycle.provider_symbol_links.get(ticker, {}).get("cutovers", [])[:-1]
+    }
+    return sorted(set(tickers) | intermediate)
+
+
 def build_price_cache_input_audit(
     tickers: list[str],
     price_cache: Path,
@@ -815,6 +825,7 @@ def build(
         decision_time_utc=decision_time,
         active_tickers=set(base_ticker_list),
         active_security_ids=security_bindings(base),
+        require_bound_price_history=True,
     )
     for logical, provider in lifecycle.provider_symbol_overrides.items():
         manual = manual_provider_overrides.get(logical)
@@ -841,13 +852,8 @@ def build(
         expected_count=int(args.expected_post_lifecycle_context_count),
         expected_ticker_set_sha256=args.expected_post_lifecycle_ticker_set_sha256,
     )
-    intermediate_symbols = {
-        step["successor_ticker"]
-        for ticker in tickers
-        for step in lifecycle.provider_symbol_links.get(ticker, {}).get("cutovers", [])[:-1]
-    }
     price_cache_input_audit = build_price_cache_input_audit(
-        sorted(set(tickers) | intermediate_symbols), price_cache
+        scoring_cache_tickers(tickers, lifecycle), price_cache
     )
     expected_price_cache_contract_sha256 = str(
         args.expected_price_cache_contract_sha256 or ""

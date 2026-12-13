@@ -45,6 +45,7 @@ from tools.run_run287_exact_packet_producer import (  # noqa: E402
 from tools.run_run287_scored_latest_refresh import (  # noqa: E402
     PREFLIGHT_INPUT_LABELS as SCORER_PREFLIGHT_INPUT_LABELS,
     build_price_cache_input_audit,
+    scoring_cache_tickers,
     changed_price_cache_inputs,
     equity_universe_tickers,
     normalize_ticker,
@@ -54,6 +55,7 @@ from tools.run_data_freshness_contract import (  # noqa: E402
 )
 from tools.security_lifecycle import (  # noqa: E402
     filter_terminal_tickers,
+    security_bindings,
     resolve_security_lifecycle,
 )
 from tools.run287_code_identity import (  # noqa: E402
@@ -194,7 +196,7 @@ def preflight_ticker_identity(
 
     failures: list[str] = []
     identity: dict[str, Any] = {}
-    post_tickers: list[str] = []
+    cache_tickers: list[str] = []
     try:
         universe = pd.read_csv(
             paths["universe"], dtype={"ticker": str}, low_memory=False
@@ -241,11 +243,14 @@ def preflight_ticker_identity(
             session_date=pd.Timestamp(valuation_date),
             decision_time_utc=decision_time,
             active_tickers=set(pre_tickers),
+            active_security_ids=security_bindings(base),
+            require_bound_price_history=True,
         )
         post = filter_terminal_tickers(base, lifecycle)
         post_tickers = post["ticker"].tolist()
         if not post_tickers or len(set(post_tickers)) != len(post_tickers):
             raise ValueError("post_lifecycle_ticker_identity_invalid")
+        cache_tickers = scoring_cache_tickers(post_tickers, lifecycle)
         identity.update(
             {
                 "pre_lifecycle_context_count": len(pre_tickers),
@@ -263,7 +268,7 @@ def preflight_ticker_identity(
         failures.append(
             f"ticker_identity:base_selection_context:{type(exc).__name__}:{exc}"
         )
-    return identity, failures, post_tickers
+    return identity, failures, cache_tickers
 
 
 def changed_preflight_input_failures(
@@ -558,7 +563,7 @@ def build(args: argparse.Namespace) -> dict[str, Any]:
     (
         ticker_identity,
         ticker_identity_failures,
-        preflight_post_lifecycle_tickers,
+        preflight_cache_tickers,
     ) = preflight_ticker_identity(
         paths=paths,
         valuation_date=valuation_date,
@@ -568,9 +573,9 @@ def build(args: argparse.Namespace) -> dict[str, Any]:
     failures.extend(ticker_identity_failures)
     price_cache_input_audit = (
         build_price_cache_input_audit(
-            preflight_post_lifecycle_tickers, price_cache
+            preflight_cache_tickers, price_cache
         )
-        if preflight_post_lifecycle_tickers
+        if preflight_cache_tickers
         else {}
     )
     if not price_cache_input_audit:

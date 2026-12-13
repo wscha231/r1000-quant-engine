@@ -155,6 +155,43 @@ class UpstreamSmoke(unittest.TestCase):
         ), patch("builtins.print"):
             self.assertEqual(upstream.main(), 0)
 
+    def test_price_cache_contract_covers_intermediate_not_universe(self) -> None:
+        from tools import run_run287_exact_packet_upstream as upstream
+        from security_lifecycle_smoke import rename_pair, event
+        from tools.security_lifecycle import intermediate_history, resolve_security_lifecycle
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            make_plan(root)
+            paths = {name: root / "inputs" / name for name in PATH_LABELS}
+            args = dict(paths=paths, valuation_date="2026-01-14",
+                        decision_time=pd.Timestamp("2026-01-14T21:15Z"), expected_context_count=1)
+            base = pd.DataFrame([dict(ticker="ACQ", stable_security_id="SECURITY:ACQ")])
+            base.to_parquet(paths["base_selection_context"], index=False)
+            first, second = rename_pair()
+            pd.DataFrame([
+                dict(first, last_trading_date="2026-01-09", effective_date="2026-01-10"),
+                dict(second, last_trading_date="2026-01-13", effective_date="2026-01-14"),
+            ]).to_csv(paths["security_lifecycle_events"], index=False)
+            info, failures, cache = upstream.preflight_ticker_identity(**args)
+            self.assertEqual(failures, [])
+            self.assertEqual(info["post_lifecycle_context_count"], 1)
+            self.assertEqual(cache, ["ACQ", "MID"])
+            snapshot = resolve_security_lifecycle(
+                paths["security_lifecycle_events"], session_date=pd.Timestamp(args["valuation_date"]),
+                decision_time_utc=args["decision_time"], active_tickers={"ACQ"},
+            )
+            dates = pd.date_range("2026-01-12", periods=2)
+            frame = pd.DataFrame(dict(Close=[1., 2.]), index=dates)
+            middle = intermediate_history(snapshot.provider_symbol_links["ACQ"], lambda _: frame)
+            self.assertTrue(middle[0].index.equals(dates))
+            pd.DataFrame([event(stable_security_id="SECURITY:OLD")]).to_csv(
+                paths["security_lifecycle_events"], index=False
+            )
+            _, failures, cache = upstream.preflight_ticker_identity(**args)
+            self.assertIn("reused_symbol_price_history_unverified", str(failures))
+            self.assertEqual(cache, [])
+
     def test_nyse_dates_are_weekend_aware(self) -> None:
         self.assertEqual(
             nyse_sec_index_dates("2026-07-13"), ["20260710", "20260713"]

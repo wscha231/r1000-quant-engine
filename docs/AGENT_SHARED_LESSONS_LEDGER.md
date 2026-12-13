@@ -13076,3 +13076,13 @@ new purchases to the target ID under the execution alias. Test both the first
 and second change and restore both portfolios. Separately, verified zero
 delisting proceeds could be recorded but failed semantic replay. Keep that
 case blocked until the verified settlement can be distinguished from a trade.
+
+
+### Verify cache boundaries independently of current identity
+
+A matching current security ID cannot certify the prefix of a reused symbol's
+price cache. Block before download or scoring when that history is unbound.
+Use the same intermediate cache set upstream and at scoring, and compare to
+NYSE sessions instead of calendar endpoints. A materialized reserve follows
+the existing reserve policy and must not inherit a stock ID. Regression tests
+exercise both reserve instruments through next-close fill and restore.

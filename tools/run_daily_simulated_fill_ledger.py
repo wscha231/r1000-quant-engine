@@ -1862,7 +1862,7 @@ def _validate_pending_rows(
     _require_frame_schema(
         pending,
         required=set(PENDING_COLUMNS),
-        allowed=set(PENDING_COLUMNS) | {"stable_security_id"},
+        allowed=set(PENDING_COLUMNS) | {"stable_security_id", "reserve_asset_mode"},
         label="pending",
     )
     security_bindings(pending)
@@ -1872,6 +1872,11 @@ def _validate_pending_rows(
     batch_ids: set[str] = set()
     for index, row in enumerate(pending.to_dict("records")):
         label = f"pending[{index}]"
+        if pd.notna(row.get("reserve_asset_mode")):
+            policy = resolve_reserve_asset_policy(row["reserve_asset_mode"])
+            if (not policy.tradeable or policy.asset_ticker != clean_ticker(row.get("ticker"))
+                    or policy.mode != manifest.get("reserve_asset_policy", {}).get("mode")):
+                raise ValueError(f"{label}:invalid_pending_reserve")
         if str(row.get("portfolio_kind") or "").strip().lower() != portfolio:
             raise ValueError(f"{label}:portfolio_kind")
         signal_date = _strict_date(row.get("signal_date"), f"{label}.signal_date")
@@ -5147,6 +5152,7 @@ def enqueue_preview_orders(
     pending: pd.DataFrame,
     cost_bps: float,
     provider_symbol_links: dict | None = None,
+    reserve_policy: ReserveAssetPolicy | None = None,
 ) -> tuple[pd.DataFrame, dict[str, Any], int]:
     if not target_digest or target.empty:
         raise ValueError(f"empty target allocation for {portfolio}")
@@ -5191,6 +5197,9 @@ def enqueue_preview_orders(
                 "ticker": ticker,
                 "execution_ticker": execution_ticker or ticker,
                 **({"stable_security_id": order_ids[ticker]} if ticker in order_ids else {}),
+                **({"reserve_asset_mode": reserve_policy.mode}
+                   if order_ids and reserve_policy and reserve_policy.tradeable
+                   and ticker == reserve_policy.asset_ticker else {}),
                 "side": side,
                 "quantity": quantity,
                 "reference_price": float(safe_float(row.get("reference_price"), 0.0)),
@@ -6078,6 +6087,7 @@ def run_portfolio(
             pending=pending,
             cost_bps=cost_bps,
             provider_symbol_links=lifecycle.provider_symbol_links,
+            reserve_policy=reserve_policy,
         )
     marked_account["pending_order_count"] = int(len(pending))
     write_json(account_path, marked_account)

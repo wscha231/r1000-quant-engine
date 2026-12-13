@@ -1240,7 +1240,46 @@ def test_rename_during_fill_and_new_buy_binding() -> None:
                 validate_restored_snapshot(directory, portfolio, bootstrap_path=root / "seed" / f"{portfolio}.json")
 
 
+def test_materialized_reserve_does_not_inherit_stock_identity() -> None:
+    from tools.security_lifecycle import SecurityLifecycleError, security_bindings
+    from unittest import TestCase
+
+    with TestCase().assertRaisesRegex(SecurityLifecycleError, "invalid_security_binding"):
+        security_bindings(pd.DataFrame([dict(ticker="AAA", stable_security_id="", reserve_asset_mode="BIL_TOTAL_RETURN")]))
+    for reserve in ("BIL", "SGOV"):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            cache = root / "cache_prices"
+            cache.mkdir()
+            for ticker in ("AAA", "BBB", reserve):
+                write_prices(cache, ticker, [100., 102., 103.])
+            portfolios = ("main", "concentrated")
+            for portfolio in portfolios:
+                seed = root / "seed" / f"{portfolio}.json"
+                write_seed(seed, portfolio)
+                account = json.loads(seed.read_bytes())
+                account["positions"][0]["stable_security_id"] = "SECURITY:AAA"
+                seed.write_text(json.dumps(account), encoding="utf-8")
+                target = root / "targets" / f"{portfolio}.csv"
+                write_target(target)
+                frame = pd.read_csv(target)
+                frame["stable_security_id"] = ["SECURITY:AAA", "SECURITY:BBB", ""]
+                frame.to_csv(target, index=False)
+            for day in ("2026-01-05", "2026-01-06"):
+                args = args_for(root, day)
+                args.reserve_mode = reserve + "_TOTAL_RETURN"
+                run(args)
+                for portfolio in portfolios:
+                    directory = root / "paper" / portfolio
+                    validate_restored_snapshot(directory, portfolio, bootstrap_path=root / "seed" / f"{portfolio}.json")
+                    name = "pending_orders" if day.endswith("05") else "positions_latest"
+                    rows = pd.read_csv(directory / f"{name}.csv")
+                    assert reserve in rows.ticker.tolist()
+                    assert security_bindings(rows) == {"AAA": "SECURITY:AAA", "BBB": "SECURITY:BBB"}
+
+
 def main() -> int:
+    test_materialized_reserve_does_not_inherit_stock_identity()
     test_rename_during_fill_and_new_buy_binding()
     test_dated_chain_consumed_by_score_preview_and_ledger()
     test_reused_symbol_keeps_identity_across_pending_and_fill()

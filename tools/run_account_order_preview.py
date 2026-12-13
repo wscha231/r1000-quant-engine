@@ -186,6 +186,7 @@ def normalize_target(frame: pd.DataFrame, portfolio_kind: str, target_date: str 
         col
         for col in [
             "stable_security_id",
+            "reserve_asset_mode",
             "Name",
             "sector",
             "portfolio_sleeve_label",
@@ -201,6 +202,7 @@ def normalize_target(frame: pd.DataFrame, portfolio_kind: str, target_date: str 
         {
             "target_weight": "sum",
             **({"stable_security_id": "last"} if "stable_security_id" in out.columns else {}),
+            **({"reserve_asset_mode": "last"} if "reserve_asset_mode" in out.columns else {}),
             **({"Name": "last"} if "Name" in out.columns else {}),
             **({"sector": "last"} if "sector" in out.columns else {}),
             **({"portfolio_sleeve_label": "last"} if "portfolio_sleeve_label" in out.columns else {}),
