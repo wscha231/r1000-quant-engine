@@ -1311,7 +1311,8 @@ def test_materialized_reserve_does_not_inherit_stock_identity() -> None:
                     assert security_bindings(rows) == {"AAA": "SECURITY:AAA", "BBB": "SECURITY:BBB"}
 
 
-def test_verified_zero_settlement_survives_restore_only_with_receipt() -> None:
+def test_verified_settlement_survives_restore_only_with_receipt(proceeds: float) -> None:
+    from tools.run_daily_simulated_fill_ledger import _settlement_proof
     from unittest import TestCase
 
     with tempfile.TemporaryDirectory() as tmp:
@@ -1323,7 +1324,7 @@ def test_verified_zero_settlement_survives_restore_only_with_receipt() -> None:
         events = root / "events.csv"
         write_lifecycle(events, event_type="delisting")
         data = pd.read_csv(events, keep_default_na=False)
-        data["delisting_proceeds"] = 0.
+        data["delisting_proceeds"] = proceeds
         data.to_csv(events, index=False)
         portfolios = ("main", "concentrated")
         for portfolio in portfolios:
@@ -1343,12 +1344,17 @@ def test_verified_zero_settlement_survives_restore_only_with_receipt() -> None:
             fills = pd.read_csv(directory / "fills.csv")
             settled = fills.loc[fills.event_type == "LIFECYCLE_SETTLEMENT"]
             assert settled.ticker.tolist() == ["AAA"]
-            assert settled.cash_delta.tolist() == [0.]
+            assert settled.fill_price.tolist() == [round(proceeds, 12)]
+            assert settled.cash_delta.tolist() == [round(proceeds * settled.quantity.iloc[0], 12)]
             assert settled.shares_after.tolist() == [0.]
             assert (fills.loc[fills.event_type == "FILL", "fill_price"] > 0).all()
             path = directory / "manifest.json"
             record = json.loads(path.read_bytes())
             proof = next(iter(record["settlement_receipts"].values()))
+            assert proof["events"][0]["verified_proceeds"] == proceeds
+            row = settled.iloc[0].to_dict()
+            day = pd.Timestamp(row["date"])
+            assert _settlement_proof(row, record, day, round(proceeds, 12) + 1e-12) is None
             proof["events"][0]["verified_proceeds"] = 10.
             path.write_text(json.dumps(record), encoding="utf-8")
             with TestCase().assertRaisesRegex(PaperLedgerIntegrityError, "lifecycle_fill_contract_invalid"):
@@ -1426,7 +1432,8 @@ def test_prior_positive_settlement_requires_exact_reconstruction() -> None:
 
 def main() -> int:
     test_prior_positive_settlement_requires_exact_reconstruction()
-    test_verified_zero_settlement_survives_restore_only_with_receipt()
+    test_verified_settlement_survives_restore_only_with_receipt(0.)
+    test_verified_settlement_survives_restore_only_with_receipt(1.2345678901234)
     test_successor_is_not_an_exchange_instruction()
     test_materialized_reserve_does_not_inherit_stock_identity()
     test_rename_during_fill_and_new_buy_binding()

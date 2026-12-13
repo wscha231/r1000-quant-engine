@@ -13135,3 +13135,5 @@ require the full snapshot digest to match, otherwise leave the parent intact.
 A legacy positive settlement and an independent successor rename can share
 one decision. Resolve the original target hashes before evaluating the
 issuer links. Require exact evidence and an unchanged prior decision digest.
+
+- Run287 settlement restore (#914). A verified per-share amount may exceed the 12 decimals sealed in the event CSV. Match the exact CSV-normalized price and replay cash and P&L from the unrounded, digest-bound receipt. Exercise both books across another session and reject even a one-unit change at the last stored decimal.

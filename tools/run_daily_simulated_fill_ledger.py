@@ -2194,27 +2194,30 @@ def _settlement_history(
     return receipts
 
 
-def _settlement_proof(row: dict, manifest: dict, event_date: pd.Timestamp, price: float) -> bool:
-    """Bind a non-trade settlement to its own reviewed decision, even on later restores."""
+def _settlement_proof(row: dict, manifest: dict, event_date: pd.Timestamp, price: float) -> float | None:
+    """Return unrounded proceeds only for the matching sealed settlement."""
     digest = str(row.get("target_hash") or "")
     receipt = manifest.get("settlement_receipts", {}).get(digest)
     if receipt is None:
         # Prior archives only attested positive proceeds for the current decision.
-        return price > 0 and digest == manifest.get("security_lifecycle_snapshot_hash")
+        return price if price > 0 and digest == manifest.get("security_lifecycle_snapshot_hash") else None
     if not isinstance(receipt, dict) or canonical_hash(receipt) != digest:
-        return False
+        return None
     day = event_date.date().isoformat()
     if (receipt.get("schema_version") != "run287-security-lifecycle-v1"
             or receipt.get("session_date") != day
             or (day == manifest["as_of_date"] and digest != manifest["security_lifecycle_snapshot_hash"])):
-        return False
+        return None
     matches = [e for e in receipt["events"] if e["stable_event_id"] == row["idempotency_key"]]
     if len(matches) != 1:
-        return False
+        return None
     event = matches[0]
     ticker = clean_ticker(row["ticker"])
     expected = receipt.get("active_security_ids", {}).get(ticker, event["stable_security_id"])
-    return (
+    proceeds = _strict_number(event["verified_proceeds"], "verified_proceeds")
+    # Compare the sealed scalar exactly, but replay cash at the original precision.
+    sealed_price = csv_stable_event_row({"fill_price": proceeds})["fill_price"]
+    if (
         ticker in event["aliases_normalized"].split("|")
         and expected == event["stable_security_id"]
         and event["event_type"] == row["reason"]
@@ -2224,8 +2227,11 @@ def _settlement_proof(row: dict, manifest: dict, event_date: pd.Timestamp, price
         and event["last_trading_date"] <= event["effective_date"] <= day
         and pd.Timestamp(event["available_from"]) == pd.Timestamp(row["signal_date"])
         and _valid_sha256_text(event["source_sha256"])
-        and _strict_number(event["verified_proceeds"], "verified_proceeds") == price
-    )
+        and proceeds >= 0
+        and sealed_price == price
+    ):
+        return proceeds
+    return None
 
 
 def _validate_and_replay_events(
@@ -2395,6 +2401,7 @@ def _validate_and_replay_events(
                 "shares_after": expected["shares_after"],
             }
         else:
+            proceeds = _settlement_proof(row, manifest, event_date, fill_price)
             if (
                 side != "SETTLEMENT"
                 or execution_ticker != ticker
@@ -2412,7 +2419,7 @@ def _validate_and_replay_events(
                     0.0,
                 )
                 or str(row.get("order_batch_id") or "") != "LIFECYCLE"
-                or not _settlement_proof(row, manifest, event_date, fill_price)
+                or proceeds is None
             ):
                 raise ValueError(f"{label}:lifecycle_fill_contract_invalid")
             held = float(replay_state.shares.get(ticker, 0.0))
@@ -2422,12 +2429,12 @@ def _validate_and_replay_events(
                 or not _close_enough(observed["fee_usd"], 0.0)
             ):
                 raise ValueError(f"{label}:lifecycle_position_mismatch")
-            gross = float(quantity) * fill_price
-            basis = float(replay_state.cost_basis.get(ticker, fill_price))
+            gross = float(quantity) * proceeds
+            basis = float(replay_state.cost_basis.get(ticker, proceeds))
             replay_state.cash += gross
             replay_state.realized_pnl[ticker] = float(
                 replay_state.realized_pnl.get(ticker, 0.0)
-                + quantity * (fill_price - basis)
+                + quantity * (proceeds - basis)
             )
             replay_state.shares.pop(ticker, None)
             replay_state.cost_basis.pop(ticker, None)
