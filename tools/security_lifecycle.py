@@ -472,6 +472,7 @@ def resolve_security_lifecycle(
     active_tickers: Iterable[str] | None = None,
     active_security_ids: dict[str, str] | None = None,
     require_bound_price_history: bool = False,
+    require_economic_continuity: bool = False,
 ) -> SecurityLifecycleSnapshot:
     session = pd.Timestamp(session_date).normalize()
     decision = _utc(decision_time_utc)
@@ -555,6 +556,17 @@ def resolve_security_lifecycle(
     }
 
     identity = relevant.loc[relevant["event_type"].isin(IDENTITY_EVENT_TYPES)].copy()
+    if require_economic_continuity or require_bound_price_history:
+        for row in identity.itertuples(index=False):
+            if row.event_type != "security_successor":
+                continue
+            predecessors = set(row.aliases_normalized.split("|")) - {row.successor_ticker}
+            if (row.predecessor_security_id != row.stable_security_id
+                    or (row.predecessor_security_id != row.successor_security_id
+                        and (active is None or predecessors.intersection(active)))):
+                # The approved mapping is evidence of a successor, not an
+                # exchange ratio, a cash settlement or an instruction to buy.
+                raise SecurityLifecycleError("successor_requires_economic_terms")
     overrides, links = _resolve_cutovers(identity)
 
     terminal_tickers: set[str] = set()

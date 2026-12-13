@@ -13086,3 +13086,12 @@ Use the same intermediate cache set upstream and at scoring, and compare to
 NYSE sessions instead of calendar endpoints. A materialized reserve follows
 the existing reserve policy and must not inherit a stock ID. Regression tests
 exercise both reserve instruments through next-close fill and restore.
+
+
+### Separate a successor from a same-security name change
+
+An approved successor mapping alone cannot transfer a predecessor ID onto a
+new buy. Require economic continuity at scoring, preview and ledger entry.
+Block cross-ID predecessor actions before enqueue or pending execution and
+retain the preceding verified account unchanged. A directly identified
+successor can still be evaluated independently.

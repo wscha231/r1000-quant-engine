@@ -1193,6 +1193,39 @@ def test_dated_chain_consumed_by_score_preview_and_ledger() -> None:
         assert prices["ACQ"]["close"].tolist() == expected
 
 
+def test_successor_is_not_an_exchange_instruction() -> None:
+    from tools.security_lifecycle import SecurityLifecycleError
+    from unittest import TestCase
+
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        cache = root / "cache_prices"
+        cache.mkdir()
+        for ticker in ("AAA", "BBB", "NEW"):
+            write_prices(cache, ticker, [100., 102., 103.])
+        events = root / "lifecycle.csv"
+        write_lifecycle(events, event_type="security_successor", ticker="BBB", successor_ticker="NEW")
+        for portfolio in ("main", "concentrated"):
+            seed = root / "seed" / f"{portfolio}.json"
+            write_seed(seed, portfolio)
+            account = json.loads(seed.read_bytes())
+            account["positions"][0]["stable_security_id"] = "SECURITY:AAA"
+            seed.write_text(json.dumps(account), encoding="utf-8")
+            target = root / "targets" / f"{portfolio}.csv"
+            write_target(target)
+            frame = pd.read_csv(target)
+            frame["stable_security_id"] = ["SECURITY:AAA", "SECURITY:BBB", ""]
+            frame.to_csv(target, index=False)
+        with TestCase().assertRaisesRegex(SecurityLifecycleError, "successor_requires_economic_terms"):
+            run(args_for(root, "2026-01-06", str(events)))
+        assert not list((root / "paper").rglob("pending_orders.csv"))
+        run(args_for(root, "2026-01-05", str(events)))
+        prior = directory_hashes(root / "paper")
+        with TestCase().assertRaisesRegex(SecurityLifecycleError, "successor_requires_economic_terms"):
+            run(args_for(root, "2026-01-06", str(events)))
+        assert prior == directory_hashes(root / "paper")
+
+
 def test_rename_during_fill_and_new_buy_binding() -> None:
     for before, two_steps in ((True, False), (False, False), (True, True)):
         with tempfile.TemporaryDirectory() as tmp:
@@ -1279,6 +1312,7 @@ def test_materialized_reserve_does_not_inherit_stock_identity() -> None:
 
 
 def main() -> int:
+    test_successor_is_not_an_exchange_instruction()
     test_materialized_reserve_does_not_inherit_stock_identity()
     test_rename_during_fill_and_new_buy_binding()
     test_dated_chain_consumed_by_score_preview_and_ledger()

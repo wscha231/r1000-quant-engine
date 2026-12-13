@@ -183,6 +183,21 @@ def test_ticker_rename_and_predecessor_successor_are_linked_only_when_known() ->
     )
     try:
         assert snapshot.provider_symbol_overrides == {"OLD": "NEW", "PRE": "POST"}
+        from unittest import TestCase
+
+        args = dict(session_date=pd.Timestamp("2026-01-06"),
+                    decision_time_utc=pd.Timestamp("2026-01-06T23:00:00Z"))
+        for mode in ("require_economic_continuity", "require_bound_price_history"):
+            with TestCase().assertRaisesRegex(SecurityLifecycleError, "successor_requires_economic_terms"):
+                resolve_security_lifecycle(
+                    snapshot.source_path, active_tickers={"PRE"}, active_security_ids={"PRE": "SECURITY:PRE"},
+                    **args, **{mode: True},
+                )
+        post = resolve_security_lifecycle(
+            snapshot.source_path, active_tickers={"POST"}, active_security_ids={"POST": "SECURITY:POST"},
+            require_economic_continuity=True, **args,
+        )
+        assert "POST" not in post.provider_symbol_overrides
         assert snapshot.provider_symbol_links["OLD"] == {
             "stable_event_id": "EVENT:REN:20260106",
             "predecessor_ticker": "OLD",

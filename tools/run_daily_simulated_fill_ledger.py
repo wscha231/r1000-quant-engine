@@ -6531,6 +6531,7 @@ def run(args: argparse.Namespace) -> dict[str, Any]:
             session_date=as_of_date,
             decision_time_utc=pd.Timestamp(decision_time),
             active_tickers=active_tickers,
+            require_economic_continuity=True,
             active_security_ids=security_bindings(*active_frames),
         )
         identity = ensure_genesis_identity(

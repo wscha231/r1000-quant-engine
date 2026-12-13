@@ -867,6 +867,7 @@ def run(
         lifecycle = resolve_security_lifecycle(
             repo_path(lifecycle_value),
             session_date=requested_floor,
+            require_economic_continuity=True,
             active_security_ids=security_bindings(positions, provisional_target),
             decision_time_utc=decision_time,
             active_tickers=set(positions.get("ticker", pd.Series(dtype=str)))
@@ -910,6 +911,7 @@ def run(
         lifecycle = resolve_security_lifecycle(
             repo_path(lifecycle_value),
             session_date=as_of,
+            require_economic_continuity=True,
             active_security_ids=security_bindings(positions, target),
             decision_time_utc=decision_time,
             active_tickers=set(positions.get("ticker", pd.Series(dtype=str)))
