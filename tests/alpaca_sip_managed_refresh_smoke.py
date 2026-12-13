@@ -1567,6 +1567,25 @@ class BenchmarkRepairTests(unittest.TestCase):
         self.assertEqual(self.launch()["status"], "BENCHMARK_REPAIR_PREFLIGHT_VERIFIED")
         self.assert_no_capture()
 
+    def test_archive_supplement_creates_meter_parent_in_fresh_worker(self):
+        output_dir = self.root / "outputs" / "a1_benchmark_repair"
+        self.args.output = output_dir / "repair_result.json"
+        self.args.meter = output_dir / "repair_meter.json"
+        self.assertFalse(output_dir.exists())
+
+        self.args.authorize_only = True
+        self.assertEqual(self.launch()["status"], "BENCHMARK_REPAIR_PREFLIGHT_VERIFIED")
+        self.assertFalse(output_dir.exists())
+        self.args.authorize_only = False
+
+        result = self.launch()
+        self.assertEqual(result["status"], "BENCHMARK_REPAIR_CHECKPOINT_VERIFIED")
+        self.assertEqual(result["rows"], 498)
+        meter, _ = self.metered_terminal(result)
+        final = runtime.decode(meter)
+        self.assertEqual((final["status"], final["finalized"], final["usage"]["provider_gets"]),
+                         ("COMPLETE", True, 6))
+
     def test_archive_supplement_exact_admission_and_no_legacy_six_get_route(self):
         self.control["per_run_allowance"]["provider_gets"] = 4
         with self.assertRaisesRegex(runtime.Refused, "^BENCHMARK_REPAIR_BUDGET$"):
