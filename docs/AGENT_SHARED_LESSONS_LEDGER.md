@@ -13120,3 +13120,11 @@ when the next manifest replaced it. Reconstruct the exact reviewed snapshot
 from the prior session, clock and matching source hash, then replay the
 staged result before publication. A changed or unavailable source blocks
 advancement without modifying the accepted parent.
+
+
+### Retain exact predecessor target bindings in legacy settlement replay
+
+The unbound reconstruction cannot reproduce a prior decision that included
+security IDs. Recover those bindings only from the unchanged original target
+bytes recorded for each portfolio. Re-resolve at the original cutoff and
+require the full snapshot digest to match, otherwise leave the parent intact.

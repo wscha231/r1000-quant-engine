@@ -1383,6 +1383,29 @@ def test_prior_positive_settlement_requires_exact_reconstruction() -> None:
         fills = pd.DataFrame([dict(event_type="LIFECYCLE_SETTLEMENT", target_hash=original.snapshot_hash)])
         receipts = _settlement_history(directory, fills, later)
         assert receipts == {original.snapshot_hash: original.settlement_payload}
+        bound = resolve_security_lifecycle(
+            events, session_date=pd.Timestamp("2026-01-06"),
+            decision_time_utc=pd.Timestamp("2026-01-06T23:00Z"), active_tickers={"AAA", "BBB"},
+            active_security_ids={"AAA": "SECURITY:AAA", "BBB": "SECURITY:BBB"},
+        )
+        target = root / "target.csv"
+        write_target(target)
+        frame = pd.read_csv(target)
+        frame["stable_security_id"] = ["SECURITY:AAA", "SECURITY:BBB", ""]
+        frame.to_csv(target, index=False)
+        source_hash = hashlib.sha256(target.read_bytes()).hexdigest()
+        (root / "summary.json").write_text(json.dumps({
+            "security_lifecycle": bound.audit(), "portfolios": {"main": {"source_target_sha256": source_hash}},
+        }))
+        prior = json.loads((directory / "manifest.json").read_bytes())
+        prior["security_lifecycle_snapshot_hash"] = bound.snapshot_hash
+        (directory / "manifest.json").write_text(json.dumps(prior))
+        fills["target_hash"] = bound.snapshot_hash
+        receipts = _settlement_history(directory, fills, later, target_paths={"main": target})
+        assert receipts[bound.snapshot_hash] == bound.settlement_payload
+        target.write_bytes(target.read_bytes() + b"\n")
+        with TestCase().assertRaisesRegex(PaperLedgerIntegrityError, "prior target changed"):
+            _settlement_history(directory, fills, later, target_paths={"main": target})
         (root / "summary.json").write_text("{}")
         with TestCase().assertRaisesRegex(PaperLedgerIntegrityError, "unbound prior settlement"):
             _settlement_history(directory, fills, later)

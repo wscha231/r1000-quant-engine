@@ -2130,7 +2130,10 @@ def _validate_execution_price_source(
     return relative
 
 
-def _settlement_history(directory: Path, fills: pd.DataFrame, lifecycle: SecurityLifecycleSnapshot) -> dict:
+def _settlement_history(
+    directory: Path, fills: pd.DataFrame, lifecycle: SecurityLifecycleSnapshot,
+    *, target_paths: dict[str, Path] | None = None,
+) -> dict:
     """Recover prior positive settlements only from an exact archived decision."""
     prior = read_json(directory / "manifest.json")
     receipts = dict(prior.get("settlement_receipts", {}))
@@ -2151,12 +2154,31 @@ def _settlement_history(directory: Path, fills: pd.DataFrame, lifecycle: Securit
                     or prior.get("security_lifecycle_source_sha256") != lifecycle.source_sha256
                     or not lifecycle.source_path or not old.get("decision_time_utc")):
                 raise PaperLedgerIntegrityError("BLOCKED_LIFECYCLE_EVIDENCE", "unbound prior settlement")
+            day = pd.Timestamp(old["session_date"])
+            active = set(old["terminal_tickers"]) | set(old["provider_symbol_links"])
+            cutoff = pd.Timestamp(old["decision_time_utc"])
             recovered = resolve_security_lifecycle(
-                lifecycle.source_path, session_date=pd.Timestamp(old["session_date"]),
-                decision_time_utc=pd.Timestamp(old["decision_time_utc"]),
-                active_tickers=set(old["terminal_tickers"]) | set(old["provider_symbol_links"]),
-                require_economic_continuity=True,
+                lifecycle.source_path, session_date=day, decision_time_utc=cutoff,
+                active_tickers=active, require_economic_continuity=True,
             )
+            if recovered.snapshot_hash != digest and target_paths:
+                # Reuse original, content-pinned targets only. No current-day
+                # holdings, today's target revision or inferred IDs can replace them.
+                prior_books = read_json(directory.parent / "summary.json").get("portfolios", {})
+                frames = []
+                for book, path in target_paths.items():
+                    expected = prior_books.get(book, {}).get("source_target_sha256")
+                    if not expected or file_hash(path) != expected:
+                        raise PaperLedgerIntegrityError("BLOCKED_LIFECYCLE_EVIDENCE", "prior target changed")
+                    frames.append(normalized_target(path, book, day))
+                    if file_hash(path) != expected:
+                        raise PaperLedgerIntegrityError("BLOCKED_LIFECYCLE_EVIDENCE", "prior target changed")
+                ids = security_bindings(*frames)
+                recovered = resolve_security_lifecycle(
+                    lifecycle.source_path, session_date=day, decision_time_utc=cutoff,
+                    active_tickers=active | set(ids), active_security_ids=ids,
+                    require_economic_continuity=True,
+                )
             if recovered.source_sha256 != old["source_sha256"]:
                 raise PaperLedgerIntegrityError("BLOCKED_LIFECYCLE_EVIDENCE", "prior settlement source changed")
             proof = recovered.settlement_payload
@@ -5886,6 +5908,7 @@ def run_portfolio(
     reserve_mode_explicit: bool,
     replay_session_dates: set[str],
     legacy_schema_profile: str = "",
+    original_target_paths: dict[str, Path] | None = None,
 ) -> dict[str, Any]:
     portfolio_dir = state_root / portfolio
     portfolio_dir.mkdir(parents=True, exist_ok=True)
@@ -6224,7 +6247,7 @@ def run_portfolio(
         }
     )
     write_json(portfolio_dir / "state_meta.json", meta)
-    receipts = _settlement_history(portfolio_dir, fills, lifecycle)
+    receipts = _settlement_history(portfolio_dir, fills, lifecycle, target_paths=original_target_paths)
     manifest = {
         **({"settlement_receipts": receipts} if receipts else {}),
         "schema_version": "daily-simulated-fill-ledger-manifest-v2",
@@ -6634,6 +6657,7 @@ def run(args: argparse.Namespace) -> dict[str, Any]:
                 reserve_mode_explicit=reserve_mode_explicit,
                 replay_session_dates=replay_session_dates,
                 legacy_schema_profile=legacy_schema_profile,
+                original_target_paths=target_paths,
             )
         same_session_count = sum(
             1 for payload in results.values() if payload.get("same_session_reused") is True
