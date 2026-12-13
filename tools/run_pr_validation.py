@@ -244,6 +244,7 @@ DEFAULT_TESTS: list[tuple[str, list[str]]] = [
     ("tests/run287_macro_sidecar_smoke.py", []),
     ("tests/run287_chameleon_macro_risk_smoke.py", []),
     ("tests/run287_chameleon_macro_inputs_smoke.py", []),
+    ("tests/a4_alfred_replay_smoke.py", []),
     ("tests/macro_technical_evidence_smoke.py", []),
     ("tests/macro_research_cycle_smoke.py", []),
     ("tests/long_history_lake_smoke.py", []),

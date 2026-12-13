@@ -432,6 +432,8 @@ A6_FIXED_PROOF_INPUTS = (
 A6_FIXED_PROOF_PROGRAMS = (
     'tools/a4_flow_relationships.py',
     'tools/a4_flow_price_inputs.py',
+    'tools/a4_alfred_replay.py',
+    'tests/a4_alfred_replay_smoke.py',
     'tools/a4_price_fallback.py',
     'tests/a4_price_fallback_smoke.py',
     'tests/a4_flow_relationships_smoke.py',

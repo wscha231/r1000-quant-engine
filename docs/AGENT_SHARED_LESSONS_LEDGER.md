@@ -13182,3 +13182,7 @@ round-trip precision for the as-traded path.
 - A1 archive supplement. A valid UTC string does not prove event order. Bind reservation, completed asset responses, price responses, completion and the final meter to the same worker window in both production and readback. Test reversed and rehashed clocks, not just bad syntax.
 
 - A1 schedule rollback. Verify the UTC execution window against the original worker start and deadline, bind the final schedule check into both reservation and meter, and enforce the same ordering on readback. A later in-window observation must never authorize an earlier launch.
+
+- A4 date-archive research. Schedule expected ALFRED periods independently of delivered rows, and freeze both operands at their own cutoffs. Reserve the 63-session lookback before enforcing contiguous Native reader coverage. Use the exchange calendar for holiday fixtures and a Git checkout for provenance tests. A verified partial lake receipt and component counts do not establish publication time, rights or a usable risk score.
+
+- A6 proof inventory. Register new PR smoke programs in the fixed proof set along with their imported implementation. Test the exact count and membership against the candidate Git tree, including both normal and optimized smoke runs.
