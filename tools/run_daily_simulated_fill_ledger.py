@@ -70,6 +70,7 @@ from tools.run_weekly_evaluation import (  # noqa: E402
 )
 from tools.security_lifecycle import (  # noqa: E402
     SecurityLifecycleSnapshot,
+    SecurityLifecycleError,
     filter_terminal_tickers,
     intermediate_history,
     security_bindings,
@@ -2157,28 +2158,33 @@ def _settlement_history(
             day = pd.Timestamp(old["session_date"])
             active = set(old["terminal_tickers"]) | set(old["provider_symbol_links"])
             cutoff = pd.Timestamp(old["decision_time_utc"])
-            recovered = resolve_security_lifecycle(
-                lifecycle.source_path, session_date=day, decision_time_utc=cutoff,
-                active_tickers=active, require_economic_continuity=True,
-            )
-            if recovered.snapshot_hash != digest and target_paths:
-                # Reuse original, content-pinned targets only. No current-day
-                # holdings, today's target revision or inferred IDs can replace them.
-                prior_books = read_json(directory.parent / "summary.json").get("portfolios", {})
-                frames = []
-                for book, path in target_paths.items():
-                    expected = prior_books.get(book, {}).get("source_target_sha256")
-                    if not expected or file_hash(path) != expected:
-                        raise PaperLedgerIntegrityError("BLOCKED_LIFECYCLE_EVIDENCE", "prior target changed")
-                    frames.append(normalized_target(path, book, day))
-                    if file_hash(path) != expected:
-                        raise PaperLedgerIntegrityError("BLOCKED_LIFECYCLE_EVIDENCE", "prior target changed")
-                ids = security_bindings(*frames)
+            # Restore the IDs before resolving any links. An alias alone
+            # may identify a different economic security on the prior date.
+            prior_books = read_json(directory.parent / "summary.json").get("portfolios", {})
+            frames = []
+            changed_target = False
+            for book, path in (target_paths or {}).items():
+                expected = prior_books.get(book, {}).get("source_target_sha256")
+                if not expected or file_hash(path) != expected:
+                    changed_target = True
+                    break
+                frames.append(normalized_target(path, book, day))
+                if file_hash(path) != expected:
+                    raise PaperLedgerIntegrityError("BLOCKED_LIFECYCLE_EVIDENCE", "prior target changed")
+            # Only an originally unbound digest can match without the target.
+            ids = {} if changed_target else security_bindings(*frames)
+            try:
                 recovered = resolve_security_lifecycle(
                     lifecycle.source_path, session_date=day, decision_time_utc=cutoff,
                     active_tickers=active | set(ids), active_security_ids=ids,
                     require_economic_continuity=True,
                 )
+            except SecurityLifecycleError as exc:
+                if changed_target:
+                    raise PaperLedgerIntegrityError("BLOCKED_LIFECYCLE_EVIDENCE", "prior target changed") from exc
+                raise
+            if changed_target and recovered.snapshot_hash != digest:
+                raise PaperLedgerIntegrityError("BLOCKED_LIFECYCLE_EVIDENCE", "prior target changed")
             if recovered.source_sha256 != old["source_sha256"]:
                 raise PaperLedgerIntegrityError("BLOCKED_LIFECYCLE_EVIDENCE", "prior settlement source changed")
             proof = recovered.settlement_payload

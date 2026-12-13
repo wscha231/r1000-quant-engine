@@ -13128,3 +13128,10 @@ The unbound reconstruction cannot reproduce a prior decision that included
 security IDs. Recover those bindings only from the unchanged original target
 bytes recorded for each portfolio. Re-resolve at the original cutoff and
 require the full snapshot digest to match, otherwise leave the parent intact.
+
+
+### Resolve prior decision IDs before traversing successors
+
+A legacy positive settlement and an independent successor rename can share
+one decision. Resolve the original target hashes before evaluating the
+issuer links. Require exact evidence and an unchanged prior decision digest.

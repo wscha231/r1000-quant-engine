@@ -1383,8 +1383,20 @@ def test_prior_positive_settlement_requires_exact_reconstruction() -> None:
         fills = pd.DataFrame([dict(event_type="LIFECYCLE_SETTLEMENT", target_hash=original.snapshot_hash)])
         receipts = _settlement_history(directory, fills, later)
         assert receipts == {original.snapshot_hash: original.settlement_payload}
+        # A different security in the same snapshot is a directly bound
+        # successor which also changed ticker. Do not resolve it unbound.
+        approved = pd.read_csv(events, keep_default_na=False)
+        write_lifecycle(events, ticker="OLD", event_type="security_successor", successor_ticker="BBB")
+        predecessor = pd.read_csv(events, keep_default_na=False)
+        write_lifecycle(events, ticker="BBB", event_type="ticker_change", successor_ticker="NEXT")
+        rename = pd.read_csv(events, keep_default_na=False)
+        pd.concat([approved, predecessor, rename]).to_csv(events, index=False)
+        later = resolve_security_lifecycle(
+            events, session_date=pd.Timestamp("2026-01-07"),
+            decision_time_utc=pd.Timestamp("2026-01-07T23:00Z"), active_tickers={"NEXT"},
+        )
         bound = resolve_security_lifecycle(
-            events, session_date=pd.Timestamp("2026-01-06"),
+            events, require_economic_continuity=True, session_date=pd.Timestamp("2026-01-06"),
             decision_time_utc=pd.Timestamp("2026-01-06T23:00Z"), active_tickers={"AAA", "BBB"},
             active_security_ids={"AAA": "SECURITY:AAA", "BBB": "SECURITY:BBB"},
         )
@@ -1399,6 +1411,7 @@ def test_prior_positive_settlement_requires_exact_reconstruction() -> None:
         }))
         prior = json.loads((directory / "manifest.json").read_bytes())
         prior["security_lifecycle_snapshot_hash"] = bound.snapshot_hash
+        prior["security_lifecycle_source_sha256"] = bound.source_sha256
         (directory / "manifest.json").write_text(json.dumps(prior))
         fills["target_hash"] = bound.snapshot_hash
         receipts = _settlement_history(directory, fills, later, target_paths={"main": target})
