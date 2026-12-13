@@ -396,9 +396,12 @@ class AdmissionTests(unittest.TestCase):
                         self.assertNotIn('copy',calls)
 
 
-    def forward_fixture(self,root):
+    def forward_fixture(self,root,drive_proof=False):
         from tools import earnings_estimate_drive_generation as drive
         archive,preset,members=self.legacy_handoff_archive(root)
+        if drive_proof:
+            members[drive.ARCHIVE+'/collection_universe.csv']=b'ticker\nMU\n'
+            preset['source_files']+=1
         frame=pd.read_parquet(io.BytesIO(members[drive.ARCHIVE+'/estimates_20260401.parquet']))
         frame['ticker']='MU'; buffer=io.BytesIO();frame.to_parquet(buffer)
         members[drive.ARCHIVE+'/estimates_20260401.parquet']=buffer.getvalue()
@@ -491,12 +494,29 @@ class AdmissionTests(unittest.TestCase):
     def test_bounded_source_forward_real_collector_and_publication_double(self):
         self.run_bounded_forward_case('valid')
 
-    def run_bounded_forward_case(self,damage):
+    def test_drive_pin_forward_and_recheck(self):
+        self.run_bounded_forward_case('valid', drive_proof=True)
+        self.run_bounded_forward_case('parent_changed', drive_proof=True)
+
+    def test_drive_pin_refuses_altered_bytes_before_preparation(self):
+        from tools import earnings_estimate_drive_generation as drive
+        with tempfile.TemporaryDirectory() as temp:
+            root=Path(temp)
+            _,preset,remote,_,inventory,*_=self.forward_fixture(root,drive_proof=True)
+            with patch.object(drive,'LEGACY_20261003',preset),patch.object(drive,'FORWARD_INVENTORY',inventory):
+                path=remote/drive.SIGNALS
+                raw=path.read_bytes()
+                path.write_bytes(raw[:-1]+bytes([raw[-1]^1]))
+                with self.assertRaisesRegex(ValueError, 'legacy_drive_inventory_mismatch'):
+                    drive._prepare_drive_inventory(remote,root/'candidate')
+                self.assertFalse((root/'candidate').exists())
+
+    def run_bounded_forward_case(self,damage,drive_proof=False):
         from tools import earnings_estimate_drive_generation as drive
         from datetime import datetime,timezone
         with tempfile.TemporaryDirectory() as temp:
             root=Path(temp)
-            archive,preset,remote,records,inventory,contract,path,environment=self.forward_fixture(root)
+            archive,preset,remote,records,inventory,contract,path,environment=self.forward_fixture(root,drive_proof)
             if damage=='drip':
                 contract['budget']['active_seconds']=1;path.write_bytes(drive.encoded(contract))
             if damage=='response_cap':
@@ -510,7 +530,7 @@ class AdmissionTests(unittest.TestCase):
                  patch.object(drive,'forward_now',return_value=datetime(2026,7,1,18,tzinfo=timezone.utc)), \
                  patch.dict(os.environ,environment),patch.object(drive,'transfer',side_effect=transfer), \
                  patch.object(c.requests.adapters.HTTPAdapter,'send',send):
-                result=drive.bounded_forward_legacy('gdrive:fixture/',archive,root/'attempt',path,drive.sha256_file(path))
+                result=drive.bounded_forward_legacy('gdrive:fixture/',None if drive_proof else archive,root/'attempt',path,drive.sha256_file(path))
                 if damage=='valid':
                     self.assertTrue(result['source_published'],result)
                     self.assertEqual(result['status'],'SOURCE_PERSISTED_READBACK_VERIFIED_RESEARCH_ONLY')

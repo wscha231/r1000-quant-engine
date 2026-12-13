@@ -654,15 +654,13 @@ jobs:
             } > ~/.config/rclone/rclone.conf
           fi
 
-      - name: Read pinned original and inspect Source only
+      - name: Verify pinned Source inventory without restoring consumers
         env:
-          GH_TOKEN: ${{ github.token }}
           GDRIVE_ROOT_FOLDER_ID: ${{ vars.GDRIVE_ROOT_FOLDER_ID || secrets.GDRIVE_ROOT_FOLDER_ID }}
           EXPECTED_ARCHIVE_FOLDER_ID: ${{ inputs.expected_archive_folder_id }}
         run: |
           set -euo pipefail
           test -n "$EXPECTED_ARCHIVE_FOLDER_ID"
-          gh api "repos/${GITHUB_REPOSITORY}/actions/artifacts/11266510471/zip" > "$RUNNER_TEMP/earnings-legacy-original.zip"
           if [ -n "${GDRIVE_ROOT_FOLDER_ID:-}" ]; then
             BASE="gdrive:"
           else
@@ -670,7 +668,7 @@ jobs:
           fi
           python tools/earnings_estimate_drive_generation.py preflight-legacy \
             --base "$BASE" \
-            --legacy-archive "$RUNNER_TEMP/earnings-legacy-original.zip" \
+            --pinned-drive-inventory \
             --expected-archive-folder-id "$EXPECTED_ARCHIVE_FOLDER_ID" \
             --output-dir outputs/earnings_source_preflight/inspection
 
@@ -753,7 +751,6 @@ jobs:
           fi
       - name: Execute only the named bounded Source transition
         env:
-          GH_TOKEN: ${{ github.token }}
           GDRIVE_ROOT_FOLDER_ID: ${{ vars.GDRIVE_ROOT_FOLDER_ID || secrets.GDRIVE_ROOT_FOLDER_ID }}
           CONTRACT_SHA256: ${{ inputs.source_forward_contract_sha256 }}
           FMP_KEY_NAME: ${{ inputs.fmp_key_name }}
@@ -761,10 +758,9 @@ jobs:
           FMP_API_KEY2: ${{ inputs.fmp_key_name == 'FMP_API_KEY2' && secrets.FMP_API_KEY2 || '' }}
         run: |
           set -euo pipefail
-          gh api "repos/${GITHUB_REPOSITORY}/actions/artifacts/11266510471/zip" > "$RUNNER_TEMP/earnings-legacy-original.zip"
           if [ -n "${GDRIVE_ROOT_FOLDER_ID:-}" ]; then BASE="gdrive:"; else BASE="gdrive:r1000_top30_institutional/"; fi
           python tools/earnings_estimate_drive_generation.py forward-legacy \
-            --base "$BASE" --legacy-archive "$RUNNER_TEMP/earnings-legacy-original.zip" \
+            --base "$BASE" --pinned-drive-inventory \
             --recovery-contract "$RUNNER_TEMP/earnings-forward-contract.json" \
             --contract-sha256 "$CONTRACT_SHA256" \
             --output-dir outputs/earnings_source_forward/attempt

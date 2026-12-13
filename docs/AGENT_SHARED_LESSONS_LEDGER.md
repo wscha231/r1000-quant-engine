@@ -13007,3 +13007,15 @@ price grid and cannot establish future suspensions.
 - Carry the parent's full reservation and charge one separate full debit
   per refusal. Require an exact new OWNER grant for the unchanged child
   allowance. Missing, mixed, repeated or additional runs block renewal.
+
+
+## 2026-12-13 — Preserve the original earnings state when the recovery ZIP is unavailable
+
+The daily archive failed before provider access. Its markerless baseline has 63 snapshots
+and a 993-row queue. The original Actions artifact returned HTTP 404. The 70 individual
+Source files still matched the aggregate inventory pinned before this failure. Compare the
+entire independently pinned inventory before parsing or preparing any candidate. Check the
+same inventory again before collector entry and re-read the parent before publication.
+Matching legacy bytes do not refresh clocks, repair the missing transaction, authorize
+a provider call or permit any Paper action. Only a genuine approved forward transaction
+can replace the old state.

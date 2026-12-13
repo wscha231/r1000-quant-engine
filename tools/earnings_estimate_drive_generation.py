@@ -299,6 +299,24 @@ def prepare_legacy_handoff(archive_path, output_root):
     if (not required <= set(selected) or len(selected) != LEGACY_20261003['source_files']
             or sum(map(len, selected.values())) > 16 * 1024 * 1024):
         raise ValueError('legacy_source_inventory')
+    return _prepare_selected(selected, archive_path, output, "PINNED_ZIP")
+
+
+def _prepare_drive_inventory(observed, output):
+    """Recheck the complete independently pinned inventory before parsing anything."""
+    if observed.is_symlink() or not observed.is_dir() or output.exists() or output.is_symlink():
+        raise ValueError('legacy_inventory_path')
+    records = files(observed)
+    if hashlib.sha256(encoded(records)).hexdigest() != FORWARD_INVENTORY:
+        raise ValueError('legacy_drive_inventory_mismatch')
+    selected = {name: (observed / name).read_bytes() for name in records}
+    if any(hashlib.sha256(raw).hexdigest() != records[name]['sha256']
+           for name, raw in selected.items()):
+        raise ValueError('legacy_drive_bytes_changed')
+    return _prepare_selected(selected, observed, output, "PINNED_DRIVE_INVENTORY")
+
+
+def _prepare_selected(selected, archive_path, output, evidence):
     summary = json.loads(selected[DAILY + '/summary.json'])
     if summary.get('transaction_commit') or summary.get('legacy_handoff'):
         raise ValueError('legacy_summary_is_not_markerless_baseline')
@@ -345,6 +363,7 @@ def prepare_legacy_handoff(archive_path, output_root):
         'status': 'VERIFIED_LEGACY_BASELINE_PREPARED_NOT_CURRENT',
         'prepared_at': datetime.now(timezone.utc).isoformat(),
         'payload': str(payload), 'original_archive': str(archive_path), 'source_artifact': dict(LEGACY_20261003),
+        'baseline_evidence': evidence,
         'snapshot_files': len(history), 'queue_rows': len(rows), 'preserved_files': input_records,
         'original_status': summary.get('status'), 'current_state_refusal': current_refusal,
         'adapter_sha256': sha256_file(Path(__file__)), 'live_source_base_verified': False,
@@ -389,7 +408,13 @@ def verify_legacy_handoff(receipt_path, *, snapshot_dir, summary_path, signals_p
             or any(Path(supplied[key]).resolve() != path.resolve() for key, path in expected_paths.items())):
         raise ValueError('legacy_prepared_binding_mismatch')
     with tempfile.TemporaryDirectory(prefix='earnings-legacy-verify-') as temp:
-        expected = prepare_legacy_handoff(receipt.get('original_archive', ''), Path(temp) / 'checked')
+        if receipt.get('baseline_evidence') == 'PINNED_DRIVE_INVENTORY':
+            observed = receipt_path.parent.parent / 'observed'
+            if Path(receipt.get('original_archive', '')) != observed:
+                raise ValueError('legacy_inventory_binding')
+            expected = _prepare_drive_inventory(observed, Path(temp) / 'checked')
+        else:
+            expected = prepare_legacy_handoff(receipt.get('original_archive', ''), Path(temp) / 'checked')
     if (receipt.get('preserved_files') != expected['preserved_files']
             or files(payload) != expected['preserved_files']):
         raise ValueError('legacy_prepared_bytes_changed_or_consumed')
@@ -398,6 +423,7 @@ def verify_legacy_handoff(receipt_path, *, snapshot_dir, summary_path, signals_p
         'schema': 'earnings-verified-legacy-forward-parent-v1',
         'prepared_receipt_sha256': hashlib.sha256(receipt_bytes).hexdigest(),
         'original_artifact': dict(LEGACY_20261003),
+        'baseline_evidence': expected['baseline_evidence'],
         'baseline_inventory_sha256': hashlib.sha256(encoded(expected['preserved_files'])).hexdigest(),
         'baseline_checkpoint_sha256': sha256_file(checkpoint_path),
         'baseline_queue_sha256': sha256_file(queue_path),
@@ -460,8 +486,13 @@ def preflight_legacy_base(base, archive_path, output_root, expected_archive_fold
             raise ValueError('source_preflight_current_head_requires_normal_verification')
 
     try:
-        expected = prepare_legacy_handoff(archive_path, output / 'expected')
-        records = expected['preserved_files']
+        if archive_path is None:
+            # Names are fixed. Remote metadata is only a transfer limit, never evidence.
+            records = {name: None for name in (SIGNALS, DAILY + '/summary.json',
+                       DAILY + '/collection_queue.csv', DAILY + '/archive_manifest.json')}
+        else:
+            expected = prepare_legacy_handoff(archive_path, output / 'expected')
+            records = expected['preserved_files']
         parent = listing(base + str(PurePosixPath(ARCHIVE).parent), directory=True)
         folders = [row for row in parent if row.get('Name') == PurePosixPath(ARCHIVE).name]
         if (len(folders) != 1 or folders[0].get('IsDir') is not True
@@ -476,6 +507,17 @@ def preflight_legacy_base(base, archive_path, output_root, expected_archive_fold
         def archive_inventory():
             inventory = listing(base + ARCHIVE, directory=True)
             names = [row.get('Path') for row in inventory]
+            if archive_path is None and not archive_records:
+                fixed = {'collection_checkpoint.json', 'archive_index.jsonl', 'collection_universe.csv'}
+                if (len(names) != LEGACY_20261003['snapshot_files'] + len(fixed)
+                        or not fixed.issubset(names)
+                        or any(name not in fixed and not re.fullmatch(r'estimates_[0-9]{8}\.parquet', name)
+                               for name in names)
+                        or any(type(row.get('Size')) is not int or not 0 <= row['Size'] <= 2*1024*1024
+                               for row in inventory)
+                        or sum(row['Size'] for row in inventory) > 16*1024*1024):
+                    raise ValueError('source_preflight_archive_inventory_changed')
+                archive_records.update({row['Path']: {'size_bytes': row['Size']} for row in inventory})
             if (len(names) != len(set(names)) or set(names) != set(archive_records)
                     or any(row.get('IsDir') is not False
                            or type(row.get('Size')) is not int
@@ -496,11 +538,15 @@ def preflight_legacy_base(base, archive_path, output_root, expected_archive_fold
                 continue
             stat = listing(base + name)
             if (stat.get('IsDir') is not False or type(stat.get('Size')) is not int
-                    or stat['Size'] != record['size_bytes']):
+                    or not 0 <= stat['Size'] <= 2*1024*1024
+                    or (record is not None and stat['Size'] != record['size_bytes'])):
                 raise ValueError('source_preflight_component_size_changed')
             target = observed / name
             target.parent.mkdir(parents=True, exist_ok=True)
             transfer('copyto', base + name, target, '--checksum', '--max-transfer', '2MiB')
+        if archive_path is None:
+            expected = _prepare_drive_inventory(observed, output / 'expected')
+            records = expected['preserved_files']
         if files(observed) != records:
             raise ValueError('source_preflight_original_bytes_mismatch')
         if before != archive_inventory():
@@ -512,6 +558,7 @@ def preflight_legacy_base(base, archive_path, output_root, expected_archive_fold
             source_files=len(records), snapshot_files=expected['snapshot_files'], queue_rows=expected['queue_rows'],
             source_inventory_sha256=hashlib.sha256(encoded(records)).hexdigest(),
             original_artifact=dict(LEGACY_20261003), files=records,
+            baseline_evidence=expected['baseline_evidence'],
             original_status=summary.get('status'), original_generated_at_utc=summary.get('generated_at_utc'),
             next_action='VERIFY_PROVIDER_RIGHTS_BUDGET_AND_EXACT_FORWARD_ATTEMPT_SEPARATELY')
     except Exception as exc:
@@ -838,12 +885,16 @@ def main():
     parser.add_argument('operation', choices=('publish', 'restore', 'prepare-legacy', 'preflight-legacy', 'check-forward-contract', 'forward-legacy'))
     parser.add_argument('--base')
     parser.add_argument('--workspace', default=str(ROOT))
-    parser.add_argument('--legacy-archive')
+    proof = parser.add_mutually_exclusive_group()
+    proof.add_argument('--legacy-archive')
+    proof.add_argument('--pinned-drive-inventory', action='store_true')
     parser.add_argument('--output-dir')
     parser.add_argument('--expected-archive-folder-id')
     parser.add_argument('--recovery-contract')
     parser.add_argument('--contract-sha256')
     args = parser.parse_args()
+    if args.pinned_drive_inventory and args.operation not in ('preflight-legacy', 'forward-legacy'):
+        parser.error('drive proof is restricted to explicit legacy preflight and forward')
     if args.operation in ('check-forward-contract', 'forward-legacy'):
         if not args.recovery_contract or not args.contract_sha256:
             parser.error('forward operations require fixed recovery contract and byte SHA256')
@@ -851,15 +902,15 @@ def main():
             forward_contract(args.recovery_contract, args.contract_sha256)
             print('SOURCE_FORWARD_CONTRACT_VERIFIED_NOT_EXECUTED')
             return 0
-        if not all((args.base, args.legacy_archive, args.output_dir)):
-            parser.error('forward-legacy requires base, pinned archive and new output')
+        if not all((args.base, args.legacy_archive or args.pinned_drive_inventory, args.output_dir)):
+            parser.error('forward-legacy requires base, pinned proof and new output')
         result = bounded_forward_legacy(args.base, args.legacy_archive, args.output_dir,
             args.recovery_contract, args.contract_sha256)
         print(json.dumps({key:result.get(key) for key in ('status','reason','source_published')}))
         return 0 if result['source_published'] else 2
     if args.operation == 'preflight-legacy':
-        if not all((args.base, args.legacy_archive, args.output_dir, args.expected_archive_folder_id)):
-            parser.error('preflight-legacy requires base, pinned archive, new output and independently known folder ID')
+        if not all((args.base, args.legacy_archive or args.pinned_drive_inventory, args.output_dir, args.expected_archive_folder_id)):
+            parser.error('preflight-legacy requires base, pinned proof, new output and independently known folder ID')
         result = preflight_legacy_base(args.base, args.legacy_archive, args.output_dir, args.expected_archive_folder_id)
         print(json.dumps({key: result.get(key) for key in ('status', 'reason', 'namespace_verified',
             'generation_head_absence_verified', 'source_files', 'legacy_bytes_verified')}))
