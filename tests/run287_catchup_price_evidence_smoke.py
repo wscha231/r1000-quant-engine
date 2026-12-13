@@ -152,7 +152,9 @@ def file_record(path: Path, artifact: Path) -> dict[str, object]:
     }
 
 
-def convert_to_multi_session_capture(artifact: Path, metadata: Path) -> Path:
+def convert_to_multi_session_capture(
+    artifact: Path, metadata: Path, *, paper_split_basis: bool = False
+) -> Path:
     metadata_payload = json.loads(metadata.read_text(encoding="utf-8"))
     metadata_payload["workflow_event"] = "workflow_dispatch"
     metadata_payload["workflow_conclusion"] = "success"
@@ -197,6 +199,7 @@ def convert_to_multi_session_capture(artifact: Path, metadata: Path) -> Path:
         source_price,
         {
             "schema_version": "run287-replay-price-cache-manifest-v2",
+            **({"paper_close_basis": "AS_TRADED_SHARE_UNITS"} if paper_split_basis else {}),
             "status": "completed",
             "exact_operating_universe": True,
             "refresh_through_date": "2026-07-21",
@@ -267,9 +270,16 @@ def convert_to_multi_session_capture(artifact: Path, metadata: Path) -> Path:
                 "live_trading_enabled": False,
             },
         )
-        pd.DataFrame(
+        rows = pd.DataFrame(
             [source_row(ticker, latest_price_date=session) for ticker in ticker_union]
-        ).to_csv(snapshot, index=False)
+        )
+        if paper_split_basis:
+            rows["paper_close_basis"] = "AS_TRADED_SHARE_UNITS"
+            rows["stock_split_ratio"] = 0.0
+            if session == SESSION_DATE:
+                rows.loc[rows["ticker"].eq("AAA"), "stock_split_ratio"] = 8.0
+            rows["adjusted_close"] = rows["previous_close"]
+        rows.to_csv(snapshot, index=False)
         report.write_text("# capture fixture\n", encoding="utf-8")
         records.append(
             {
@@ -480,6 +490,22 @@ def test_multi_session_capture_selects_exact_session_and_binds_whole_tree() -> N
         ]
         assert not blocked_cache.exists()
 
+        split_root = root / "with_splits"
+        split_artifact, split_metadata = make_artifact(split_root)
+        convert_to_multi_session_capture(split_artifact, split_metadata, paper_split_basis=True)
+        split_result, split_cache, _ = run_build(split_root, split_artifact, split_metadata)
+        assert split_result["status"] == READY_STATUS, split_result
+        split_manifest = json.loads((split_cache / "manifest.json").read_text(encoding="utf-8"))
+        assert split_manifest["paper_share_basis"] == {
+            "close_basis": "AS_TRADED_SHARE_UNITS", "effective_ratios": {"AAA": 8.0}
+        }
+        verify = validate_replay_price_evidence(
+            price_cache=split_cache,
+            manifest_path=split_cache / "manifest.json",
+            as_of_date=pd.Timestamp(SESSION_DATE),
+        )
+        assert verify["ticker_count"] == 2
+
         gap_root = root / "gap"
         gap_artifact, gap_metadata = make_artifact(gap_root)
         gap_capture = convert_to_multi_session_capture(
@@ -508,6 +534,31 @@ def test_multi_session_capture_selects_exact_session_and_binds_whole_tree() -> N
             "capture_plan_session_sequence"
         ]
         assert not gap_cache.exists()
+
+
+def test_selected_capture_replacement_cannot_rebase_evidence() -> None:
+    from unittest.mock import patch
+    from tools import build_run287_catchup_price_evidence as consumer
+
+    with TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        artifact, metadata = make_artifact(root)
+        convert_to_multi_session_capture(artifact, metadata, paper_split_basis=True)
+        resolve = consumer.resolve_source_files
+
+        def replace_after_capture_check(**kwargs):
+            result = resolve(**kwargs)
+            path = result[0]["market_snapshot_csv"]
+            rows = pd.read_csv(path)
+            rows.loc[rows["ticker"].eq("AAA"), "stock_split_ratio"] = 2.0
+            rows.to_csv(path, index=False)
+            return result
+
+        with patch.object(consumer, "resolve_source_files", side_effect=replace_after_capture_check):
+            payload, cache, _ = run_build(root, artifact, metadata)
+        assert payload["status"] == BLOCKED_STATUS, "replaced split became replay evidence"
+        assert payload["contract_failures"] == ["artifact_source_changed_during_validation"]
+        assert not cache.exists()
 
 
 def test_fails_closed_on_stale_missing_duplicate_and_future_rows() -> None:
@@ -691,6 +742,7 @@ def test_github_compare_contract_accepts_real_shape_and_blocks_non_ancestors() -
 if __name__ == "__main__":
     test_materializes_only_exact_used_rows_with_provenance()
     test_multi_session_capture_selects_exact_session_and_binds_whole_tree()
+    test_selected_capture_replacement_cannot_rebase_evidence()
     test_fails_closed_on_stale_missing_duplicate_and_future_rows()
     test_fails_closed_on_untrusted_time_identity_and_safety_flags()
     test_github_compare_contract_accepts_real_shape_and_blocks_non_ancestors()
