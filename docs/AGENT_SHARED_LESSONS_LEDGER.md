@@ -1,5 +1,12 @@
 # Agent Shared Lessons Ledger
 
+### 2026-12-14 - Carry the reservation when the benchmark meter is missing
+
+- An Actions result can report zero provider and Drive requests without a
+  final meter. Keep the hosted result and carry the entire signed reservation.
+  A later control must bind the original control and exact failed attempt
+  before its new approval can authorize another capture.
+
 ### 2026-12-14 - Create the benchmark meter directory in the capture job
 
 - Run 49123442867/1 reported `BENCHMARK_REPAIR_INTERNAL` and zero
