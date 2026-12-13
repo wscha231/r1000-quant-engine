@@ -493,12 +493,39 @@ def preflight_legacy_base(base, archive_path, output_root, expected_archive_fold
         else:
             expected = prepare_legacy_handoff(archive_path, output / 'expected')
             records = expected['preserved_files']
-        parent = listing(base + str(PurePosixPath(ARCHIVE).parent), directory=True)
-        folders = [row for row in parent if row.get('Name') == PurePosixPath(ARCHIVE).name]
-        if (len(folders) != 1 or folders[0].get('IsDir') is not True
-                or folders[0].get('ID') != expected_archive_folder_id):
-            raise ValueError('source_preflight_namespace_mismatch')
-        receipt['observed_archive_folder_id'] = folders[0]['ID']
+        def component_inventory():
+            """Drive permits duplicate names. A --stat lookup can hide a second object."""
+            components = {}
+            for parent in (str(PurePosixPath(ARCHIVE).parent), DAILY):
+                children = listing(base + parent, directory=True)
+                targets = [name for name in records if str(PurePosixPath(name).parent) == parent]
+                if parent != DAILY:
+                    targets.append(ARCHIVE)
+                for name in targets:
+                    leaf = PurePosixPath(name).name
+                    hits = [row for row in children if leaf in (row.get('Name'), row.get('Path'))]
+                    if len(hits) != 1:
+                        raise ValueError('source_preflight_component_ambiguous')
+                    row = hits[0]
+                    key = row.get('ID')
+                    if (row.get('Name') != leaf or row.get('Path') != leaf
+                            or not isinstance(key, str) or not key.strip()
+                            or sum(item.get('ID') == key for item in children) != 1):
+                        raise ValueError('source_preflight_component_identity')
+                    if name == ARCHIVE:
+                        if row.get('IsDir') is not True or key != expected_archive_folder_id:
+                            raise ValueError('source_preflight_namespace_mismatch')
+                    elif (row.get('IsDir') is not False or type(row.get('Size')) is not int
+                          or not 0 <= row['Size'] <= 2*1024*1024
+                          or (records[name] is not None and row['Size'] != records[name]['size_bytes'])):
+                        raise ValueError('source_preflight_component_size_changed')
+                    components[name] = (key, row['Size'] if name != ARCHIVE else None)
+            if len({item[0] for item in components.values()}) != len(components):
+                raise ValueError('source_preflight_duplicate_object_id')
+            return components
+
+        components = component_inventory()
+        receipt['observed_archive_folder_id'] = components[ARCHIVE][0]
         receipt['namespace_verified'] = True
         head_absent()
         archive_records = {name.removeprefix(ARCHIVE + '/'): record for name, record in records.items()
@@ -527,6 +554,10 @@ def preflight_legacy_base(base, archive_path, output_root, expected_archive_fold
             return sorted((row['Path'], row.get('ID'), row['Size']) for row in inventory)
 
         before = archive_inventory()
+        object_ids = [item[0] for item in components.values()] + [key for _, key, _ in before]
+        if (any(not isinstance(key, str) or not key.strip() for key in object_ids)
+                or len(set(object_ids)) != len(object_ids)):
+            raise ValueError('source_preflight_duplicate_object_id')
         observed = output / 'observed'
         target = observed / ARCHIVE
         target.mkdir(parents=True)
@@ -536,11 +567,6 @@ def preflight_legacy_base(base, archive_path, output_root, expected_archive_fold
         for name, record in records.items():
             if name.startswith(ARCHIVE + '/'):
                 continue
-            stat = listing(base + name)
-            if (stat.get('IsDir') is not False or type(stat.get('Size')) is not int
-                    or not 0 <= stat['Size'] <= 2*1024*1024
-                    or (record is not None and stat['Size'] != record['size_bytes'])):
-                raise ValueError('source_preflight_component_size_changed')
             target = observed / name
             target.parent.mkdir(parents=True, exist_ok=True)
             transfer('copyto', base + name, target, '--checksum', '--max-transfer', '2MiB')
@@ -549,12 +575,13 @@ def preflight_legacy_base(base, archive_path, output_root, expected_archive_fold
             records = expected['preserved_files']
         if files(observed) != records:
             raise ValueError('source_preflight_original_bytes_mismatch')
-        if before != archive_inventory():
+        if before != archive_inventory() or components != component_inventory():
             raise ValueError('source_preflight_archive_changed_during_read')
         head_absent()
         summary = json.loads((observed / DAILY / 'summary.json').read_text(encoding='utf-8'))
         receipt.update(status='LEGACY_SOURCE_BYTES_VERIFIED_READ_ONLY',
             generation_head_absence_verified=True, legacy_bytes_verified=True,
+            object_set_sha256=hashlib.sha256(encoded([before, components])).hexdigest(),
             source_files=len(records), snapshot_files=expected['snapshot_files'], queue_rows=expected['queue_rows'],
             source_inventory_sha256=hashlib.sha256(encoded(records)).hexdigest(),
             original_artifact=dict(LEGACY_20261003), files=records,
@@ -820,12 +847,18 @@ def bounded_forward_legacy(base, archive_path, output_root, contract_path, expec
     globals()['transfer']=lambda *a,**k:meter.transfer(original_transfer,*a,**k)
     collector.requests.Session=lambda:session
     try:
+        parent_identity = None
         def parent_check(label):
+            nonlocal parent_identity
             meter.check()
             result=preflight_legacy_base(base,archive_path,output/label,contract['expected_archive_folder_id'])
-            if (not result.get('legacy_bytes_verified')
+            identity = result.get('object_set_sha256')
+            if (not isinstance(identity, str) or not HEX.fullmatch(identity)
+                    or (parent_identity is not None and identity != parent_identity)
+                    or not result.get('legacy_bytes_verified')
                     or result.get('source_inventory_sha256') != contract['expected_inventory_sha256']):
                 raise ValueError('source_forward_parent_changed_or_unverified')
+            parent_identity = identity
             return result
         parent_check('initial_parent')
         prepared=output/'initial_parent/expected'; payload=prepared/'payload'

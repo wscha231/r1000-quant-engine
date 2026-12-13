@@ -13019,3 +13019,11 @@ same inventory again before collector entry and re-read the parent before public
 Matching legacy bytes do not refresh clocks, repair the missing transaction, authorize
 a provider call or permit any Paper action. Only a genuine approved forward transaction
 can replace the old state.
+
+
+## 2026-12-13 — Check companion file identities throughout earnings recovery
+
+A6 reproduced an ambiguous Drive summary with one matching file and a duplicate.
+Enumerate the parents before and after reading, require one unique object per
+companion and compare the object-set digest again before publication and before
+head advancement. A single-file stat plus a matching digest can hide ambiguity.

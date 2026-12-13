@@ -443,7 +443,17 @@ class AdmissionTests(unittest.TestCase):
             def stat(p):
                 return dict(Name=p.name,Path=p.name,IsDir=p.is_dir(),Size=-1 if p.is_dir() else p.stat().st_size,
                     ID='SOURCE_FOLDER_12345' if p.is_dir() else 'file_'+p.name)
-            if command=='lsjson':return json.dumps(stat(source) if '--stat' in options else [stat(p) for p in source.iterdir()])
+            if command=='lsjson':
+                if '--stat' in options:
+                    return json.dumps(stat(source))
+                rows=[stat(p) for p in source.iterdir()]
+                stage=sum(cmd=='lsjson' and name==str(left) for cmd,name,_ in calls)
+                for row in list(rows):
+                    if row['Name']=='summary.json' and damage=='switch_parent_id' and stage>=3:
+                        row['ID']='different_summary'
+                    if row['Name']=='summary.json' and damage=='duplicate_before_head' and stage>=5:
+                        rows.append(dict(row,ID='ambiguous'))
+                return json.dumps(rows)
             self.assertIn('--max-transfer',options);self.assertIn('--cutoff-mode',options)
             target=local(right)
             upload=str(right).startswith('gdrive:fixture/')
@@ -497,6 +507,44 @@ class AdmissionTests(unittest.TestCase):
     def test_drive_pin_forward_and_recheck(self):
         self.run_bounded_forward_case('valid', drive_proof=True)
         self.run_bounded_forward_case('parent_changed', drive_proof=True)
+
+    def test_drive_component_ambiguity_and_identity_changes(self):
+        from tools import earnings_estimate_drive_generation as drive
+        for leaf in ('summary.json','collection_queue.csv','archive_manifest.json',
+                     'earnings_revision_signals.parquet'):
+            for damage in ('duplicate','no_id','replaced','shared_id'):
+                with self.subTest(leaf=leaf,damage=damage),tempfile.TemporaryDirectory() as temp:
+                    root=Path(temp)
+                    _,preset,remote,_,inventory,*_=self.forward_fixture(root,drive_proof=True)
+                    transfer,_=self.forward_doubles(remote,'valid',[])
+                    state=[]
+                    def contaminated(verb,src,*opts,**kw):
+                        raw=transfer(verb,src,*opts,**kw)
+                        if verb!='lsjson' or '--stat' in opts:
+                            return raw
+                        rows=json.loads(raw)
+                        for row in list(rows):
+                            if row['Name']!=leaf:
+                                continue
+                            state.append(1)
+                            if damage=='duplicate':
+                                rows.append(dict(row,ID='second'))
+                            if damage=='no_id':
+                                row.pop('ID')
+                            if damage=='replaced' and len(state)>1:
+                                row['ID']='replacement'
+                            if damage=='shared_id':
+                                row['ID']=next(item['ID'] for item in rows if item is not row)
+                        return json.dumps(rows)
+                    with patch.object(drive,'LEGACY_20261003',preset),patch.object(
+                            drive,'FORWARD_INVENTORY',inventory),patch.object(drive,'transfer',side_effect=contaminated):
+                        result=drive.preflight_legacy_base('gdrive:fixture/',None,root/'inspection','SOURCE_FOLDER_12345')
+                    self.assertTrue(state)
+                    self.assertFalse(result['legacy_bytes_verified'],result)
+                    self.assertFalse(result['canonical_write_performed'])
+        for damage in ('duplicate_before_head','switch_parent_id'):
+            result=self.run_bounded_forward_case(damage,drive_proof=True)
+            self.assertFalse(result['meter']['head_write_attempted'])
 
     def test_drive_pin_refuses_altered_bytes_before_preparation(self):
         from tools import earnings_estimate_drive_generation as drive
