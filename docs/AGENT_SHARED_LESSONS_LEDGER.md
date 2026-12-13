@@ -13180,3 +13180,5 @@ round-trip precision for the as-traded path.
 - A6 #915 follow-up. Starting a fresh source hash after resolving the capture can accept a replaced session CSV. Bind the first verified identities through parsing and cache publication, including the selected split ratio and close.
 
 - A1 archive supplement. A valid UTC string does not prove event order. Bind reservation, completed asset responses, price responses, completion and the final meter to the same worker window in both production and readback. Test reversed and rehashed clocks, not just bad syntax.
+
+- A1 schedule rollback. Verify the UTC execution window against the original worker start and deadline, bind the final schedule check into both reservation and meter, and enforce the same ordering on readback. A later in-window observation must never authorize an earlier launch.

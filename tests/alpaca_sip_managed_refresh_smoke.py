@@ -1701,6 +1701,46 @@ class BenchmarkRepairTests(unittest.TestCase):
                 self.launch()
         self.assert_blocked_meter("BENCHMARK_REPAIR_CLOCK_ORDER", 6)
 
+    def test_archive_supplement_window_is_anchored_to_worker_start(self):
+        self.control["not_before"] = "2026-12-13T02:50:00Z"
+        self.now = runtime.campaign.utc("2026-12-13T02:59:55Z")
+        with self.assertRaisesRegex(runtime.Refused, "BENCHMARK_REPAIR_SCHEDULE_FENCE"):
+            self.launch()
+        self.assert_no_capture()
+        opening = self.now + timedelta(seconds=5)
+        self.assertGreater(repair.worker_deadline(self.control, opening), opening)
+        wide = dict(self.control, expires_at="2026-12-14T00:00:00Z")
+        with self.assertRaisesRegex(runtime.Refused, "BENCHMARK_REPAIR_SCHEDULE_FENCE"):
+            repair.worker_deadline(wide, opening.replace(hour=22, minute=29))
+
+    def test_archive_supplement_clock_rollback_after_schedule_stops_before_transport(self):
+        preflight = repair.preflight
+
+        def rewind(*args):
+            result = preflight(*args)
+            self.now -= timedelta(seconds=5)
+            return result
+
+        with patch.object(repair, "preflight", side_effect=rewind):
+            with self.assertRaisesRegex(runtime.Refused, "BENCHMARK_REPAIR_CLOCK_ORDER"):
+                self.launch()
+        self.assert_no_capture()
+
+    def test_archive_supplement_reader_checks_schedule_and_worker_day(self):
+        self.control["not_before"] = "2026-12-13T02:50:00Z"
+        meter_bytes, ref = self.metered_terminal(self.launch())
+        self.set_archive_reader_meter()
+        for field, value, reason in (
+            ("managed_worker_started_at", "2026-12-13T02:59:55Z", "SCHEDULE_FENCE"),
+            ("benchmark_schedule_checked_at", "2026-12-13T10:00:05Z", "CLOCK_ORDER"),
+        ):
+            changed = runtime.decode(meter_bytes)
+            changed[field] = value
+            body = runtime.encoded(changed)
+            with self.subTest(field=field), self.assertRaisesRegex(runtime.Refused, "BENCHMARK_REPAIR_" + reason):
+                repair.read_complete(self.drive, self.control, self.control_sha, ref, body,
+                                     runtime.digest(body), clock=lambda: self.now)
+
     def test_archive_supplement_clock_rejects_early_reservation_before_provider(self):
         private_bytes = runtime.private_bytes
         evidence_ref = self.control["benchmark_price_repair"]["evidence_ref"]

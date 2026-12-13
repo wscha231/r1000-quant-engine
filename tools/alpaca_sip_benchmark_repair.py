@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 import argparse
-from datetime import timedelta
+from datetime import timedelta, timezone
 import gzip
 import io
 import os
@@ -95,7 +95,12 @@ def receipt_time(value):
 def worker_deadline(control, started):
     expires_at = receipt_time(control.get("expires_at"))
     require(receipt_time(control.get("not_before")) <= started < expires_at, "BENCHMARK_REPAIR_CLOCK_ORDER")
-    return min(expires_at, started + timedelta(seconds=control["max_active_seconds_per_run"]))
+    deadline = min(expires_at, started + timedelta(seconds=control["max_active_seconds_per_run"]))
+    # Both preflight and the independent reader use the worker's UTC day.
+    midnight = started.astimezone(timezone.utc).replace(hour=0, minute=0, second=0, microsecond=0)
+    require(midnight + timedelta(hours=3) <= started < deadline
+            <= midnight + timedelta(hours=22, minutes=30), "BENCHMARK_REPAIR_SCHEDULE_FENCE")
+    return deadline
 
 
 def preflight(args, gh, clock):
@@ -136,11 +141,9 @@ def preflight(args, gh, clock):
             and row.get("run_attempt") == 1
             and approval <= campaign.utc(row.get("created_at")) <= now, "BENCHMARK_REPAIR_RUN_BINDING")
     runtime.source_history_fence(control, gh)
-    observed = clock()
-    midnight = observed.replace(hour=0, minute=0, second=0, microsecond=0)
-    # Daily Source starts at 00:30 UTC and has a 90-minute timeout.
-    require(now <= observed < deadline and midnight + timedelta(hours=3) <= observed
-            and deadline <= midnight + timedelta(hours=22, minutes=30), "BENCHMARK_REPAIR_SCHEDULE_FENCE")
+    checked = clock()
+    require(now <= checked < deadline, "BENCHMARK_REPAIR_CLOCK_ORDER")
+    midnight = now.astimezone(timezone.utc).replace(hour=0, minute=0, second=0, microsecond=0)
     scheduled = gh(f"repos/{runtime.REPO}/actions/workflows/{runtime.WORKFLOW}/runs?"
                    + urlencode(dict(event="schedule", created=">=" + (midnight - timedelta(days=2)).isoformat(),
                                     per_page=100)))
@@ -150,9 +153,10 @@ def preflight(args, gh, clock):
             and all(isinstance(r, dict) and r.get("status") == "completed" for r in active),
             "BENCHMARK_REPAIR_SCHEDULE_ACTIVE")
     observed = clock()
+    require(checked <= observed < deadline, "BENCHMARK_REPAIR_CLOCK_ORDER")
     require(all(runtime.provider_endpoint_gate(cap.mapping_asof(end), observed)["ready"]
                 for _, _, end, _, _ in WINDOWS), "BENCHMARK_REPAIR_UNSETTLED")
-    return ctx, control, control_sha, now, deadline
+    return ctx, control, control_sha, now, deadline, observed
 
 
 def wire_query(window, basis, *, legacy=False):
@@ -365,7 +369,10 @@ def read_complete(drive, control, control_sha, terminal_ref, meter_bytes, meter_
     completed_at = receipt_time(terminal.get("completed_at"))
     finalized_at = receipt_time(final_meter.get("benchmark_repair_finalized_at_utc"))
     require(deadline == worker_deadline(control, started_at), "BENCHMARK_REPAIR_CLOCK_DEADLINE")
-    require(started_at <= reserved_at <= completed_at <= finalized_at < deadline and finalized_at <= clock(),
+    checked = receipt_time(reserved.get("schedule_checked_at"))
+    require(checked == receipt_time(final_meter.get("benchmark_schedule_checked_at"))
+            and started_at <= checked <= reserved_at <= completed_at <= finalized_at < deadline
+            and finalized_at <= clock(),
             "BENCHMARK_REPAIR_CLOCK_ORDER")
     return read_groups(drive, control["private_data_folder_id"], terminal["groups"], control_sha,
                        terminal["source_sha"], control["benchmark_price_repair"]["expected_ids"],
@@ -374,7 +381,8 @@ def read_complete(drive, control, control_sha, terminal_ref, meter_bytes, meter_
 
 def run(args, *, gh=campaign.gh_json, drive_factory=OwnerDrive, clock=campaign.utc,
         meter_factory=campaign.RuntimeMeter):
-    ctx, control, control_sha, started, deadline = preflight(args, gh, clock)
+    ctx, control, control_sha, started, deadline, checked = preflight(args, gh, clock)
+    require(checked <= clock() < deadline, "BENCHMARK_REPAIR_CLOCK_ORDER")
     if args.authorize_only:
         return dict(status="BENCHMARK_REPAIR_PREFLIGHT_VERIFIED", provider_requests=0, drive_requests=0,
                     **NON_ADMISSION)
@@ -389,6 +397,7 @@ def run(args, *, gh=campaign.gh_json, drive_factory=OwnerDrive, clock=campaign.u
     producer = dict(run_id=ctx["run_id"], run_attempt=ctx["attempt"], source_sha=ctx["head"])
     identity = dict(**producer, managed_control_sha256=control_sha, benchmark_repair=SCHEMA,
                     parent_checkpoint_sha256=None, examined_before=0,
+                    benchmark_schedule_checked_at=checked.isoformat(),
                     managed_worker_started_at=started.isoformat(), managed_worker_deadline=deadline.isoformat())
     meter = meter_factory(CAPS, args.meter, deadline.isoformat(), identity, clock=clock, asset_symbols=SYMBOLS)
     try:
@@ -403,8 +412,9 @@ def run(args, *, gh=campaign.gh_json, drive_factory=OwnerDrive, clock=campaign.u
             runtime.private_bytes(drive, control["evidence_folder_id"], spec["evidence_ref"], runtime.MAX_STATE)
             packet = dict(schema=SCHEMA, **producer, control_sha256=control_sha, session=DECISION_SESSION)
             reserved_at = clock()
-            require(started <= reserved_at < deadline, "BENCHMARK_REPAIR_CLOCK_ORDER")
-            reservation = dict(packet, state="RESERVED", allowance=CAPS, started_at=reserved_at.isoformat())
+            require(checked <= reserved_at < deadline, "BENCHMARK_REPAIR_CLOCK_ORDER")
+            reservation = dict(packet, state="RESERVED", allowance=CAPS, started_at=reserved_at.isoformat(),
+                               schedule_checked_at=checked.isoformat())
             reserved_ref = cap.persist_object(drive, journal, encoded(reservation), ".json")
             require(runtime.private_bytes(drive, journal, reserved_ref) == encoded(reservation),
                     "BENCHMARK_REPAIR_RESERVATION")
