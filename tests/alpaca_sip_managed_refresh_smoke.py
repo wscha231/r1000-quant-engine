@@ -1382,6 +1382,11 @@ def load_tests(loader, standard_tests, pattern):
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     standard_tests.addTests(loader.loadTestsFromTestCase(module.ManagedCloseTests))
+    path = Path(__file__).with_name("alpaca_sip_delisted_probe_smoke.py")
+    spec = importlib.util.spec_from_file_location("a1_delisted_probe_registered", path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    standard_tests.addTests(loader.loadTestsFromTestCase(module.DelistedProbeTests))
     return standard_tests
 
 
