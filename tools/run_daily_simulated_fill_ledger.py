@@ -66,6 +66,8 @@ from tools.run_weekly_evaluation import (  # noqa: E402
 from tools.security_lifecycle import (  # noqa: E402
     SecurityLifecycleSnapshot,
     filter_terminal_tickers,
+    intermediate_history,
+    security_bindings,
     resolve_security_lifecycle,
     verified_settlement_by_ticker,
 )
@@ -1084,8 +1086,10 @@ def normalized_target(target_path: Path, portfolio: str, as_of_date: pd.Timestam
 
 
 def target_hash(target: pd.DataFrame) -> str:
+    ids = security_bindings(target)
     rows = [
-        {"ticker": str(row.ticker), "target_weight": round(float(row.target_weight), 12)}
+        {"ticker": str(row.ticker), "target_weight": round(float(row.target_weight), 12),
+         **({"stable_security_id": ids[row.ticker]} if row.ticker in ids else {})}
         for row in target.itertuples(index=False)
     ]
     return canonical_hash({"schema": "run287-forward-target-v1", "rows": rows})
@@ -1853,9 +1857,10 @@ def _validate_pending_rows(
     _require_frame_schema(
         pending,
         required=set(PENDING_COLUMNS),
-        allowed=set(PENDING_COLUMNS),
+        allowed=set(PENDING_COLUMNS) | {"stable_security_id"},
         label="pending",
     )
+    security_bindings(pending)
     client_ids: set[str] = set()
     idempotency_keys: set[str] = set()
     priorities: set[int] = set()
@@ -2475,6 +2480,8 @@ def _validate_final_state_parity(
                 f"positions_latest[{index}]:ticker_missing_or_duplicate"
             )
         stored_by_ticker[ticker] = row
+    if security_bindings(positions) != security_bindings(pd.DataFrame(account_positions)):
+        raise ValueError("positions_latest:security_identity_mismatch")
     if set(stored_by_ticker) != set(account_by_ticker):
         raise ValueError("positions_latest:ticker_set_mismatch")
     market_value = 0.0
@@ -3716,7 +3723,8 @@ def load_prices(
                 pd.to_datetime(successor.index, errors="coerce").normalize()
                 >= pd.Timestamp(effective).normalize()
             ].copy() if not successor.empty else successor
-            frame = pd.concat([before, after]).sort_index()
+            middle = intermediate_history(link, lambda symbol: load_price_series(price_cache, symbol))
+            frame = pd.concat([before, *middle, after]).sort_index()
             frame = frame.loc[~frame.index.duplicated(keep="last")]
         else:
             frame = predecessor
@@ -4508,6 +4516,7 @@ def mark_account(
     provider_symbol_links: dict[str, dict[str, str]] | None = None,
     reserve_policy: ReserveAssetPolicy,
     reserve_reconciliation: dict[str, Any],
+    pending_at_open: pd.DataFrame | None = None,
 ) -> tuple[dict[str, Any], pd.DataFrame]:
     prices = load_prices(
         price_cache,
@@ -4529,6 +4538,7 @@ def mark_account(
         actual_reserve_weight=reserve_value / equity,
     )
     position_rows: list[dict[str, Any]] = []
+    prior_ids = security_bindings(pd.DataFrame(account.get("positions") or []), pending_at_open)
     for ticker in sorted(state.shares):
         quantity = float(state.shares.get(ticker, 0.0))
         if quantity <= 1e-12:
@@ -4553,6 +4563,7 @@ def mark_account(
                 "as_of_date": as_of_date.date().isoformat(),
                 "ticker": ticker,
                 "shares": quantity,
+                **({"stable_security_id": prior_ids[ticker]} if ticker in prior_ids else {}),
                 "price": price,
                 "market_value_usd": market_value,
                 "weight": market_value / equity,
@@ -5139,6 +5150,7 @@ def enqueue_preview_orders(
     manifest = read_json(preview_dir / "order_batch_manifest.json")
     batch_id = str(manifest.get("order_batch_id") or "")
     queued: list[dict[str, Any]] = []
+    order_ids = security_bindings(target, read_csv(portfolio_dir / "positions_latest.csv"))
     order_client_ids = [
         str(value) for value in orders.get("client_order_id", pd.Series(dtype=str)).fillna("").tolist()
         if str(value)
@@ -5163,6 +5175,7 @@ def enqueue_preview_orders(
                 "signal_date": as_of_date.date().isoformat(),
                 "ticker": ticker,
                 "execution_ticker": execution_ticker or ticker,
+                **({"stable_security_id": order_ids[ticker]} if ticker in order_ids else {}),
                 "side": side,
                 "quantity": quantity,
                 "reference_price": float(safe_float(row.get("reference_price"), 0.0)),
@@ -5918,6 +5931,15 @@ def run_portfolio(
     fills = read_csv(portfolio_dir / "fills.csv")
     rejections = read_csv(portfolio_dir / "rejections.csv")
     meta = read_json(portfolio_dir / "state_meta.json")
+    pending_at_open = pending.copy()
+    held_ids = security_bindings(pd.DataFrame(account.get("positions") or []), pending)
+    exposed = set(state.shares) | set(pending.get("ticker", pd.Series(dtype=str)).map(clean_ticker))
+    for symbol, event in verified_settlement_by_ticker(lifecycle).items():
+        if (symbol in exposed and symbol not in held_ids
+                and pd.Timestamp(account["as_of_date"]) >= event["effective_date"]):
+            raise PaperLedgerIntegrityError(
+                "BLOCKED_LIFECYCLE_EVIDENCE", f"post_terminal_position_missing_id:{symbol}"
+            )
     terminal_fill_cutoffs = {
         alias: pd.Timestamp(event["last_trading_date"]).normalize()
         for alias, event in verified_settlement_by_ticker(lifecycle).items()
@@ -5968,6 +5990,7 @@ def run_portfolio(
 
     marked_account, positions = mark_account(
         account=account,
+        pending_at_open=pending_at_open,
         state=state,
         portfolio=portfolio,
         as_of_date=as_of_date,
@@ -6452,23 +6475,18 @@ def run(args: argparse.Namespace) -> dict[str, Any]:
             verified_replay_price_evidence_sessions(stage_state)
         )
         active_tickers: set[str] = set()
+        active_frames = []
         for portfolio in PORTFOLIOS:
-            active_tickers.update(
-                normalized_target(target_paths[portfolio], portfolio, as_of_date)
-                .get("ticker", pd.Series(dtype=str))
-                .map(clean_ticker)
-                .tolist()
-            )
+            active_frames.append(normalized_target(target_paths[portfolio], portfolio, as_of_date))
             account = read_json(stage_state / portfolio / "account_state_latest.json")
             if not account:
                 account = read_json(bootstrap_paths[portfolio])
-            active_tickers.update(state_from_account(account).shares)
-            active_tickers.update(
-                read_csv(stage_state / portfolio / "pending_orders.csv")
-                .get("ticker", pd.Series(dtype=str))
-                .map(clean_ticker)
-                .tolist()
-            )
+            held = state_from_account(account).shares
+            active_tickers.update(held)
+            active_frames.append(pd.DataFrame(account.get("positions") or []))
+            active_frames.append(read_csv(stage_state / portfolio / "pending_orders.csv"))
+        for active_frame in active_frames:
+            active_tickers.update(active_frame.get("ticker", pd.Series(dtype=str)).map(clean_ticker))
         if reserve_policy.tradeable:
             active_tickers.add(reserve_policy.asset_ticker)
         lifecycle_value = str(
@@ -6487,6 +6505,7 @@ def run(args: argparse.Namespace) -> dict[str, Any]:
             session_date=as_of_date,
             decision_time_utc=pd.Timestamp(decision_time),
             active_tickers=active_tickers,
+            active_security_ids=security_bindings(*active_frames),
         )
         identity = ensure_genesis_identity(
             state_root=stage_state,

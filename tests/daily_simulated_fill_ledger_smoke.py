@@ -1119,7 +1119,83 @@ def test_advancing_snapshot_preserves_restored_fill_header_order() -> None:
         assert continuity["continuity_status"] == "CANDIDATE_DESCENDS_FROM_ANCHOR"
 
 
+def test_reused_symbol_keeps_identity_across_pending_and_fill() -> None:
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        cache = root / "cache_prices"
+        cache.mkdir()
+        write_prices(cache, "AAA", [100., 102., 103.])
+        write_prices(cache, "BBB", [50., 51., 52.])
+        events = root / "events.csv"
+        write_lifecycle(events)
+        portfolios = ("main", "concentrated")
+        ids = {"AAA": "SECURITY:NEW", "BBB": "SECURITY:BBB"}
+        for portfolio in portfolios:
+            seed = root / "seed" / f"{portfolio}.json"
+            write_seed(seed, portfolio)
+            account = json.loads(seed.read_text(encoding="utf-8"))
+            account["positions"][0]["stable_security_id"] = ids["AAA"]
+            seed.write_text(json.dumps(account), encoding="utf-8")
+            target = root / "targets" / f"{portfolio}.csv"
+            write_target(target)
+            frame = pd.read_csv(target)
+            frame["stable_security_id"] = frame.ticker.map(ids)
+            frame.to_csv(target, index=False)
+        run(args_for(root, "2026-01-05", str(events)))
+        for portfolio in portfolios:
+            pending = pd.read_csv(root / "paper" / portfolio / "pending_orders.csv")
+            assert dict(zip(pending.ticker, pending.stable_security_id)) == ids
+        run(args_for(root, "2026-01-06", str(events)))
+        for portfolio in portfolios:
+            path = root / "paper" / portfolio / "account_state_latest.json"
+            positions = json.loads(path.read_text(encoding="utf-8"))["positions"]
+            assert {p["ticker"]: p["stable_security_id"] for p in positions} == ids
+            assert all(p["shares"] > 0 for p in positions)
+
+
+def test_dated_chain_consumed_by_score_preview_and_ledger() -> None:
+    from security_lifecycle_smoke import rename_pair, resolve
+    from tools.run_account_order_preview import lifecycle_execution_ticker
+    from tools.run_daily_simulated_fill_ledger import load_prices
+    from tools.run_run287_scored_latest_refresh import merge_current_vintage, REQUIRED_PRICE_COLUMNS
+    from tools.security_lifecycle import SecurityLifecycleError
+    from unittest import TestCase
+
+    holder, snapshot = resolve(rename_pair(), session="2026-01-07",
+                               decision="2026-01-07T21:15:00Z", active={"ACQ"})
+    with holder as tmp:
+        cache = Path(tmp)
+        links = snapshot.provider_symbol_links
+        days = pd.date_range("2026-01-05", periods=3)
+        frames = {}
+        for i, name in enumerate(("ACQ", "MID", "END")):
+            values = [999., 999., 999.]
+            values[i] = 100. + i
+            frames[name] = pd.DataFrame({k: values for k in REQUIRED_PRICE_COLUMNS}, index=days)
+            frames[name].to_parquet(cache / px_cache_name(name))
+            assert lifecycle_execution_ticker(
+                "ACQ", as_of_date=days[i], provider_symbol_links=links
+            ) == name
+        args = dict(session_date=days[-1], provider_symbol_link=links["ACQ"])
+        with TestCase().assertRaisesRegex(SecurityLifecycleError, "missing_intermediate"):
+            merge_current_vintage(frames["ACQ"], frames["END"], **args)
+        with TestCase().assertRaisesRegex(SecurityLifecycleError, "intermediate_session"):
+            merge_current_vintage(
+                frames["ACQ"], frames["END"], intermediate_reader=lambda _: frames["MID"].drop(days[1]),
+                **args,
+            )
+        scored, _ = merge_current_vintage(
+            frames["ACQ"], frames["END"], intermediate_reader=frames.get, **args
+        )
+        expected = [100., 101., 102.]
+        assert scored.Close.tolist() == expected
+        prices = load_prices(cache, {"ACQ"}, snapshot.provider_symbol_overrides, links)
+        assert prices["ACQ"]["close"].tolist() == expected
+
+
 def main() -> int:
+    test_dated_chain_consumed_by_score_preview_and_ledger()
+    test_reused_symbol_keeps_identity_across_pending_and_fill()
     test_pending_resolves_once_at_next_close()
     test_next_close_uses_nyse_calendar_and_never_skips_missing_session()
     test_verified_cash_merger_settles_without_future_close_and_cancels_pending()

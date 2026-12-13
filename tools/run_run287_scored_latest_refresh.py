@@ -57,6 +57,8 @@ from tools.run_weekly_evaluation import px_cache_name  # noqa: E402
 from tools import stage_run287_price_batch as checkpoint  # noqa: E402
 from tools.security_lifecycle import (  # noqa: E402
     filter_terminal_tickers,
+    intermediate_history,
+    security_bindings,
     resolve_security_lifecycle,
 )
 
@@ -466,6 +468,7 @@ def merge_current_vintage(
     *,
     session_date: pd.Timestamp,
     provider_symbol_link: Mapping[str, Any] | None = None,
+    intermediate_reader=None,
 ) -> tuple[pd.DataFrame, dict[str, Any]]:
     """Overlay current provider rows and adjust only the older source prefix."""
 
@@ -499,7 +502,8 @@ def merge_current_vintage(
         predecessor = source_norm.loc[
             source_norm.index <= pd.Timestamp(last_trade).normalize()
         ].copy()
-        merged = pd.concat([predecessor, successor], axis=0).sort_index()
+        middle = intermediate_history(provider_symbol_link, intermediate_reader)
+        merged = pd.concat([predecessor, *middle, successor], axis=0).sort_index()
         merged = merged.loc[~merged.index.duplicated(keep="last")]
         return merged, {
             "source_present": True,
@@ -810,6 +814,7 @@ def build(
         session_date=session,
         decision_time_utc=decision_time,
         active_tickers=set(base_ticker_list),
+        active_security_ids=security_bindings(base),
     )
     for logical, provider in lifecycle.provider_symbol_overrides.items():
         manual = manual_provider_overrides.get(logical)
@@ -836,8 +841,13 @@ def build(
         expected_count=int(args.expected_post_lifecycle_context_count),
         expected_ticker_set_sha256=args.expected_post_lifecycle_ticker_set_sha256,
     )
+    intermediate_symbols = {
+        step["successor_ticker"]
+        for ticker in tickers
+        for step in lifecycle.provider_symbol_links.get(ticker, {}).get("cutovers", [])[:-1]
+    }
     price_cache_input_audit = build_price_cache_input_audit(
-        tickers, price_cache
+        sorted(set(tickers) | intermediate_symbols), price_cache
     )
     expected_price_cache_contract_sha256 = str(
         args.expected_price_cache_contract_sha256 or ""
@@ -967,6 +977,7 @@ def build(
                 provider,
                 session_date=session,
                 provider_symbol_link=lifecycle.provider_symbol_links.get(ticker),
+                intermediate_reader=lambda symbol: pd.read_parquet(price_cache / px_cache_name(symbol)),
             )
             technical = compute_daily_tech_table(merged)
             technical.index = pd.to_datetime(technical.index).normalize()

@@ -37,7 +37,7 @@ from tools.reserve_asset_policy import (
     reserve_reason_reconciliation,
     resolve_reserve_asset_policy,
 )
-from tools.security_lifecycle import resolve_security_lifecycle
+from tools.security_lifecycle import resolve_security_lifecycle, security_bindings, symbol_link_at
 
 
 DEFAULT_OUTPUT_DIR = "outputs/account_ledger_preview"
@@ -94,6 +94,9 @@ def lifecycle_execution_ticker(
     link = (provider_symbol_links or {}).get(logical)
     if not link:
         return logical
+    if link.get("cutovers"):
+        link = symbol_link_at(link, as_of_date)
+        logical = link["predecessor_ticker"]
     effective = pd.to_datetime(link.get("effective_date"), errors="coerce")
     successor = normalize_ticker(link.get("successor_ticker"))
     if pd.isna(effective) or not successor:
@@ -178,9 +181,11 @@ def normalize_target(frame: pd.DataFrame, portfolio_kind: str, target_date: str 
     d["ticker"] = d["ticker"].map(normalize_ticker)
     d["target_weight"] = pd.to_numeric(d[weight_col], errors="coerce").fillna(0.0)
     d = d[(d["ticker"] != "") & (d["target_weight"] > 1e-12)].copy()
+    security_bindings(d)  # Reject mixed share classes before grouping by symbol.
     keep = ["ticker", "target_weight"] + [
         col
         for col in [
+            "stable_security_id",
             "Name",
             "sector",
             "portfolio_sleeve_label",
@@ -195,6 +200,7 @@ def normalize_target(frame: pd.DataFrame, portfolio_kind: str, target_date: str 
     out = out.groupby("ticker", as_index=False).agg(
         {
             "target_weight": "sum",
+            **({"stable_security_id": "last"} if "stable_security_id" in out.columns else {}),
             **({"Name": "last"} if "Name" in out.columns else {}),
             **({"sector": "last"} if "sector" in out.columns else {}),
             **({"portfolio_sleeve_label": "last"} if "portfolio_sleeve_label" in out.columns else {}),
@@ -235,6 +241,10 @@ def latest_price(
     logical = normalize_ticker(ticker)
     provider = (provider_symbol_overrides or {}).get(logical, logical)
     link = (provider_symbol_links or {}).get(logical)
+    if link and link.get("cutovers"):
+        link = symbol_link_at(link, as_of_date)
+        logical = link["predecessor_ticker"]
+        provider = link["successor_ticker"]
     use_successor = provider != logical
     effective_date = pd.NaT
     if link:
@@ -855,6 +865,7 @@ def run(
         lifecycle = resolve_security_lifecycle(
             repo_path(lifecycle_value),
             session_date=requested_floor,
+            active_security_ids=security_bindings(positions, provisional_target),
             decision_time_utc=decision_time,
             active_tickers=set(positions.get("ticker", pd.Series(dtype=str)))
             | set(provisional_target.get("ticker", pd.Series(dtype=str))),
@@ -897,6 +908,7 @@ def run(
         lifecycle = resolve_security_lifecycle(
             repo_path(lifecycle_value),
             session_date=as_of,
+            active_security_ids=security_bindings(positions, target),
             decision_time_utc=decision_time,
             active_tickers=set(positions.get("ticker", pd.Series(dtype=str)))
             | set(target.get("ticker", pd.Series(dtype=str))),

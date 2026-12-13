@@ -13055,3 +13055,14 @@ Verify the two shared-config and import tests with the complete static proof inp
 Bind only the reviewed helper and its updated contract in group_556. Keep the
 historical configuration pin, unrelated catalog entries and refusal logic intact.
 Local identity checks do not prove the connection used by Actions.
+
+
+## 2026-12-13 — Bind corporate events to dated security identity
+
+A retired symbol removed an unrelated new security after both cash merger and
+zero-proceeds delisting. A second rename left the first symbol pointing to the
+intermediate quote. Carry verified IDs from dated targets and holdings through
+pending orders and marks. Check the intermediate NYSE sessions before scoring
+or marking. A mismatch, missing leg or ambiguous binding must block the affected
+path. A symbol-only legacy input cannot establish safe ticker reuse. A fixture
+pass provides no approval for a real event or for ledger publication.

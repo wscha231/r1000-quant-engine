@@ -301,7 +301,59 @@ def test_scorer_and_ledger_share_component_without_ticker_branches() -> None:
             ), f"ticker-specific branch in {path.name}"
 
 
+def test_reuse_and_dated_chain():
+    from tools.security_lifecycle import security_bindings, symbol_link_at
+    from unittest import TestCase
+
+    check = TestCase()
+    args = dict(session="2026-01-08", decision="2026-01-08T21:15:00Z", active={"ACQ"})
+    old = pd.DataFrame([{"ticker": "ACQ", "stable_security_id": "SECURITY:ACQ"}])
+    new = old.assign(stable_security_id="SECURITY:NEW")
+    with check.assertRaisesRegex(SecurityLifecycleError, "conflicting_security_binding"):
+        security_bindings(old, new)
+    with check.assertRaisesRegex(SecurityLifecycleError, "mixed_bound_and_unbound"):
+        security_bindings(old, new[["ticker"]])
+    for terminal in (event(), event(event_type="delisting", cash_consideration="", delisting_proceeds="0")):
+        holder, snapshot = resolve([terminal], **args)
+        with holder:
+            assert filter_terminal_tickers(old, snapshot).empty
+            assert filter_terminal_tickers(new, snapshot).equals(new)
+            with check.assertRaisesRegex(SecurityLifecycleError, "incomparable"):
+                filter_terminal_tickers(new.assign(stable_security_id="OTHER:NEW"), snapshot)
+            current = resolve_security_lifecycle(
+                snapshot.source_path, session_date=pd.Timestamp(args["session"]),
+                decision_time_utc=pd.Timestamp(args["decision"]), active_tickers={"ACQ"},
+                active_security_ids=security_bindings(new),
+            )
+            assert not verified_settlement_by_ticker(current)
+
+    first, second = rename_pair()
+    holder, snapshot = resolve([second, first], **args)
+    with holder:
+        assert snapshot.provider_symbol_overrides["ACQ"] == "END"
+        link = snapshot.provider_symbol_links["ACQ"]
+        assert symbol_link_at(link, pd.Timestamp("2026-01-06"))["successor_ticker"] == "MID"
+    holder, snapshot = resolve([first, dict(second, available_from="2026-01-08T21:15:01Z")], **args)
+    with holder:
+        assert snapshot.provider_symbol_overrides["ACQ"] == "MID"
+    with check.assertRaisesRegex(SecurityLifecycleError, "unverified_active"):
+        resolve([first, dict(second, review_status="pending")], **args)
+    with check.assertRaisesRegex(SecurityLifecycleError, "cyclic_successor"):
+        resolve([first, dict(second, successor_ticker="ACQ", aliases="MID|ACQ")], **args)
+
+
+def rename_pair():
+    return [
+        event(event_type="ticker_change", ticker=old, aliases=f"{old}|{new}",
+              predecessor_security_id="SECURITY:ACQ", successor_security_id="SECURITY:ACQ",
+              successor_ticker=new, cash_consideration="", effective_date=f"2026-01-{day:02d}",
+              last_trading_date=f"2026-01-{day - 1:02d}", stable_event_id=f"EVENT:ACQ:202601{day:02d}")
+        for old, new, day in [("ACQ", "MID", 6), ("MID", "END", 7)]
+    ]
+
+
 if __name__ == "__main__":
+    test_reuse_and_dated_chain()
     test_verified_cash_merger_is_actionable_and_ordinary_ticker_is_untouched()
     test_event_after_decision_time_and_before_effective_date_do_not_rewrite_history()
     test_duplicate_active_terminal_event_fails_closed()
