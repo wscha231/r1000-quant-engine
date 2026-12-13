@@ -652,9 +652,8 @@ The authorization job has no provider or Drive credentials and stays outside
 the shared Source concurrency group. The capture job rechecks approval and
 run history after entering the existing single-writer queue. The approved
 worker must fit between 03:00 and 22:30 UTC and refuse active recent scheduled
-Source runs. Only the first master registration qualifies. An earlier
-registration, a rerun, or a nonempty dedicated folder stops the scope for
-reconciliation, including when its previous usage is unavailable.
+Source runs. The standard control admits the first master registration.
+A rerun or a nonempty dedicated folder stops the scope for reconciliation.
 
 The worker reads back the private reservation, both original RAW/SPLIT ZIPs,
 their normalized objects and the terminal before finalizing the meter. The
@@ -664,6 +663,27 @@ digest from the accepted artifact. Its output is keyed by session and symbol.
 These are retrospective research observations. Current asset IDs and request
 mapping dates establish neither historical identity nor PIT availability.
 Daily Source frontiers and all existing approval and settings paths are separate.
+
+#### One recovery after the unmetered benchmark failure
+
+The recovery control's **benchmark_repair_recovery** object identifies run
+49123442867, attempt 1, its protected producer SHA and the immutable private
+reference to the original unsigned control. The fresh post-deployment
+issue 448 OWNER grant binds the entire new control, including this reference.
+The preflight requires exactly the original failed dispatch and the active
+recovery dispatch in the workflow history. It checks both hosted jobs and
+both result-only ZIPs against the pinned hashes. Any additional registration
+or rerun blocks recovery.
+
+Before reservation, capture reads back the original control and verifies its
+old grant, account, rights and exact scope. Opening accounting carries the
+full 6 GET, 256 Drive request, 32 MiB transfer, 2 MiB storage, 5,400-second
+and one-dispatch reservation. The original reported counters do not replace a
+final meter. The new ceiling is the carried opening plus one unchanged slot.
+Use common private opening and bootstrap evidence tied to the original
+Source history digest after rechecking the current prefix. Read back the
+same dedicated folders and require both to be empty.
+Only the recovery control adds the reconciliation verifier to its code pins.
 
 ## Reconcile a retained session with official trading suspensions
 

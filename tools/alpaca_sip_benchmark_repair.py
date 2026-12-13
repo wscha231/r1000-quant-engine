@@ -30,6 +30,23 @@ SYMBOLS = sorted(w[0] for w in WINDOWS)
 BASES = ("raw", "split")
 CAPS = dict(runtime.BENCHMARK_GAP_CAPS, provider_gets=6)
 EXTRA_PINS = (WORKFLOW_PATH, "tools/alpaca_sip_benchmark_repair.py")
+RECOVERY_SCHEMA = "a1-benchmark-unmetered-recovery-v1"
+FAILED_RUN = 49123442867
+FAILED_HEAD = "6ac2ce8606e68c328e067ad2e6dd0102bb367a71"
+FAILED_GRANT = managed.A0 + "#issuecomment-7674315495"
+FAILED_CONTROL_SHA = "32f56dcf9f25c1f9a06b658ae7c247f276d1b7925e150cc70f40db038913f3c8"
+FAILED_JOB_ARTIFACTS = {
+    "authorize": dict(job_id=151109735261, artifact_id=16679864334,
+                      sha256="4eca70a549d00754bf904bd9fdb5c1c74791125e5af584bebe6733a7de539001",
+                      name=f"a1-benchmark-repair-preflight-{FAILED_RUN}", member="preflight_result.json",
+                      step="Verify protected deployment, immutable OWNER grant and single attempt",
+                      publish="Publish safe preflight result", conclusion="success"),
+    "capture": dict(job_id=151112023393, artifact_id=16680597091,
+                    sha256="027a7a92e1b21c4b0371af2027f6890ddc6292476816170948683eb032dd06ea",
+                    name=f"a1-benchmark-repair-{FAILED_RUN}", member="repair_result.json",
+                    step="Recheck preflight, reserve and capture the two private benchmark windows",
+                    publish="Publish safe result and final meter", conclusion="failure"),
+}
 FOLDERS = {
     "private_data_folder_id": "a1-benchmark-repair-20261209-data",
     "journal_folder_id": "a1-benchmark-repair-20261209-journal",
@@ -52,6 +69,29 @@ def validate_asset_ids(ids):
             and len({v.lower() for v in ids.values()}) == len(SYMBOLS), "BENCHMARK_REPAIR_IDS")
 
 
+def recovery_reference(control):
+    if "benchmark_repair_recovery" not in control:
+        return None
+    recovery = control["benchmark_repair_recovery"]
+    require(isinstance(recovery, dict)
+            and set(recovery) == {"schema", "failed_run", "failed_attempt", "failed_head", "failed_control_ref"}
+            and recovery["schema"] == RECOVERY_SCHEMA and type(recovery["failed_run"]) is int
+            and recovery["failed_run"] == FAILED_RUN
+            and type(recovery["failed_attempt"]) is int and recovery["failed_attempt"] == 1
+            and recovery["failed_head"] == FAILED_HEAD, "BENCHMARK_REPAIR_RECOVERY_SCOPE")
+    ref = runtime.reference(recovery["failed_control_ref"], 16_384)
+    require(ref["sha256"] == FAILED_CONTROL_SHA, "BENCHMARK_REPAIR_RECOVERY_SCOPE")
+    return ref
+
+
+def extra_pins(control):
+    return EXTRA_PINS + ((runtime.RECONCILIATION_PIN,) if "benchmark_repair_recovery" in control else ())
+
+
+def full_reservation():
+    return dict(CAPS, active_seconds=runtime.JOB_RESERVATION_SECONDS, dispatches=1)
+
+
 def validate_control(control, inventory_sha, policy_sha, now):
     require(isinstance(control, dict) and control.get("task_key") == TASK
             and control.get("authorized_tickers") == SYMBOLS and control.get("execution_tickers") == SYMBOLS
@@ -68,8 +108,9 @@ def validate_control(control, inventory_sha, policy_sha, now):
             and spec["additional_cost_usd"] == 0, "BENCHMARK_REPAIR_SCOPE")
     runtime.reference(spec["evidence_ref"], runtime.MAX_STATE)
     validate_asset_ids(spec["expected_ids"])
+    recovery_reference(control)
     pins = control.get("code_pins")
-    require(isinstance(pins, dict) and set(pins) == set(runtime.PIN_PATHS + EXTRA_PINS)
+    require(isinstance(pins, dict) and set(pins) == set(runtime.PIN_PATHS + extra_pins(control))
             and all(isinstance(h, str) and managed.SHA.fullmatch(h) for h in pins.values()),
             "BENCHMARK_REPAIR_PINS")
     # The common validator covers rights, immutable inputs, limits, and clocks.
@@ -78,7 +119,7 @@ def validate_control(control, inventory_sha, policy_sha, now):
     runtime.validate_control(common, inventory_sha, policy_sha, now)
     require(control["per_run_allowance"] == CAPS
             and all(control["cumulative_ceiling"][k] == control["opening_usage"][k] + amount
-                    for k, amount in dict(CAPS, active_seconds=runtime.JOB_RESERVATION_SECONDS, dispatches=1).items()),
+                    for k, amount in full_reservation().items()),
             "BENCHMARK_REPAIR_BUDGET")
     return common, runtime.sha({k: v for k, v in control.items() if k != "approval_reference"})
 
@@ -103,7 +144,99 @@ def worker_deadline(control, started):
     return deadline
 
 
-def preflight(args, gh, clock):
+def verify_failed_artifact(item, hosted, job, proof, deadline, clock, read_artifact):
+    reason = "BENCHMARK_REPAIR_FAILURE_ARTIFACT"
+    origin = item.get("workflow_run", {})
+    size = item.get("size_in_bytes")
+    repo_id = hosted["repository"].get("id")
+    require(item.get("id") == proof["artifact_id"] and item.get("expired") is False
+            and item.get("digest") == "sha256:" + proof["sha256"] and type(size) is int and 0 < size <= 150_000
+            and origin.get("id") == FAILED_RUN and origin.get("head_sha") == FAILED_HEAD
+            and origin.get("head_branch") == "master"
+            and type(repo_id) is int and repo_id > 0 and repo_id == hosted["head_repository"].get("id")
+            and repo_id == origin.get("repository_id") == origin.get("head_repository_id"), reason)
+    require(receipt_time(hosted["created_at"]) <= receipt_time(job["started_at"])
+            <= receipt_time(item.get("created_at")) <= receipt_time(job["completed_at"])
+            <= receipt_time(hosted["updated_at"]), reason)
+    require(clock() + timedelta(seconds=45) < deadline, "MANAGED_METADATA_BUDGET")
+    raw = read_artifact(item["id"])
+    require(clock() < deadline and isinstance(raw, bytes) and len(raw) == size
+            and digest(raw) == proof["sha256"], reason)
+    try:
+        with zipfile.ZipFile(io.BytesIO(raw)) as archive:
+            members = archive.infolist()
+            require(len(members) == 1 and members[0].filename == proof["member"]
+                    and 0 < members[0].file_size <= 1024, reason)
+            value = decode(archive.read(members[0]))
+    except (zipfile.BadZipFile, RuntimeError, NotImplementedError):
+        raise Refused(reason) from None
+    expected = dict(status="BENCHMARK_REPAIR_PREFLIGHT_VERIFIED", provider_requests=0,
+                    drive_requests=0, **NON_ADMISSION)
+    if proof["conclusion"] == "failure":
+        expected.update(status="BLOCKED", reason="BENCHMARK_REPAIR_INTERNAL")
+    require(value == expected, reason)
+
+
+def verify_failed_run(gh, row, deadline, clock, read_artifact):
+    from tools import reconcile_a1_managed_close as accounting
+
+    if read_artifact is None:
+        read_artifact = accounting.fetch_artifact
+    reason = "BENCHMARK_REPAIR_FAILURE_ORIGIN"
+    repo = f"repos/{runtime.REPO}"
+    url = f"{repo}/actions/runs/{FAILED_RUN}"
+    hosted = gh(url)
+    expected = dict(id=FAILED_RUN, run_attempt=1, head_sha=FAILED_HEAD, head_branch="master",
+                    path=WORKFLOW_PATH, event="workflow_dispatch", status="completed",
+                    conclusion="failure", display_title=RUN_NAME)
+    require(all(row.get(k) == hosted.get(k) == v for k, v in expected.items())
+            and all(row.get(k) == hosted.get(k) for k in ("created_at", "updated_at"))
+            and hosted.get("repository", {}).get("full_name") == runtime.REPO
+            and hosted.get("head_repository", {}).get("full_name") == runtime.REPO, reason)
+    attempt = gh(f"{url}/attempts/1/jobs?per_page=100")
+    run_files = gh(f"{url}/artifacts?per_page=100")
+    jobs, files = attempt.get("jobs"), run_files.get("artifacts")
+    require(isinstance(jobs, list) and attempt.get("total_count") == len(jobs) == 2
+            and {job.get("name") for job in jobs} == set(FAILED_JOB_ARTIFACTS)
+            and isinstance(files, list) and run_files.get("total_count") == len(files) == 2
+            and {item.get("name") for item in files} == {p["name"] for p in FAILED_JOB_ARTIFACTS.values()}, reason)
+    jobs_by_name = {job["name"]: job for job in jobs}
+    files_by_name = {item["name"]: item for item in files}
+    require(receipt_time(jobs_by_name["authorize"].get("completed_at"))
+            <= receipt_time(jobs_by_name["capture"].get("started_at")), reason)
+    for name, proof in FAILED_JOB_ARTIFACTS.items():
+        job = jobs_by_name[name]
+        require(job.get("id") == proof["job_id"]
+                and accounting.renewal_job_matches(job, hosted, proof["conclusion"]), reason)
+        accounting.verify_renewal_steps(job, ((proof["step"], proof["conclusion"]),
+                                              (proof["publish"], "success")), reason)
+        verify_failed_artifact(files_by_name[proof["name"]], hosted, job, proof, deadline, clock, read_artifact)
+    return hosted
+
+
+def verify_recovery_accounting(control, failed, prior, gh, now):
+    reason = "BENCHMARK_REPAIR_RECOVERY_ACCOUNTING"
+    created = receipt_time(failed["created_at"])
+    finished = receipt_time(failed["updated_at"])
+    require(isinstance(prior, dict) and "benchmark_repair_recovery" not in prior
+            and prior.get("approval_reference", FAILED_GRANT) == FAILED_GRANT
+            and control.get("approval_reference") != FAILED_GRANT, reason)
+    _, prior_sha = validate_control(prior, control["inventory_sha256"], control["policy_sha256"], created)
+    require(prior_sha == FAILED_CONTROL_SHA and prior["deployment"].get("merge_sha") == FAILED_HEAD, reason)
+    # The previous signed scope determines the exposure. Its zero-request result
+    # is not a final meter and never credits any part of the reserved allowance.
+    retained = ("credential_binding", "owner_sha256", "private_root_folder_id", "private_data_folder_id",
+                "evidence_folder_id", "journal_folder_id", "rights_ref", "source_history_sha256",
+                "benchmark_price_repair", "max_active_seconds_per_run")
+    require(all(control[k] == prior[k] for k in retained)
+            and receipt_time(control["not_before"]) > finished
+            and control["opening_usage"] ==
+            {k: prior["cumulative_ceiling"][k] for k in full_reservation()}, reason)
+    prior_approval = runtime.owner_grant(dict(prior, approval_reference=FAILED_GRANT), prior_sha, gh, now)
+    require(prior_approval <= created <= finished < receipt_time(prior["expires_at"]), reason)
+
+
+def preflight(args, gh, clock, read_artifact):
     require_enabled()
     ctx = runtime.context_from_env()
     require(ctx["event"] == "workflow_dispatch" and ctx["attempt"] == 1
@@ -121,25 +254,37 @@ def preflight(args, gh, clock):
     require(control_sha == os.environ.get("BENCHMARK_REPAIR_EXPECTED_SHA"), "BENCHMARK_REPAIR_DISPATCH_SHA")
     deadline = worker_deadline(control, now)
     gh = runtime.MetadataReader(gh, deadline, clock)
-    for path in EXTRA_PINS:
+    for path in extra_pins(control):
         require(digest(campaign.bounded_bytes(runtime.ROOT / path, 600_000).replace(b"\r\n", b"\n"))
                 == control["code_pins"][path], "BENCHMARK_REPAIR_CODE_DRIFT")
     deployed = runtime.deployed_source(common, gh, ctx)
     approval = runtime.owner_grant(control, control_sha, gh, now)
     require(approval >= deployed, "MANAGED_GRANT_PREDATES_DEPLOYMENT")
 
-    # Scope-wide one-shot fence. A new control, journal or run attempt cannot reset it.
-    query = urlencode(dict(branch="master", per_page=100))
+    # A second registration is eligible only alongside the exact first failure.
+    # Every further registration or rerun consumes the exception.
+    recovery = recovery_reference(control)
+    query = urlencode(dict(per_page=100) if recovery else dict(branch="master", per_page=100))
     reply = gh(f"repos/{runtime.REPO}/actions/workflows/{WORKFLOW}/runs?" + query)
     rows = reply.get("workflow_runs")
+    ids = {ctx["run_id"], FAILED_RUN} if recovery else {ctx["run_id"]}
     require(type(reply.get("total_count")) is int and isinstance(rows, list)
-            and reply["total_count"] == len(rows) == 1, "BENCHMARK_REPAIR_ALREADY_ATTEMPTED")
-    row = rows[0]
+            and reply["total_count"] == len(rows) == (2 if recovery else 1)
+            and all(isinstance(r, dict) and type(r.get("id")) is int for r in rows)
+            and {r["id"] for r in rows} == ids and len(ids) == len(rows), "BENCHMARK_REPAIR_ALREADY_ATTEMPTED")
+    row = next(r for r in rows if r["id"] == ctx["run_id"])
     require(isinstance(row, dict) and row.get("id") == ctx["run_id"] and row.get("status") == "in_progress"
             and row.get("display_title") == RUN_NAME and row.get("event") == "workflow_dispatch"
             and row.get("head_branch") == "master" and row.get("head_sha") == ctx["head"]
             and row.get("run_attempt") == 1
             and approval <= campaign.utc(row.get("created_at")) <= now, "BENCHMARK_REPAIR_RUN_BINDING")
+    failed = None
+    if recovery:
+        previous = next(r for r in rows if r["id"] == FAILED_RUN)
+        failed = verify_failed_run(gh, previous, deadline, clock, read_artifact)
+        require(receipt_time(failed["updated_at"]) < receipt_time(control["not_before"])
+                and ctx["head"] != FAILED_HEAD and control.get("approval_reference") != FAILED_GRANT,
+                "BENCHMARK_REPAIR_RECOVERY_SEQUENCE")
     runtime.source_history_fence(control, gh)
     checked = clock()
     require(now <= checked < deadline, "BENCHMARK_REPAIR_CLOCK_ORDER")
@@ -156,7 +301,7 @@ def preflight(args, gh, clock):
     require(checked <= observed < deadline, "BENCHMARK_REPAIR_CLOCK_ORDER")
     require(all(runtime.provider_endpoint_gate(cap.mapping_asof(end), observed)["ready"]
                 for _, _, end, _, _ in WINDOWS), "BENCHMARK_REPAIR_UNSETTLED")
-    return ctx, control, control_sha, now, deadline, observed
+    return ctx, control, control_sha, now, deadline, observed, failed
 
 
 def wire_query(window, basis, *, legacy=False):
@@ -380,8 +525,8 @@ def read_complete(drive, control, control_sha, terminal_ref, meter_bytes, meter_
 
 
 def run(args, *, gh=campaign.gh_json, drive_factory=OwnerDrive, clock=campaign.utc,
-        meter_factory=campaign.RuntimeMeter):
-    ctx, control, control_sha, started, deadline, checked = preflight(args, gh, clock)
+        meter_factory=campaign.RuntimeMeter, read_artifact=None):
+    ctx, control, control_sha, started, deadline, checked, failed = preflight(args, gh, clock, read_artifact)
     require(checked <= clock() < deadline, "BENCHMARK_REPAIR_CLOCK_ORDER")
     if args.authorize_only:
         return dict(status="BENCHMARK_REPAIR_PREFLIGHT_VERIFIED", provider_requests=0, drive_requests=0,
@@ -409,6 +554,10 @@ def run(args, *, gh=campaign.gh_json, drive_factory=OwnerDrive, clock=campaign.u
                     "MANAGED_OWNER_OR_SPACE")
             drive.check(control["evidence_folder_id"], drive.root_id)
             require_private_empty_folders(drive, control)
+            if failed is not None:
+                prior = decode(runtime.private_bytes(drive, control["evidence_folder_id"],
+                                                     recovery_reference(control), 16_384))
+                verify_recovery_accounting(control, failed, prior, runtime.MetadataReader(gh, deadline, clock), clock())
             bootstrap = runtime.rights_and_bootstrap(control, drive)
             require(bootstrap["groups"] == [], "BENCHMARK_REPAIR_BOOTSTRAP_SCOPE")
             runtime.private_bytes(drive, control["evidence_folder_id"], spec["evidence_ref"], runtime.MAX_STATE)

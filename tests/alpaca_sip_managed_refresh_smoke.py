@@ -1437,6 +1437,9 @@ class BenchmarkRepairTests(unittest.TestCase):
                            event="workflow_dispatch", head_branch="master", head_sha="2" * 40,
                            run_attempt=1, created_at="2026-12-13T09:59:00Z")
         self.history, self.scheduled = [self.latest], []
+        self.failed_metadata = {}
+        self.failed_archives = {}
+        self.failure_downloads = []
         self.association = "OWNER"
         self.approval_time = "2026-12-13T09:57:00Z"
         self.approved_override = None
@@ -1449,6 +1452,8 @@ class BenchmarkRepairTests(unittest.TestCase):
 
     def github(self, path):
         path = path.split("?")[0]
+        if path in self.failed_metadata:
+            return self.failed_metadata[path]
         if path.endswith("/pulls/888"):
             return dict(merged=True, base=dict(ref="master"), head=dict(sha="4" * 40),
                         merge_commit_sha="5" * 40, merged_at="2026-12-13T09:50:00Z")
@@ -1485,12 +1490,191 @@ class BenchmarkRepairTests(unittest.TestCase):
                                      BENCHMARK_REPAIR_EXPECTED_SHA=self.control_sha)):
             return repair.run(
                 self.args, gh=self.github, drive_factory=self.drive_factory, clock=lambda: self.now,
-                meter_factory=lambda *a, **kw: runtime.campaign.RuntimeMeter(*a, **kw, opener=self.opener))
+                meter_factory=lambda *a, **kw: runtime.campaign.RuntimeMeter(*a, **kw, opener=self.opener),
+                read_artifact=self.artifact)
+
+    def artifact(self, artifact_id):
+        self.failure_downloads.append(artifact_id)
+        return self.failed_archives[artifact_id]
+
+    def recovery_fixture(self):
+        prior = deepcopy(self.control)
+        del prior["approval_reference"]
+        prior.update(not_before="2026-12-13T08:30:00Z", expires_at="2026-12-13T09:45:00Z")
+        prior["deployment"]["merge_sha"] = repair.FAILED_HEAD
+        prior["opening_usage"] = dict.fromkeys(runtime.TOTAL_KEYS, 3)
+        prior["cumulative_ceiling"] = {
+            k: prior["opening_usage"][k] + amount for k, amount in repair.full_reservation().items()
+        }
+        prior_ref = self.drive.seed(self.evidence, runtime.encoded(prior))
+        self.enterContext(patch.object(repair, "FAILED_CONTROL_SHA", prior_ref["sha256"]))
+        self.control["benchmark_repair_recovery"] = dict(
+            schema=repair.RECOVERY_SCHEMA, failed_run=repair.FAILED_RUN, failed_attempt=1,
+            failed_head=repair.FAILED_HEAD, failed_control_ref=prior_ref)
+        pin = runtime.RECONCILIATION_PIN
+        self.control["code_pins"][pin] = runtime.digest((self.repo / pin).read_bytes().replace(b"\r\n", b"\n"))
+        self.control["opening_usage"] = prior["cumulative_ceiling"].copy()
+        self.control["cumulative_ceiling"] = {
+            k: self.control["opening_usage"][k] + allowance for k, allowance in repair.full_reservation().items()
+        }
+        opening = runtime.decode(self.drive.objects[self.control["opening_evidence_ref"]["file_id"]])
+        opening["opening_usage"] = self.control["opening_usage"]
+        opening_ref = self.drive.seed(self.evidence, runtime.encoded(opening))
+        self.control.update(opening_evidence_ref=opening_ref, opening_evidence_sha256=opening_ref["sha256"])
+        bootstrap = runtime.decode(self.drive.objects[self.control["bootstrap_ref"]["file_id"]])
+        bootstrap.update(opening_usage=self.control["opening_usage"], opening_evidence_sha256=opening_ref["sha256"])
+        self.control["bootstrap_ref"] = self.drive.seed(self.evidence, runtime.encoded(bootstrap))
+
+        run = dict(id=repair.FAILED_RUN, run_attempt=1, head_sha=repair.FAILED_HEAD, head_branch="master",
+                   path=repair.WORKFLOW_PATH, display_title=repair.RUN_NAME, event="workflow_dispatch",
+                   status="completed", conclusion="failure", created_at="2026-12-13T09:00:00Z",
+                   updated_at="2026-12-13T09:35:00Z")
+        self.history = [self.latest, run]
+        repo = f"repos/{runtime.REPO}"
+        api = f"{repo}/actions/runs/{repair.FAILED_RUN}"
+        self.failed_metadata[api] = dict(run, repository=dict(id=7, full_name=runtime.REPO),
+                                         head_repository=dict(id=7, full_name=runtime.REPO))
+        jobs, files = [], []
+        proofs = deepcopy(repair.FAILED_JOB_ARTIFACTS)
+        self.enterContext(patch.object(repair, "FAILED_JOB_ARTIFACTS", proofs))
+        for name, proof in proofs.items():
+            failed = name == "capture"
+            started, done, uploaded = (("20", "34", "33") if failed else ("01", "19", "18"))
+            at = f"2026-12-13T09:{uploaded}:00Z"
+            jobs.append(dict(
+                name=name, id=proof["job_id"], run_id=repair.FAILED_RUN, run_attempt=1, head_sha=repair.FAILED_HEAD,
+                status="completed", conclusion=proof["conclusion"], started_at=f"2026-12-13T09:{started}:00Z",
+                completed_at=f"2026-12-13T09:{done}:00Z",
+                steps=[dict(name=proof["step"], number=5, status="completed", conclusion=proof["conclusion"]),
+                       dict(name=proof["publish"], number=6, status="completed", conclusion="success")]))
+            result = dict(status="BENCHMARK_REPAIR_PREFLIGHT_VERIFIED", provider_requests=0,
+                          drive_requests=0, **repair.NON_ADMISSION)
+            if failed:
+                result.update(status="BLOCKED", reason="BENCHMARK_REPAIR_INTERNAL")
+            stream = io.BytesIO()
+            with zipfile.ZipFile(stream, "w") as archive:
+                archive.writestr(proof["member"], runtime.encoded(result))
+            raw = stream.getvalue()
+            self.failed_archives[proof["artifact_id"]] = raw
+            proof["sha256"] = runtime.digest(raw)
+            files.append(dict(id=proof["artifact_id"], name=proof["name"], expired=False, size_in_bytes=len(raw),
+                              digest="sha256:" + proof["sha256"], created_at=at, workflow_run=dict(
+                                  id=repair.FAILED_RUN, head_sha=repair.FAILED_HEAD, head_branch="master",
+                                  repository_id=7, head_repository_id=7)))
+        self.failed_metadata[api + "/attempts/1/jobs"] = dict(total_count=2, jobs=jobs)
+        self.failed_metadata[api + "/artifacts"] = dict(total_count=2, artifacts=files)
+        grant_id = int(repair.FAILED_GRANT.rsplit("-", 1)[1])
+        grant = dict(control_sha256=prior_ref["sha256"], rights_sha256=prior["rights_ref"]["sha256"],
+                     opening_evidence_sha256=prior["opening_evidence_sha256"], expires_at=prior["expires_at"],
+                     private_retention_reviewed=True, historical_sip_reviewed=True, standing_budget_approved=True)
+        self.old_grant = dict(id=grant_id, author_association="OWNER", user=dict(type="User"),
+                              issue_url=f"https://api.github.com/repos/{runtime.REPO}/issues/448",
+                              created_at="2026-12-13T08:55:00Z", updated_at="2026-12-13T08:55:00Z",
+                              body=runtime.TAG + runtime.encoded(grant).decode())
+        self.failed_metadata[f"{repo}/issues/comments/{grant_id}"] = self.old_grant
+        return prior, run, jobs, files
+
+    def test_archive_supplement_recovery_binds_failed_slot_and_new_approval(self):
+        prior, _, _, _ = self.recovery_fixture()
+        self.args.authorize_only = True
+        self.assertEqual(self.launch()["status"], "BENCHMARK_REPAIR_PREFLIGHT_VERIFIED")
+        self.assert_no_capture()
+        self.args.authorize_only = False
+        result = self.launch()
+        self.assertEqual(result["status"], "BENCHMARK_REPAIR_CHECKPOINT_VERIFIED")
+        self.assertEqual((result["rows"], result["measured_usage"]["provider_gets"]), (498, 6))
+        for key, debit in repair.full_reservation().items():
+            self.assertEqual(self.control["opening_usage"][key], prior["opening_usage"][key] + debit)
+            self.assertEqual(self.control["cumulative_ceiling"][key], prior["opening_usage"][key] + 2 * debit)
+        self.assertEqual(len(self.failure_downloads), 4)
+        meter, terminal = self.metered_terminal(result)
+        rows = repair.read_complete(self.drive, self.control, self.control_sha, terminal, meter,
+                                    result["final_meter_sha256"], clock=lambda: self.now)
+        self.assertEqual(len(rows), 249)
+
+    def test_archive_supplement_recovery_refuses_other_or_extra_run(self):
+        _, old, _, _ = self.recovery_fixture()
+        for history, reason in (
+                ([self.latest], "BENCHMARK_REPAIR_ALREADY_ATTEMPTED"),
+                ([self.latest, dict(old, id=456)], "BENCHMARK_REPAIR_ALREADY_ATTEMPTED"),
+                ([self.latest, old, dict(self.latest, id=456)], "BENCHMARK_REPAIR_ALREADY_ATTEMPTED"),
+                ([self.latest, dict(old, run_attempt=2)], "BENCHMARK_REPAIR_FAILURE_ORIGIN"),
+                ([self.latest, dict(old, conclusion="success")], "BENCHMARK_REPAIR_FAILURE_ORIGIN"),
+                ([self.latest, dict(old, head_sha="a" * 40)], "BENCHMARK_REPAIR_FAILURE_ORIGIN")):
+            with self.subTest(history=history):
+                self.history = history
+                with self.assertRaisesRegex(runtime.Refused, "^" + reason + "$"):
+                    self.launch()
+                self.assert_no_capture()
+        self.assertEqual(self.failure_downloads, [])
+
+    def test_archive_supplement_recovery_rejects_artifact_substitution_or_tampering(self):
+        _, _, jobs, files = self.recovery_fixture()
+        with patch.dict(jobs[1], id=123):
+            with self.assertRaisesRegex(runtime.Refused, "^BENCHMARK_REPAIR_FAILURE_ORIGIN$"):
+                self.launch()
+        with patch.dict(files[1]["workflow_run"], id=123):
+            with self.assertRaisesRegex(runtime.Refused, "^BENCHMARK_REPAIR_FAILURE_ARTIFACT$"):
+                self.launch()
+        artifact_id = files[1]["id"]
+        raw = self.failed_archives[artifact_id]
+        with patch.dict(self.failed_archives, {artifact_id: raw[:-1] + bytes([raw[-1] ^ 1])}):
+            with self.assertRaisesRegex(runtime.Refused, "^BENCHMARK_REPAIR_FAILURE_ARTIFACT$"):
+                self.launch()
+        self.assert_no_capture()
+
+    def test_archive_supplement_recovery_refuses_missing_or_double_debit(self):
+        self.recovery_fixture()
+        correct_opening = self.control["opening_usage"]["provider_gets"]
+        correct_ceiling = self.control["cumulative_ceiling"]["provider_gets"]
+        initial_objects = set(self.drive.objects)
+        for error in (-6, 6):
+            with self.subTest(error=error):
+                self.control["opening_usage"]["provider_gets"] = correct_opening + error
+                self.control["cumulative_ceiling"]["provider_gets"] = correct_ceiling + error
+                with self.assertRaisesRegex(runtime.Refused, "^BENCHMARK_REPAIR_RECOVERY_ACCOUNTING$"):
+                    self.launch()
+                self.assertEqual(self.opener.urls, [])
+                self.assertEqual(set(self.drive.objects), initial_objects)
+
+    def test_archive_supplement_recovery_refuses_original_grant_edit_and_new_grant_mismatch(self):
+        self.recovery_fixture()
+        initial_objects = set(self.drive.objects)
+        self.approved_override = "0" * 64
+        with self.assertRaisesRegex(runtime.Refused, "^MANAGED_OWNER_SCOPE$"):
+            self.launch()
+        self.assert_no_capture()
+        self.approved_override = None
+        with patch.dict(self.old_grant, updated_at="2026-12-13T08:57:00Z"):
+            with self.assertRaisesRegex(runtime.Refused, "^MANAGED_IMMUTABLE_OWNER_GRANT$"):
+                self.launch()
+        self.assertEqual(self.opener.urls, [])
+        self.assertEqual(set(self.drive.objects), initial_objects)
 
     def assert_no_capture(self):
         self.assertEqual(self.opener.urls, [])
         self.assertEqual(self.capture_drive_access, [])
         self.assertFalse(self.args.meter.exists())
+
+    def test_archive_supplement_recovery_refuses_another_account(self):
+        self.recovery_fixture()
+        env = {"ALPACA_API_KEY": "different-fixture-key"}
+        self.control["credential_binding"] = runtime.digest((env["ALPACA_API_KEY"] + "\0" + self.secret).encode())
+        initial_objects = set(self.drive.objects)
+        with patch.dict("os.environ", env):
+            with self.assertRaisesRegex(runtime.Refused, "^BENCHMARK_REPAIR_RECOVERY_ACCOUNTING$"):
+                self.launch()
+        self.assertEqual(self.opener.urls, [])
+        self.assertEqual(set(self.drive.objects), initial_objects)
+
+    def test_archive_supplement_recovery_refuses_rebound_history_and_folders(self):
+        prior, failed, _, _ = self.recovery_fixture()
+        for field in ("source_history_sha256", "private_data_folder_id", "journal_folder_id"):
+            changed = dict(self.control, **{field: "a" * 64})
+            with self.subTest(field=field), self.assertRaisesRegex(
+                    runtime.Refused, "^BENCHMARK_REPAIR_RECOVERY_ACCOUNTING$"):
+                repair.verify_recovery_accounting(changed, failed, prior, self.github, self.now)
+        self.assert_no_capture()
 
     def test_archive_supplement_requires_literal_enable_in_both_jobs(self):
         from os import environ
