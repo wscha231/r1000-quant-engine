@@ -248,6 +248,36 @@ def test_capture_fails_closed_on_price_or_paper_tamper() -> None:
             raise AssertionError("tampered canonical paper state was accepted")
 
 
+def test_capture_rejects_replaced_prices_after_split_verification() -> None:
+    from unittest.mock import patch
+    from tools import build_run287_catchup_price_capture as capture
+
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        plan, fixture, capture_root = prepare_plan(root)
+        cache = write_price_cache(root, plan["ticker_union"])
+        args = build_args(fixture, capture_root, cache)
+        original = capture.build_rows
+
+        def replace_before_close(**kwargs):
+            path = cache / px_cache_name("AAA")
+            frame = pd.read_parquet(path)
+            frame["Stock Splits"] = 0.
+            frame.loc[pd.Timestamp("2026-07-28"), ["Open", "High", "Low", "Close", "Adj Close"]] = [808., 824., 792., 816., 816.]
+            frame.to_parquet(path)
+            return original(**kwargs)
+
+        with patch.object(capture, "build_rows", side_effect=replace_before_close):
+            try:
+                build_capture(args)
+            except CaptureError as exc:
+                assert str(exc) == "price_cache_file_hash:AAA"
+            else:
+                raise AssertionError("a replaced close was combined with a prior split")
+        assert not (capture_root / "sessions").exists()
+        assert not Path(args.artifact_root_marker).exists()
+
+
 def test_capture_rejects_workflow_rerun_identity() -> None:
     args = Namespace(
         repository="wscha231/r1000-quant-engine",
@@ -296,6 +326,7 @@ if __name__ == "__main__":
     test_capture_binds_both_target_books_and_excludes_future_rows()
     test_capture_fails_closed_on_missing_intermediate_close()
     test_capture_fails_closed_on_price_or_paper_tamper()
+    test_capture_rejects_replaced_prices_after_split_verification()
     test_capture_rejects_workflow_rerun_identity()
     test_yahoo_replay_uses_actual_share_units()
     print("run287_catchup_price_capture_smoke: PASS")

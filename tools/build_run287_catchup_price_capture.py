@@ -162,6 +162,10 @@ def canonical_json_bytes(payload: dict[str, Any]) -> bytes:
 
 
 def strict_json_object(path: Path, code: str) -> dict[str, Any]:
+    return parse_json_object(regular_file_bytes(path, code), code)
+
+
+def parse_json_object(raw: bytes, code: str) -> dict[str, Any]:
     def reject_duplicates(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
         result: dict[str, Any] = {}
         for key, value in pairs:
@@ -172,7 +176,7 @@ def strict_json_object(path: Path, code: str) -> dict[str, Any]:
 
     try:
         payload = json.loads(
-            regular_file_bytes(path, code),
+            raw,
             object_pairs_hook=reject_duplicates,
         )
     except CaptureError:
@@ -445,6 +449,13 @@ def require_plan_shape(plan: dict[str, Any]) -> None:
             fail(f"capture_plan_safety:{key}")
 
 
+def verified_price_bytes(cache: Path, ticker: str, entry: dict[str, Any]) -> bytes:
+    raw = regular_file_bytes(cache / px_cache_name(ticker), f"price_cache_file:{ticker}")
+    if len(raw) != entry["bytes"] or sha256_bytes(raw) != entry["sha256"]:
+        fail(f"price_cache_file_hash:{ticker}")
+    return raw
+
+
 def verify_price_cache(
     *,
     price_cache: Path,
@@ -453,7 +464,7 @@ def verify_price_cache(
 ) -> tuple[dict[str, Any], bytes, dict[str, pd.Series]]:
     manifest_path = price_cache / "replay_price_cache_manifest.json"
     manifest_raw = regular_file_bytes(manifest_path, "price_cache_manifest")
-    manifest = strict_json_object(manifest_path, "price_cache_manifest")
+    manifest = parse_json_object(manifest_raw, "price_cache_manifest")
     cache_files = manifest.get("cache_files")
     if (
         manifest.get("schema_version") != PRICE_MANIFEST_SCHEMA
@@ -486,10 +497,7 @@ def verify_price_cache(
             or entry["bytes"] <= 0
         ):
             fail(f"price_cache_file_record:{ticker}")
-        path = price_cache / filename
-        raw = regular_file_bytes(path, f"price_cache_file:{ticker}")
-        if len(raw) != entry["bytes"] or sha256_bytes(raw) != entry["sha256"]:
-            fail(f"price_cache_file_hash:{ticker}")
+        raw = verified_price_bytes(price_cache, ticker, entry)
         try:
             frame = pd.read_parquet(BytesIO(raw), columns=[SPLIT_COLUMN])
             split_dates = pd.DatetimeIndex(frame.index)
@@ -627,7 +635,7 @@ def build_capture(args: argparse.Namespace) -> dict[str, Any]:
     if output_root in artifact_root_marker.parents or artifact_root_marker in output_root.parents:
         fail("artifact_root_marker_overlaps_capture_root")
     plan_raw_before = regular_file_bytes(plan_path, "capture_plan")
-    plan = strict_json_object(plan_path, "capture_plan")
+    plan = parse_json_object(plan_raw_before, "capture_plan")
     require_plan_shape(plan)
     if plan.get("ticker_book") != fingerprint(ticker_book):
         fail("ticker_book_mismatch")
@@ -658,6 +666,11 @@ def build_capture(args: argparse.Namespace) -> dict[str, Any]:
         tickers=tickers,
         through_session=plan["through_session_date"],
     )
+    # Recheck each session read against the same manifest as the splits.
+    # Only the verified bytes enter the parser, never a second path open.
+    def session_bytes(ticker: str) -> bytes:
+        return verified_price_bytes(price_cache, ticker, price_manifest["cache_files"][ticker])
+
     if regular_file_bytes(plan_path, "capture_plan") != plan_raw_before:
         fail("capture_plan_changed_during_validation")
     identity = validate_source_identity(args)
@@ -707,6 +720,7 @@ def build_capture(args: argparse.Namespace) -> dict[str, Any]:
                 tickers=tickers,
                 sources=source_sets,
                 price_cache=price_cache,
+                price_bytes_for=session_bytes,
                 info=pd.DataFrame(columns=["ticker"]),
                 benchmark_tickers=set(REQUIRED_BENCHMARKS),
                 today=session.date(),

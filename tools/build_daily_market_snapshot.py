@@ -16,8 +16,9 @@ import math
 import sys
 import time
 from datetime import date, datetime, timezone
+from io import BytesIO
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
 import pandas as pd
 
@@ -149,6 +150,7 @@ def load_latest_price(
     ticker: str,
     *,
     asof: date | None = None,
+    price_bytes_for: Callable[[str], bytes] | None = None,
 ) -> dict[str, Any]:
     path = price_cache / px_cache_name(ticker)
     base = {
@@ -165,10 +167,11 @@ def load_latest_price(
         "volume": None,
         "dollar_volume": None,
     }
-    if not path.exists():
+    if price_bytes_for is None and not path.exists():
         return base
+    source = path if price_bytes_for is None else BytesIO(price_bytes_for(ticker))
     try:
-        frame = pd.read_parquet(path)
+        frame = pd.read_parquet(source)
     except Exception as exc:
         base["price_missing_reason"] = f"price_cache_read_failed:{type(exc).__name__}"
         return base
@@ -344,11 +347,12 @@ def build_rows(
     info: pd.DataFrame,
     benchmark_tickers: set[str],
     today: date,
+    price_bytes_for: Callable[[str], bytes] | None = None,
 ) -> pd.DataFrame:
     info_map = info.set_index("ticker", drop=False).to_dict("index") if not info.empty else {}
     rows: list[dict[str, Any]] = []
     for ticker in tickers:
-        price = load_latest_price(price_cache, ticker, asof=today)
+        price = load_latest_price(price_cache, ticker, asof=today, price_bytes_for=price_bytes_for)
         item = dict(price)
         row = info_map.get(ticker, {})
         shares = safe_float(row.get("shares_outstanding"))

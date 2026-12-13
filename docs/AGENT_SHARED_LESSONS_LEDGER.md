@@ -13162,3 +13162,5 @@ An exact 1-for-3 event can arrive as the nearest float. Accept simplified
 terms only if they round-trip to that same float. Never round the investor's
 entitlement to make a partial share disappear. Read CSV observations with
 round-trip precision for the as-traded path.
+
+- A6 #915. Reading the cache again by path after validating split history can mix two file versions. Parse the captured plan and manifest bytes directly. Check every session price read against that same manifest and pass those exact bytes to the snapshot parser. Reject replacement before publishing any session.
