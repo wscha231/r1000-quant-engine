@@ -1624,7 +1624,8 @@ class BenchmarkRepairTests(unittest.TestCase):
             repair.CAPS, self.root / "reader_meter.json", (self.now + timedelta(minutes=5)).isoformat(),
             dict(parent_checkpoint_sha256=None, examined_before=0), clock=lambda: self.now, opener=self.opener,
         )
-        rows = repair.read_complete(self.drive, self.control, self.control_sha, ref, meter_bytes, meter_sha)
+        rows = repair.read_complete(self.drive, self.control, self.control_sha, ref, meter_bytes, meter_sha,
+                                        clock=lambda: self.now)
         self.assertEqual(set(rows), {(day, ticker) for ticker, first, end, _, _ in repair.WINDOWS
                                      for day in runtime.expected_sessions(first, end)})
         cell = rows[("2025-09-30", "SPY")]
@@ -1648,11 +1649,206 @@ class BenchmarkRepairTests(unittest.TestCase):
         altered = deepcopy(terminal["groups"])
         altered["SPY"]["raw"] = self.drive.seed(self.data, cap.zip_bytes(members), ".zip")
         with self.assertRaisesRegex(runtime.Refused, "BENCHMARK_REPAIR_ARCHIVE_REQUEST"):
-            repair.read_groups(self.drive, self.data, altered, self.control_sha, self.latest["head_sha"], self.ids)
+            repair.read_groups(self.drive, self.data, altered, self.control_sha, self.latest["head_sha"], self.ids,
+                               reserved_at=self.now, observed_through=self.now)
         self.drive.objects[raw_id] = b"tampered"
         with self.assertRaisesRegex(runtime.Refused, "MANAGED_OBJECT_HASH"):
-            repair.read_complete(self.drive, self.control, self.control_sha, ref, meter_bytes, meter_sha)
+            repair.read_complete(self.drive, self.control, self.control_sha, ref, meter_bytes, meter_sha,
+                                        clock=lambda: self.now)
         self.assertEqual(self.args.meter.read_bytes(), meter_bytes)
+
+    def assert_blocked_meter(self, code, gets):
+        meter = runtime.decode(self.args.meter.read_bytes())
+        self.assertEqual((meter["status"], meter["reason"], meter["usage"]["provider_gets"]), ("BLOCKED", code, gets))
+        self.assertTrue(meter["finalized"])
+        self.assertIsNone(meter["checkpoint_sha256"])
+        self.assertNotIn("benchmark_repair_finalized_at_utc", meter)
+
+    def test_archive_supplement_clock_regression_refuses_identity_and_price_during_capture(self):
+        for ordinal in (1, 3, 4):
+            with self.subTest(ordinal=ordinal):
+                self.now = runtime.campaign.utc("2026-12-13T10:00:00Z")
+                self.opener.urls.clear()
+                for fid in list(self.drive.objects):
+                    if self.drive.parents[fid] in (self.data, self.journal):
+                        del self.drive.objects[fid], self.drive.parents[fid], self.drive.names[fid]
+                original_open = self.opener.open
+
+                def drift(request, **kwargs):
+                    reply = original_open(request, **kwargs)
+                    if len(self.opener.urls) == ordinal:
+                        self.now = runtime.campaign.utc("2026-12-13T09:00:00Z")
+                    else:
+                        self.now += timedelta(seconds=1)
+                    return reply
+
+                with patch.object(self.opener, "open", side_effect=drift):
+                    with self.assertRaisesRegex(runtime.Refused, "^BENCHMARK_REPAIR_CLOCK_ORDER$"):
+                        self.launch()
+                self.assert_blocked_meter("BENCHMARK_REPAIR_CLOCK_ORDER", ordinal)
+
+    def test_archive_supplement_clock_rejects_future_price_in_producer_readback(self):
+        request_basis = repair.request_basis
+
+        def future_price(window, basis, *args):
+            page, raw = request_basis(window, basis, *args)
+            if (window[0], basis) == ("QQQ", "split"):
+                page["received_at_utc"] = "2026-12-13T10:30:00Z"
+            return page, raw
+
+        with patch.object(repair, "request_basis", side_effect=future_price):
+            with self.assertRaisesRegex(runtime.Refused, "^BENCHMARK_REPAIR_CLOCK_ORDER$"):
+                self.launch()
+        self.assert_blocked_meter("BENCHMARK_REPAIR_CLOCK_ORDER", 6)
+
+    def test_archive_supplement_clock_rejects_early_reservation_before_provider(self):
+        private_bytes = runtime.private_bytes
+        evidence_ref = self.control["benchmark_price_repair"]["evidence_ref"]
+
+        def rewind_before_reservation(drive, folder, ref, *args):
+            body = private_bytes(drive, folder, ref, *args)
+            if ref == evidence_ref:
+                self.now = runtime.campaign.utc("2026-12-13T09:00:00Z")
+            return body
+
+        with patch.object(runtime, "private_bytes", side_effect=rewind_before_reservation):
+            with self.assertRaisesRegex(runtime.Refused, "^BENCHMARK_REPAIR_CLOCK_ORDER$"):
+                self.launch()
+        self.assert_blocked_meter("BENCHMARK_REPAIR_CLOCK_ORDER", 0)
+        self.assertNotIn(self.journal, self.drive.parents.values())
+
+    def test_archive_supplement_clock_rejects_completion_before_receipts(self):
+        read_groups = repair.read_groups
+
+        def rewind_after_verify(*args, **kwargs):
+            verified = read_groups(*args, **kwargs)
+            self.now -= timedelta(seconds=1)
+            return verified
+
+        with patch.object(repair, "read_groups", side_effect=rewind_after_verify):
+            with self.assertRaisesRegex(runtime.Refused, "^BENCHMARK_REPAIR_CLOCK_ORDER$"):
+                self.launch()
+        self.assert_blocked_meter("BENCHMARK_REPAIR_CLOCK_ORDER", 6)
+        self.assertEqual([folder for folder in self.drive.parents.values()].count(self.journal), 1)
+
+    def test_archive_supplement_clock_rejects_finalization_at_control_expiry(self):
+        self.control["expires_at"] = "2026-12-13T10:05:00Z"
+        private_bytes = runtime.private_bytes
+
+        def expire_after_terminal(drive, folder, ref, *args):
+            body = private_bytes(drive, folder, ref, *args)
+            if folder == self.journal and runtime.decode(body)["state"] == "COMPLETE":
+                self.now = runtime.campaign.utc(self.control["expires_at"])
+            return body
+
+        with patch.object(runtime, "private_bytes", side_effect=expire_after_terminal):
+            with self.assertRaisesRegex(runtime.Refused, "^BENCHMARK_REPAIR_CLOCK_ORDER$"):
+                self.launch()
+        self.assert_blocked_meter("BENCHMARK_REPAIR_CLOCK_ORDER", 6)
+
+    def test_archive_supplement_refuses_missing_price_grid(self):
+        original_open = self.opener.open
+
+        def short_page(request, **kwargs):
+            reply = original_open(request, **kwargs)
+            if "/stocks/bars" in request.full_url:
+                payload = runtime.decode(reply.body)
+                payload["bars"]["SPY"].pop()
+                return Reply(runtime.encoded(payload))
+            return reply
+
+        with patch.object(self.opener, "open", side_effect=short_page):
+            with self.assertRaisesRegex(runtime.Refused, "^BENCHMARK_REPAIR_GRID$"):
+                self.launch()
+        self.assert_blocked_meter("BENCHMARK_REPAIR_GRID", 3)
+
+    def set_archive_reader_meter(self):
+        self.drive.meter = runtime.campaign.RuntimeMeter(
+            repair.CAPS, self.root / "reader_meter.json", (self.now + timedelta(hours=1)).isoformat(),
+            dict(parent_checkpoint_sha256=None, examined_before=0), clock=lambda: self.now, opener=self.opener,
+        )
+
+    def test_archive_supplement_clock_reader_rejects_rehashed_archive_and_envelope_changes(self):
+        original_open = self.opener.open
+
+        def next_receipt(request, **kwargs):
+            reply = original_open(request, **kwargs)
+            self.now += timedelta(seconds=1)
+            return reply
+
+        with patch.object(self.opener, "open", side_effect=next_receipt):
+            result = self.launch()
+        meter_bytes, ref = self.metered_terminal(result)
+        meter = runtime.decode(meter_bytes)
+        terminal = runtime.decode(self.drive.objects[ref["file_id"]])
+        reservation = runtime.decode(self.drive.objects[terminal["reservation"]["file_id"]])
+        self.set_archive_reader_meter()
+        # The stored receipt times remain valid after the right to run has expired.
+        after_expiry = lambda: runtime.campaign.utc("2026-12-13T12:01:00Z")
+        rows = repair.read_complete(self.drive, self.control, self.control_sha, ref, meter_bytes,
+                                    result["final_meter_sha256"], clock=after_expiry)
+        self.assertEqual(len(rows), 249)
+        self.assertEqual(reservation["started_at"], "2026-12-13T10:00:00+00:00")
+        self.assertEqual(terminal["completed_at"], "2026-12-13T10:00:06+00:00")
+        self.assertEqual(meter["benchmark_repair_finalized_at_utc"], terminal["completed_at"])
+
+        cases = (
+            ("asset", "SPY", "collected_at_utc", "2026-12-13T09:00:00Z", "CLOCK_ORDER"),
+            ("asset", "SPY", "collected_at_utc", "2026-12-13T10:00:04Z", "CLOCK_ORDER"),
+            ("asset", "SPY", "collected_at_utc", None, "ASSET_EVIDENCE"),
+            ("raw", "SPY", "received_at_utc", "2026-12-13T09:00:00Z", "CLOCK_ORDER"),
+            ("raw", "QQQ", "received_at_utc", "2026-12-13T10:00:03Z", "CLOCK_ORDER"),
+            ("split", "QQQ", "received_at_utc", "2026-12-13T10:00:07Z", "CLOCK_ORDER"),
+            ("raw", "SPY", "received_at_utc", None, "CLOCK"),
+            ("reservation", None, "started_at", "2026-12-13T09:00:00Z", "CLOCK_ORDER"),
+            ("reservation", None, "started_at", None, "CLOCK"),
+            ("terminal", None, "completed_at", "2026-12-13T12:00:00Z", "CLOCK_ORDER"),
+            ("terminal", None, "completed_at", None, "CLOCK"),
+            ("meter", None, "managed_worker_deadline", "2026-12-13T12:00:00Z", "CLOCK_DEADLINE"),
+            ("meter", None, "benchmark_repair_finalized_at_utc", "2026-12-13T10:05:00Z", "CLOCK_ORDER"),
+            ("meter", None, "benchmark_repair_finalized_at_utc", None, "CLOCK"),
+        )
+        for location, ticker, field, value, reason in cases:
+            with self.subTest(location=location, ticker=ticker, field=field, value=value):
+                final = deepcopy(terminal)
+                proof = deepcopy(meter)
+                if location == "meter":
+                    target = proof
+                elif location == "terminal":
+                    target = final
+                elif location == "reservation":
+                    target = deepcopy(reservation)
+                else:
+                    group = final["groups"][ticker]
+                    raw = self.drive.objects[group["raw"]["file_id"]]
+                    with zipfile.ZipFile(io.BytesIO(raw)) as archive:
+                        members = {name: archive.read(name) for name in archive.namelist()}
+                    manifest = runtime.decode(members["capture.json"])
+                    target = manifest["assets"][0] if location == "asset" else manifest["pages"][location]
+
+                if value is None:
+                    del target[field]
+                else:
+                    target[field] = value
+
+                if location == "reservation":
+                    final["reservation"] = self.drive.seed(self.journal, runtime.encoded(target))
+                    proof["benchmark_repair_reserved_sha256"] = final["reservation"]["sha256"]
+                elif ticker is not None:
+                    members["capture.json"] = runtime.encoded(manifest)
+                    group["raw"] = self.drive.seed(self.data, cap.zip_bytes(members), ".zip")
+                changed_ref = self.drive.seed(self.journal, runtime.encoded(final))
+                proof["checkpoint_sha256"] = changed_ref["sha256"]
+                changed_meter = runtime.encoded(proof)
+                self.set_archive_reader_meter()
+                code = "EXTERNAL_ASSET_EVIDENCE" if reason == "ASSET_EVIDENCE" else "BENCHMARK_REPAIR_" + reason
+                with self.assertRaisesRegex(runtime.Refused, "^" + code + "$"):
+                    repair.read_complete(self.drive, self.control, self.control_sha, changed_ref, changed_meter,
+                                         runtime.digest(changed_meter), clock=lambda: self.now)
+        changed_control = dict(self.control, expires_at="2026-12-13T13:00:00Z")
+        with self.assertRaisesRegex(runtime.Refused, "^BENCHMARK_REPAIR_CONTROL_HASH$"):
+            repair.read_complete(self.drive, changed_control, self.control_sha, ref, meter_bytes,
+                                 result["final_meter_sha256"], clock=after_expiry)
 
     def test_archive_supplement_existing_reservation_or_wrong_id_blocks_and_meters(self):
         self.drive.seed(self.journal, b"existing reservation")

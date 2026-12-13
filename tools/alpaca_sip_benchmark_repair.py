@@ -87,6 +87,17 @@ def require_enabled():
     require(os.environ.get("A1_MANAGED_OHLCV_ENABLED") == "true", "BENCHMARK_REPAIR_DISABLED")
 
 
+def receipt_time(value):
+    require(isinstance(value, str) and cap.valid_clock(value), "BENCHMARK_REPAIR_CLOCK")
+    return campaign.utc(value)
+
+
+def worker_deadline(control, started):
+    expires_at = receipt_time(control.get("expires_at"))
+    require(receipt_time(control.get("not_before")) <= started < expires_at, "BENCHMARK_REPAIR_CLOCK_ORDER")
+    return min(expires_at, started + timedelta(seconds=control["max_active_seconds_per_run"]))
+
+
 def preflight(args, gh, clock):
     require_enabled()
     ctx = runtime.context_from_env()
@@ -103,8 +114,7 @@ def preflight(args, gh, clock):
     control = decode(raw)
     common, control_sha = validate_control(control, inventory_sha, policy_sha, now)
     require(control_sha == os.environ.get("BENCHMARK_REPAIR_EXPECTED_SHA"), "BENCHMARK_REPAIR_DISPATCH_SHA")
-    deadline = min(campaign.utc(control["expires_at"]),
-                   now + timedelta(seconds=control["max_active_seconds_per_run"]))
+    deadline = worker_deadline(control, now)
     gh = runtime.MetadataReader(gh, deadline, clock)
     for path in EXTRA_PINS:
         require(digest(campaign.bounded_bytes(runtime.ROOT / path, 600_000).replace(b"\r\n", b"\n"))
@@ -153,7 +163,7 @@ def wire_query(window, basis, *, legacy=False):
                 sort="asc", asof=last_day if legacy else asof)
 
 
-def request_basis(window, basis, meter, key, secret, clock):
+def request_basis(window, basis, timed_get, key, secret):
     expected = wire_query(window, basis, legacy=True)
     actual = wire_query(window, basis)
     evidence = {}
@@ -164,11 +174,11 @@ def request_basis(window, basis, meter, key, secret, clock):
                 and parse_qs(request.query) == {k: [v] for k, v in expected.items()},
                 "BENCHMARK_REPAIR_WIRE_QUERY")
         kwargs["limit"] = PAGE_LIMIT
-        raw = meter.perform(cap.URL + "?" + urlencode(actual), **kwargs)
+        raw, received_at = timed_get(cap.URL + "?" + urlencode(actual), **kwargs)
         payload = cap.credential_safe_json(raw, (key, secret))
         require(isinstance(payload, dict) and "next_page_token" in payload
                 and payload["next_page_token"] is None, "BENCHMARK_REPAIR_PAGINATION")
-        evidence.update(request=actual, received_at_utc=clock().isoformat(), sha256=digest(raw), bytes=len(raw))
+        evidence.update(request=actual, received_at_utc=received_at.isoformat(), sha256=digest(raw), bytes=len(raw))
         return raw
 
     ticker, first, end, _, _ = window
@@ -195,9 +205,32 @@ def normalized_rows(window, basis, raw, sessions):
     return rows
 
 
-def archive_groups(drive, folder, meter, control_sha, producer_sha, ids, key, secret, clock):
-    all_assets = cap.precheck_assets(SYMBOLS, key, secret, meter.perform)
+def archive_groups(drive, folder, meter, control_sha, producer_sha, ids, key, secret, clock,
+                   *, reserved_at, deadline):
+    last_received = reserved_at
+
+    def timed_get(url, **kwargs):
+        nonlocal last_received
+        requested = clock()
+        require(last_received <= requested < deadline, "BENCHMARK_REPAIR_CLOCK_ORDER")
+        raw = meter.perform(url, **kwargs)
+        received = clock()
+        require(requested <= received < deadline, "BENCHMARK_REPAIR_CLOCK_ORDER")
+        last_received = received
+        return raw, received
+
+    asset_receipts = {}
+
+    def get_asset(url, **kwargs):
+        raw, received = timed_get(url, **kwargs)
+        asset_receipts[url] = received.isoformat()
+        return raw
+
+    all_assets = cap.precheck_assets(SYMBOLS, key, secret, get_asset)
     verify_assets(all_assets, ids, SYMBOLS)
+    for row in all_assets:
+        # The shared collector samples before dispatch. Bind this archive to actual body receipt.
+        row["collected_at_utc"] = asset_receipts[row["url"]]
     groups = {}
     for window in WINDOWS:
         ticker, first, end, _, count = window
@@ -205,7 +238,7 @@ def archive_groups(drive, folder, meter, control_sha, producer_sha, ids, key, se
         require(len(days) == count, "BENCHMARK_REPAIR_CALENDAR")
         pages, members, rows = {}, {}, []
         for basis in BASES:
-            page, raw = request_basis(window, basis, meter, key, secret, clock)
+            page, raw = request_basis(window, basis, timed_get, key, secret)
             pages[basis], members[page["sha256"] + ".json"] = page, raw
             rows.extend(normalized_rows(window, basis, raw, days))
         manifest = dict(schema=SCHEMA, source=cap.SOURCE, ticker=ticker, control_sha256=control_sha,
@@ -220,11 +253,11 @@ def archive_groups(drive, folder, meter, control_sha, producer_sha, ids, key, se
     return groups
 
 
-def read_groups(drive, folder, groups, control_sha, producer_sha, ids):
+def read_groups(drive, folder, groups, control_sha, producer_sha, ids, *, reserved_at, observed_through):
     """Verify both private packs, and return the original RAW/SPLIT observations by (date, ticker)."""
     validate_asset_ids(ids)
     require(isinstance(groups, dict) and set(groups) == set(SYMBOLS), "BENCHMARK_REPAIR_GROUPS")
-    output = {}
+    output, asset_times, price_times = {}, {}, []
     for window in WINDOWS:
         ticker, first, end, _, count = window
         refs = groups[ticker]
@@ -245,15 +278,16 @@ def read_groups(drive, folder, groups, control_sha, producer_sha, ids):
                     and manifest.get("control_sha256") == control_sha and manifest.get("source_sha") == producer_sha
                     and all(manifest.get(k) is False for k in NON_ADMISSION), "BENCHMARK_REPAIR_MANIFEST")
             verify_assets(manifest.get("assets"), ids, [ticker])
+            asset_times[ticker] = receipt_time(manifest["assets"][0].get("collected_at_utc"))
             pages = manifest.get("pages")
             require(isinstance(pages, dict) and set(pages) == set(BASES), "BENCHMARK_REPAIR_PAGES")
             expected_members = {"capture.json"}
             for basis in BASES:
                 page = pages[basis]
                 require(isinstance(page, dict) and page.get("request") == wire_query(window, basis)
-                        and isinstance(page.get("received_at_utc"), str) and cap.valid_clock(page["received_at_utc"])
                         and isinstance(page.get("sha256"), str) and managed.SHA.fullmatch(page["sha256"])
                         and type(page.get("bytes")) is int, "BENCHMARK_REPAIR_ARCHIVE_REQUEST")
+                price_times.append(receipt_time(page.get("received_at_utc")))
                 member = page["sha256"] + ".json"
                 require(member in members, "BENCHMARK_REPAIR_PAGE_MISSING")
                 raw = archive.read(member)
@@ -265,6 +299,8 @@ def read_groups(drive, folder, groups, control_sha, producer_sha, ids):
             require(stream.read(PAGE_LIMIT + 1) == b"".join(map(encoded, restored)), "BENCHMARK_REPAIR_NORMALIZED")
         for row in restored:
             output.setdefault((row["date"], ticker), {})[row["adjustment"]] = row
+    clocks = [reserved_at, *(asset_times[ticker] for ticker in SYMBOLS), *price_times, observed_through]
+    require(all(earlier <= later for earlier, later in zip(clocks, clocks[1:])), "BENCHMARK_REPAIR_CLOCK_ORDER")
     return output
 
 
@@ -281,8 +317,11 @@ def require_private_empty_folders(drive, control):
                 and current.get("files") == [], "BENCHMARK_REPAIR_FOLDER_USED")
 
 
-def read_complete(drive, control, control_sha, terminal_ref, meter_bytes, meter_sha):
+def read_complete(drive, control, control_sha, terminal_ref, meter_bytes, meter_sha, *, clock=campaign.utc):
     """Use the meter digest from the accepted workflow artifact and reverify private custody."""
+    require(isinstance(control, dict)
+            and runtime.sha({k: v for k, v in control.items() if k != "approval_reference"}) == control_sha,
+            "BENCHMARK_REPAIR_CONTROL_HASH")
     require(isinstance(meter_bytes, bytes) and 0 < len(meter_bytes) <= runtime.MAX_STATE
             and digest(meter_bytes) == meter_sha, "BENCHMARK_REPAIR_METER_HASH")
     final_meter = decode(meter_bytes)
@@ -320,8 +359,17 @@ def read_complete(drive, control, control_sha, terminal_ref, meter_bytes, meter_
             and all(reserved.get(k) == terminal.get(k) for k in
                     ("run_id", "run_attempt", "source_sha", "control_sha256", "session")),
             "BENCHMARK_REPAIR_RESERVATION")
+    started_at = receipt_time(final_meter.get("managed_worker_started_at"))
+    deadline = receipt_time(final_meter.get("managed_worker_deadline"))
+    reserved_at = receipt_time(reserved.get("started_at"))
+    completed_at = receipt_time(terminal.get("completed_at"))
+    finalized_at = receipt_time(final_meter.get("benchmark_repair_finalized_at_utc"))
+    require(deadline == worker_deadline(control, started_at), "BENCHMARK_REPAIR_CLOCK_DEADLINE")
+    require(started_at <= reserved_at <= completed_at <= finalized_at < deadline and finalized_at <= clock(),
+            "BENCHMARK_REPAIR_CLOCK_ORDER")
     return read_groups(drive, control["private_data_folder_id"], terminal["groups"], control_sha,
-                       terminal["source_sha"], control["benchmark_price_repair"]["expected_ids"])
+                       terminal["source_sha"], control["benchmark_price_repair"]["expected_ids"],
+                       reserved_at=reserved_at, observed_through=completed_at)
 
 
 def run(args, *, gh=campaign.gh_json, drive_factory=OwnerDrive, clock=campaign.utc,
@@ -354,27 +402,40 @@ def run(args, *, gh=campaign.gh_json, drive_factory=OwnerDrive, clock=campaign.u
             require(bootstrap["groups"] == [], "BENCHMARK_REPAIR_BOOTSTRAP_SCOPE")
             runtime.private_bytes(drive, control["evidence_folder_id"], spec["evidence_ref"], runtime.MAX_STATE)
             packet = dict(schema=SCHEMA, **producer, control_sha256=control_sha, session=DECISION_SESSION)
-            reservation = dict(packet, state="RESERVED", allowance=CAPS, started_at=clock().isoformat())
+            reserved_at = clock()
+            require(started <= reserved_at < deadline, "BENCHMARK_REPAIR_CLOCK_ORDER")
+            reservation = dict(packet, state="RESERVED", allowance=CAPS, started_at=reserved_at.isoformat())
             reserved_ref = cap.persist_object(drive, journal, encoded(reservation), ".json")
             require(runtime.private_bytes(drive, journal, reserved_ref) == encoded(reservation),
                     "BENCHMARK_REPAIR_RESERVATION")
             meter.identity["benchmark_repair_reserved_sha256"] = reserved_ref["sha256"]
             meter.save()
             groups = archive_groups(drive, folder, meter, control_sha, ctx["head"], spec["expected_ids"],
-                                    key, secret, clock)
-            verified = read_groups(drive, folder, groups, control_sha, ctx["head"], spec["expected_ids"])
+                                    key, secret, clock, reserved_at=reserved_at, deadline=deadline)
+            verified_at = clock()
+            require(reserved_at <= verified_at < deadline, "BENCHMARK_REPAIR_CLOCK_ORDER")
+            verified = read_groups(drive, folder, groups, control_sha, ctx["head"], spec["expected_ids"],
+                                   reserved_at=reserved_at, observed_through=verified_at)
             require(len(verified) == TOTAL_CELLS and meter.used["provider_gets"] == CAPS["provider_gets"],
                     "BENCHMARK_REPAIR_INCOMPLETE")
+            completed_at = clock()
+            require(verified_at <= completed_at < deadline, "BENCHMARK_REPAIR_CLOCK_ORDER")
             terminal = dict(packet, state="COMPLETE", groups=groups, reservation=reserved_ref,
-                            rows=sum(map(len, verified.values())), completed_at=clock().isoformat(),
+                            rows=sum(map(len, verified.values())), completed_at=completed_at.isoformat(),
                             usage_before_terminal=dict(meter.used), **NON_ADMISSION)
             terminal_ref = cap.persist_object(drive, journal, encoded(terminal), ".json")
             require(runtime.private_bytes(drive, journal, terminal_ref) == encoded(terminal),
                     "BENCHMARK_REPAIR_TERMINAL_READBACK")
+            finalized_at = clock()
+            require(completed_at <= finalized_at < deadline, "BENCHMARK_REPAIR_CLOCK_ORDER")
+            meter.identity["benchmark_repair_finalized_at_utc"] = finalized_at.isoformat()
             meter.checkpoint_sha = terminal_ref["sha256"]
             meter.rows = terminal["rows"]
-        meter.finish("COMPLETE")
+            meter.finish("COMPLETE")
     except BaseException as exc:
+        meter.identity.pop("benchmark_repair_finalized_at_utc", None)
+        meter.checkpoint_sha = None
+        meter.rows = 0
         meter.finish("BLOCKED", safe_reason(exc))
         raise
     return dict(status="BENCHMARK_REPAIR_CHECKPOINT_VERIFIED", **producer, **NON_ADMISSION,
