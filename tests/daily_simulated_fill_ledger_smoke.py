@@ -1321,9 +1321,11 @@ def test_verified_settlement_survives_restore_only_with_receipt() -> None:
         _check_verified_settlement(proceeds, "delisting")
     _check_verified_settlement(4e-13, "cash_merger")
     _check_verified_settlement(9668.111221579571, "cash_merger")
+    _check_verified_settlement(190686.89007910222, "cash_merger", single=True)
 
 
-def _check_verified_settlement(proceeds: float, event_type: str) -> None:
+def _check_verified_settlement(proceeds: float, event_type: str, *, single: bool = False) -> None:
+    import math
     from tools.run_daily_simulated_fill_ledger import _settlement_proof
     from unittest import TestCase
 
@@ -1343,15 +1345,22 @@ def _check_verified_settlement(proceeds: float, event_type: str) -> None:
         for portfolio in portfolios:
             write_seed(root / "seed" / f"{portfolio}.json", portfolio)
             write_target(root / "targets" / f"{portfolio}.csv")
-        run(args_for(root, "2026-01-05", str(events)))
-        run(args_for(root, "2026-01-06", str(events)))
+        run(args_for(root, "2026-01-05", str(events), suppress_new_orders=single))
+        run(args_for(root, "2026-01-06", str(events), suppress_new_orders=single))
+        if single:
+            shutil.copytree(root / "paper", root / "anchor")
         path = cache / px_cache_name("BBB")
         prices = pd.read_parquet(path)
         prices.loc[pd.Timestamp("2026-01-07")] = prices.iloc[-1]
         prices.to_parquet(path)
-        run(args_for(root, "2026-01-07", str(events)))
+        run(args_for(root, "2026-01-07", str(events), suppress_new_orders=single))
+        if single:
+            require_state_descends_from(root / "paper", root / "anchor")
         for portfolio in portfolios:
             directory = root / "paper" / portfolio
+            if single:
+                first = pd.read_csv(directory / "fills.csv", dtype=str)
+                assert first.previous_event_hash.tolist() == [GENESIS_HASH]
             seed = root / "seed" / f"{portfolio}.json"
             validate_restored_snapshot(directory, portfolio, bootstrap_path=seed)
             fills = pd.read_csv(directory / "fills.csv", float_precision="round_trip")
@@ -1370,7 +1379,8 @@ def _check_verified_settlement(proceeds: float, event_type: str) -> None:
             assert proof["events"][0]["verified_proceeds"] == proceeds
             row = settled.iloc[0].to_dict()
             day = pd.Timestamp(row["date"])
-            assert _settlement_proof(row, record, day, round(proceeds, 12) + 1e-12) is None
+            altered = round(proceeds, 12) + max(1e-12, math.ulp(proceeds))
+            assert _settlement_proof(row, record, day, altered) is None
             proof["events"][0]["verified_proceeds"] = 10.
             path.write_text(json.dumps(record), encoding="utf-8")
             with TestCase().assertRaisesRegex(PaperLedgerIntegrityError, "lifecycle_fill_contract_invalid"):

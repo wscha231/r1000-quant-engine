@@ -492,7 +492,12 @@ def read_csv(path: Path) -> pd.DataFrame:
         # Reconstruct the same floats used to seal the event chain. The
         # default parser can move a large gross amount by one ULP.
         if path.name in {"fills.csv", "rejections.csv"}:
-            return pd.read_csv(path, low_memory=False, float_precision="round_trip")
+            # A single all-zero genesis digest must stay 64 characters
+            # when a later session appends to this file.
+            return pd.read_csv(
+                path, low_memory=False, float_precision="round_trip",
+                dtype={"previous_event_hash": str, "event_hash": str},
+            )
         return pd.read_csv(path, low_memory=False)
     except pd.errors.EmptyDataError:
         return pd.DataFrame()

@@ -13143,3 +13143,5 @@ issuer links. Require exact evidence and an unchanged prior decision digest.
 - A6 also reproduced a one-ULP drift in large settlements. Parse the reviewed proceeds once at float precision and read event-chain CSVs with round-trip precision. Do not change target parsing or relax event hash comparisons.
 
 - Pre-receipt settlements (#914). A parser change can alter an archived decision digest even on unchanged CSV bytes. Only reconstruct prior amounts against the pinned source, unchanged identity and timing evidence, and exact archived digest. Never apply historical rounding to a new settlement.
+
+- A sole settlement can leave a one-row event file. Preserve the all-zero genesis hash as a string so a later write cannot shorten it to 0. Validate the entire parent CSV prefix with require_state_descends_from in addition to validating each snapshot.
