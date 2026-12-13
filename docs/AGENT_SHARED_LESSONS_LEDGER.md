@@ -13103,3 +13103,45 @@ When a predecessor changes security ID, do not include its obsolete link in
 the chain of a directly identified successor. If the ticker did not change
 at the cross-ID event, block symbol-only price history even when the current
 ID is verified. A current binding says nothing about the historical prefix.
+
+
+### Preserve the decision behind terminal proceeds
+
+For reviewed delistings, zero recovery is a real loss. Ordinary fills must
+still have positive prices. Persist the hashed settlement evidence at the
+decision that extinguished the holding and verify it on later restores.
+Test both portfolios through the following session and reject changed proof.
+
+
+### Restore legacy decisions before advancing a settlement
+
+A prior positive settlement could pass its first read but lose its hash
+when the next manifest replaced it. Reconstruct the exact reviewed snapshot
+from the prior session, clock and matching source hash, then replay the
+staged result before publication. A changed or unavailable source blocks
+advancement without modifying the accepted parent.
+
+
+### Retain exact predecessor target bindings in legacy settlement replay
+
+The unbound reconstruction cannot reproduce a prior decision that included
+security IDs. Recover those bindings only from the unchanged original target
+bytes recorded for each portfolio. Re-resolve at the original cutoff and
+require the full snapshot digest to match, otherwise leave the parent intact.
+
+
+### Resolve prior decision IDs before traversing successors
+
+A legacy positive settlement and an independent successor rename can share
+one decision. Resolve the original target hashes before evaluating the
+issuer links. Require exact evidence and an unchanged prior decision digest.
+
+- Run287 settlement restore (#914). A verified per-share amount may exceed the 12 decimals sealed in the event CSV. Match the exact CSV-normalized price and replay cash and P&L from the unrounded, digest-bound receipt. Exercise both books across another session and reject even a one-unit change at the last stored decimal.
+
+- Run287 A6 follow-up. Never infer a zero recovery from a stored zero unit price. Derive the total from the verified proceeds and whole shares before applying CSV rounding. Verify gross and cash independently when unit precision is exhausted.
+
+- A6 also reproduced a one-ULP drift in large settlements. Parse the reviewed proceeds once at float precision and read event-chain CSVs with round-trip precision. Do not change target parsing or relax event hash comparisons.
+
+- Pre-receipt settlements (#914). A parser change can alter an archived decision digest even on unchanged CSV bytes. Only reconstruct prior amounts against the pinned source, unchanged identity and timing evidence, and exact archived digest. Never apply historical rounding to a new settlement.
+
+- A sole settlement can leave a one-row event file. Preserve the all-zero genesis hash as a string so a later write cannot shorten it to 0. Validate the entire parent CSV prefix with require_state_descends_from in addition to validating each snapshot.

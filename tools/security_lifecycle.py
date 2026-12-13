@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 import re
 from dataclasses import dataclass
 from pathlib import Path
@@ -100,8 +101,14 @@ def _number(value: Any) -> float | None:
     text = "" if value is None else str(value).strip()
     if not text:
         return None
-    parsed = pd.to_numeric(text, errors="coerce")
-    return None if pd.isna(parsed) else float(parsed)
+    # Preserve the exact float encoded by the reviewed decimal. Never
+    # conflate an invalid or underflowing amount with verified zero.
+    if not re.fullmatch(r"[+-]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[eE][+-]?[0-9]+)?", text):
+        return None
+    parsed = float(text)
+    if not math.isfinite(parsed) or (parsed == 0 and re.search("[1-9]", text.lower().split("e")[0])):
+        return None
+    return parsed
 
 
 def file_sha256(path: Path) -> str:
@@ -130,6 +137,7 @@ class SecurityLifecycleSnapshot:
     provider_symbol_overrides: dict[str, str]
     provider_symbol_links: dict[str, dict[str, Any]]
     snapshot_hash: str
+    settlement_payload: dict[str, Any] | None = None
 
     def audit(self) -> dict[str, Any]:
         return {
@@ -211,8 +219,8 @@ def load_security_lifecycle(path: Path) -> pd.DataFrame:
     out["last_trading_date"] = pd.to_datetime(
         out["last_trading_date"], errors="coerce"
     ).dt.normalize()
-    out["cash_consideration"] = pd.to_numeric(out["cash_consideration"], errors="coerce")
-    out["delisting_proceeds"] = pd.to_numeric(out["delisting_proceeds"], errors="coerce")
+    out["cash_consideration"] = out["cash_consideration"].map(_number)
+    out["delisting_proceeds"] = out["delisting_proceeds"].map(_number)
     out["aliases_normalized"] = ["|".join(_aliases(value, ticker)) for value, ticker in zip(out["aliases"], out["ticker"])]
 
     stable_ok = out["stable_security_id"].str.fullmatch(STABLE_ID_RE)
@@ -611,14 +619,13 @@ def resolve_security_lifecycle(
                 "source_sha256": row["source_sha256"],
             }
         )
-    snapshot_hash = canonical_hash(
-        {
-            "schema_version": SCHEMA_VERSION,
-            "session_date": session.date().isoformat(),
-            "events": audit_rows,
-            **({"active_security_ids": bindings} if bindings else {}),
-        }
-    )
+    payload = {
+        "schema_version": SCHEMA_VERSION,
+        "session_date": session.date().isoformat(),
+        "events": audit_rows,
+        **({"active_security_ids": bindings} if bindings else {}),
+    }
+    snapshot_hash = canonical_hash(payload)
     return SecurityLifecycleSnapshot(
         source_path=source,
         source_sha256=file_sha256(source),
@@ -631,6 +638,7 @@ def resolve_security_lifecycle(
         provider_symbol_overrides=overrides,
         provider_symbol_links=links,
         snapshot_hash=snapshot_hash,
+        settlement_payload=payload if not relevant_terminals.empty else None,
     )
 
 

@@ -775,22 +775,27 @@ def _write_standard_fixture_inputs(root: Path) -> None:
 
 def _reseal_fill_chain(portfolio_dir: Path) -> None:
     fills_path = portfolio_dir / "fills.csv"
-    fills = pd.read_csv(fills_path).sort_values("event_sequence")
+    from tools.run_daily_simulated_fill_ledger import read_csv
+
+    # Rejections and fills share one event chain, including settlements.
+    rejection_path = portfolio_dir / "rejections.csv"
+    frames = [read_csv(fills_path), read_csv(rejection_path)]
+    ordered = sorted(
+        (int(row["event_sequence"]), kind, idx, row)
+        for kind, frame in enumerate(frames)
+        for idx, row in enumerate(frame.to_dict("records"))
+    )
     previous = GENESIS_HASH
-    rows: list[dict] = []
-    for row in fills.to_dict("records"):
+    for _, kind, idx, row in ordered:
         row["previous_event_hash"] = previous
-        row["event_hash"] = canonical_hash(event_payload_for_hash(row))
-        previous = str(row["event_hash"])
-        rows.append(row)
-    pd.DataFrame(rows).to_csv(fills_path, index=False)
-    try:
-        rejections = pd.read_csv(portfolio_dir / "rejections.csv")
-    except pd.errors.EmptyDataError:
-        rejections = pd.DataFrame()
+        previous = canonical_hash(event_payload_for_hash(row))
+        frames[kind].at[idx, "previous_event_hash"] = row["previous_event_hash"]
+        frames[kind].at[idx, "event_hash"] = previous
+    for frame, path in zip(frames, (fills_path, rejection_path)):
+        if not frame.empty:
+            frame.to_csv(path, index=False)
     sequence, chain_hash, _client_ids = validate_event_chain(
-        pd.read_csv(fills_path),
-        rejections,
+        read_csv(fills_path), read_csv(rejection_path)
     )
     for name in ("manifest.json", "state_meta.json"):
         path = portfolio_dir / name
@@ -1311,7 +1316,183 @@ def test_materialized_reserve_does_not_inherit_stock_identity() -> None:
                     assert security_bindings(rows) == {"AAA": "SECURITY:AAA", "BBB": "SECURITY:BBB"}
 
 
+def test_verified_settlement_survives_restore_only_with_receipt() -> None:
+    for proceeds in (0., 1.2345678901234, 4e-13, 1e-18):
+        _check_verified_settlement(proceeds, "delisting")
+    _check_verified_settlement(4e-13, "cash_merger")
+    _check_verified_settlement(9668.111221579571, "cash_merger")
+    _check_verified_settlement(190686.89007910222, "cash_merger", single=True)
+
+
+def _check_verified_settlement(proceeds: float, event_type: str, *, single: bool = False) -> None:
+    import math
+    from tools.run_daily_simulated_fill_ledger import _settlement_proof
+    from unittest import TestCase
+
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        cache = root / "cache_prices"
+        cache.mkdir()
+        for ticker in ("AAA", "BBB"):
+            write_prices(cache, ticker, [100., 101., 102.])
+        events = root / "events.csv"
+        write_lifecycle(events, event_type=event_type, cash_consideration=str(proceeds))
+        if event_type == "delisting":
+            data = pd.read_csv(events, keep_default_na=False)
+            data["delisting_proceeds"] = proceeds
+            data.to_csv(events, index=False)
+        portfolios = ("main", "concentrated")
+        for portfolio in portfolios:
+            write_seed(root / "seed" / f"{portfolio}.json", portfolio)
+            write_target(root / "targets" / f"{portfolio}.csv")
+        run(args_for(root, "2026-01-05", str(events), suppress_new_orders=single))
+        run(args_for(root, "2026-01-06", str(events), suppress_new_orders=single))
+        if single:
+            shutil.copytree(root / "paper", root / "anchor")
+        path = cache / px_cache_name("BBB")
+        prices = pd.read_parquet(path)
+        prices.loc[pd.Timestamp("2026-01-07")] = prices.iloc[-1]
+        prices.to_parquet(path)
+        run(args_for(root, "2026-01-07", str(events), suppress_new_orders=single))
+        if single:
+            require_state_descends_from(root / "paper", root / "anchor")
+        for portfolio in portfolios:
+            directory = root / "paper" / portfolio
+            if single:
+                first = pd.read_csv(directory / "fills.csv", dtype=str)
+                assert first.previous_event_hash.tolist() == [GENESIS_HASH]
+            seed = root / "seed" / f"{portfolio}.json"
+            validate_restored_snapshot(directory, portfolio, bootstrap_path=seed)
+            fills = pd.read_csv(directory / "fills.csv", float_precision="round_trip")
+            settled = fills.loc[fills.event_type == "LIFECYCLE_SETTLEMENT"]
+            assert settled.ticker.tolist() == ["AAA"]
+            assert settled.fill_price.tolist() == [round(proceeds, 12)]
+            total = round(proceeds * float(settled.quantity.iloc[0]), 12)
+            assert settled.gross_value.tolist() == settled.cash_delta.tolist() == [total]
+            if proceeds == 4e-13:
+                assert total > 0 and settled.fill_price.iloc[0] == 0
+            assert settled.shares_after.tolist() == [0.]
+            assert (fills.loc[fills.event_type == "FILL", "fill_price"] > 0).all()
+            path = directory / "manifest.json"
+            record = json.loads(path.read_bytes())
+            proof = next(iter(record["settlement_receipts"].values()))
+            assert proof["events"][0]["verified_proceeds"] == proceeds
+            row = settled.iloc[0].to_dict()
+            day = pd.Timestamp(row["date"])
+            altered = round(proceeds, 12) + max(1e-12, math.ulp(proceeds))
+            assert _settlement_proof(row, record, day, altered) is None
+            proof["events"][0]["verified_proceeds"] = 10.
+            path.write_text(json.dumps(record), encoding="utf-8")
+            with TestCase().assertRaisesRegex(PaperLedgerIntegrityError, "lifecycle_fill_contract_invalid"):
+                validate_restored_snapshot(directory, portfolio, bootstrap_path=seed)
+            if proceeds == 4e-13:
+                proof["events"][0]["verified_proceeds"] = proceeds
+                path.write_text(json.dumps(record), encoding="utf-8")
+                fills.loc[settled.index, "cash_delta"] = 0.
+                fills.to_csv(directory / "fills.csv", index=False)
+                _reseal_fill_chain(directory)
+                with TestCase().assertRaisesRegex(PaperLedgerIntegrityError, "lifecycle_total_mismatch"):
+                    validate_restored_snapshot(directory, portfolio, bootstrap_path=seed)
+
+
+def test_legacy_proceeds_require_original_source_and_digest() -> None:
+    from tools.run_daily_simulated_fill_ledger import _prior_settlement_payload
+    from tools.security_lifecycle import resolve_security_lifecycle
+
+    with tempfile.TemporaryDirectory() as tmp:
+        events = Path(tmp) / "events.csv"
+        write_lifecycle(events, cash_consideration="190686.89007910222")
+        current = resolve_security_lifecycle(
+            events, session_date=pd.Timestamp("2026-01-06"),
+            decision_time_utc=pd.Timestamp("2026-01-06T23:00Z"), active_tickers={"AAA", "BBB"},
+        )
+        # Frozen decision from 304262e5, before receipts were persisted.
+        digest = "8e4a8699a809bee7f4aa7e09c6e461d996a8cd9f659f225a408038e4d73a02a6"
+        prior = _prior_settlement_payload(current, digest)
+        assert prior and canonical_hash(prior) == digest
+        assert prior["events"][0]["verified_proceeds"] == 190686.89007910225
+        assert current.settlement_payload["events"][0]["verified_proceeds"] == 190686.89007910222
+        assert current.snapshot_hash == canonical_hash(current.settlement_payload) != digest
+        assert _prior_settlement_payload(current, "f" * 64) is None
+        # Even if the decision amounts would match, raw bytes must be unchanged.
+        with events.open("ab") as handle:
+            handle.write(b"\n")
+        assert _prior_settlement_payload(current, digest) is None
+
+
+def test_prior_positive_settlement_requires_exact_reconstruction() -> None:
+    from unittest import TestCase
+    from tools.run_daily_simulated_fill_ledger import _settlement_history
+    from tools.security_lifecycle import resolve_security_lifecycle
+
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        events = root / "events.csv"
+        write_lifecycle(events)
+        original = resolve_security_lifecycle(
+            events, session_date=pd.Timestamp("2026-01-06"),
+            decision_time_utc=pd.Timestamp("2026-01-06T23:00Z"), active_tickers={"AAA", "BBB"},
+        )
+        later = resolve_security_lifecycle(
+            events, session_date=pd.Timestamp("2026-01-07"),
+            decision_time_utc=pd.Timestamp("2026-01-07T23:00Z"), active_tickers={"BBB"},
+        )
+        directory = root / "main"
+        directory.mkdir()
+        (root / "summary.json").write_text(json.dumps({"security_lifecycle": original.audit()}))
+        (directory / "manifest.json").write_text(json.dumps({
+            "as_of_date": original.session_date,
+            "security_lifecycle_source_sha256": original.source_sha256,
+            "security_lifecycle_snapshot_hash": original.snapshot_hash,
+        }))
+        fills = pd.DataFrame([dict(event_type="LIFECYCLE_SETTLEMENT", target_hash=original.snapshot_hash)])
+        receipts = _settlement_history(directory, fills, later)
+        assert receipts == {original.snapshot_hash: original.settlement_payload}
+        # A different security in the same snapshot is a directly bound
+        # successor which also changed ticker. Do not resolve it unbound.
+        approved = pd.read_csv(events, keep_default_na=False)
+        write_lifecycle(events, ticker="OLD", event_type="security_successor", successor_ticker="BBB")
+        predecessor = pd.read_csv(events, keep_default_na=False)
+        write_lifecycle(events, ticker="BBB", event_type="ticker_change", successor_ticker="NEXT")
+        rename = pd.read_csv(events, keep_default_na=False)
+        pd.concat([approved, predecessor, rename]).to_csv(events, index=False)
+        later = resolve_security_lifecycle(
+            events, session_date=pd.Timestamp("2026-01-07"),
+            decision_time_utc=pd.Timestamp("2026-01-07T23:00Z"), active_tickers={"NEXT"},
+        )
+        bound = resolve_security_lifecycle(
+            events, require_economic_continuity=True, session_date=pd.Timestamp("2026-01-06"),
+            decision_time_utc=pd.Timestamp("2026-01-06T23:00Z"), active_tickers={"AAA", "BBB"},
+            active_security_ids={"AAA": "SECURITY:AAA", "BBB": "SECURITY:BBB"},
+        )
+        target = root / "target.csv"
+        write_target(target)
+        frame = pd.read_csv(target)
+        frame["stable_security_id"] = ["SECURITY:AAA", "SECURITY:BBB", ""]
+        frame.to_csv(target, index=False)
+        source_hash = hashlib.sha256(target.read_bytes()).hexdigest()
+        (root / "summary.json").write_text(json.dumps({
+            "security_lifecycle": bound.audit(), "portfolios": {"main": {"source_target_sha256": source_hash}},
+        }))
+        prior = json.loads((directory / "manifest.json").read_bytes())
+        prior["security_lifecycle_snapshot_hash"] = bound.snapshot_hash
+        prior["security_lifecycle_source_sha256"] = bound.source_sha256
+        (directory / "manifest.json").write_text(json.dumps(prior))
+        fills["target_hash"] = bound.snapshot_hash
+        receipts = _settlement_history(directory, fills, later, target_paths={"main": target})
+        assert receipts[bound.snapshot_hash] == bound.settlement_payload
+        target.write_bytes(target.read_bytes() + b"\n")
+        with TestCase().assertRaisesRegex(PaperLedgerIntegrityError, "prior target changed"):
+            _settlement_history(directory, fills, later, target_paths={"main": target})
+        (root / "summary.json").write_text("{}")
+        with TestCase().assertRaisesRegex(PaperLedgerIntegrityError, "unbound prior settlement"):
+            _settlement_history(directory, fills, later)
+
+
 def main() -> int:
+    test_legacy_proceeds_require_original_source_and_digest()
+    test_prior_positive_settlement_requires_exact_reconstruction()
+    test_verified_settlement_survives_restore_only_with_receipt()
     test_successor_is_not_an_exchange_instruction()
     test_materialized_reserve_does_not_inherit_stock_identity()
     test_rename_during_fill_and_new_buy_binding()

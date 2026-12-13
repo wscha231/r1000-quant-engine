@@ -70,6 +70,7 @@ from tools.run_weekly_evaluation import (  # noqa: E402
 )
 from tools.security_lifecycle import (  # noqa: E402
     SecurityLifecycleSnapshot,
+    SecurityLifecycleError,
     filter_terminal_tickers,
     intermediate_history,
     security_bindings,
@@ -488,6 +489,15 @@ def read_csv(path: Path) -> pd.DataFrame:
     if not path.exists() or path.stat().st_size == 0:
         return pd.DataFrame()
     try:
+        # Reconstruct the same floats used to seal the event chain. The
+        # default parser can move a large gross amount by one ULP.
+        if path.name in {"fills.csv", "rejections.csv"}:
+            # A single all-zero genesis digest must stay 64 characters
+            # when a later session appends to this file.
+            return pd.read_csv(
+                path, low_memory=False, float_precision="round_trip",
+                dtype={"previous_event_hash": str, "event_hash": str},
+            )
         return pd.read_csv(path, low_memory=False)
     except pd.errors.EmptyDataError:
         return pd.DataFrame()
@@ -2130,6 +2140,146 @@ def _validate_execution_price_source(
     return relative
 
 
+def _prior_settlement_payload(snapshot: SecurityLifecycleSnapshot, digest: str) -> dict | None:
+    """Recover pre-receipt rounding only under the exact original decision hash."""
+    import io
+
+    proof = snapshot.settlement_payload
+    if not proof or snapshot.snapshot_hash == digest:
+        return proof
+    if not snapshot.source_path:
+        return None
+    raw = snapshot.source_path.read_bytes()
+    if sha256_bytes(raw) != snapshot.source_sha256:
+        return None
+    # The old parser converted the full column and then each scalar. Replay
+    # only those amounts, keeping every current identity and timing check.
+    frame = pd.read_csv(io.BytesIO(raw), dtype=str, keep_default_na=False)
+    ids = frame["stable_event_id"].str.strip().str.upper()
+    amounts = {
+        key: pd.to_numeric(frame[key], errors="coerce")
+        for key in ("cash_consideration", "delisting_proceeds")
+    }
+    events = []
+    for item in proof["events"]:
+        event = dict(item)
+        if event["verified_proceeds"] is not None:
+            key = "cash_consideration" if event["event_type"] == "cash_merger" else "delisting_proceeds"
+            selected = amounts[key][ids == event["stable_event_id"]]
+            if len(selected) != 1:
+                return None
+            value = float(pd.to_numeric(str(selected.iloc[0]), errors="coerce"))
+            if not math.isfinite(value) or value < 0 or (value == 0) != (event["verified_proceeds"] == 0):
+                return None
+            event["verified_proceeds"] = value
+        events.append(event)
+    candidate = {**proof, "events": events}
+    return candidate if canonical_hash(candidate) == digest else None
+
+
+def _settlement_history(
+    directory: Path, fills: pd.DataFrame, lifecycle: SecurityLifecycleSnapshot,
+    *, target_paths: dict[str, Path] | None = None,
+) -> dict:
+    """Recover prior positive settlements only from an exact archived decision."""
+    prior = read_json(directory / "manifest.json")
+    receipts = dict(prior.get("settlement_receipts", {}))
+    for row in fills.to_dict("records"):
+        if row.get("event_type") != "LIFECYCLE_SETTLEMENT":
+            continue
+        digest = str(row["target_hash"])
+        if digest in receipts:
+            continue
+        if digest == lifecycle.snapshot_hash:
+            proof = lifecycle.settlement_payload
+        else:
+            old = read_json(directory.parent / "summary.json").get("security_lifecycle", {})
+            if (old.get("snapshot_hash") != digest
+                    or prior.get("security_lifecycle_snapshot_hash") != digest
+                    or old.get("session_date") != prior.get("as_of_date")
+                    or old.get("source_sha256") != lifecycle.source_sha256
+                    or prior.get("security_lifecycle_source_sha256") != lifecycle.source_sha256
+                    or not lifecycle.source_path or not old.get("decision_time_utc")):
+                raise PaperLedgerIntegrityError("BLOCKED_LIFECYCLE_EVIDENCE", "unbound prior settlement")
+            day = pd.Timestamp(old["session_date"])
+            active = set(old["terminal_tickers"]) | set(old["provider_symbol_links"])
+            cutoff = pd.Timestamp(old["decision_time_utc"])
+            # Restore the IDs before resolving any links. An alias alone
+            # may identify a different economic security on the prior date.
+            prior_books = read_json(directory.parent / "summary.json").get("portfolios", {})
+            frames = []
+            changed_target = False
+            for book, path in (target_paths or {}).items():
+                expected = prior_books.get(book, {}).get("source_target_sha256")
+                if not expected or file_hash(path) != expected:
+                    changed_target = True
+                    break
+                frames.append(normalized_target(path, book, day))
+                if file_hash(path) != expected:
+                    raise PaperLedgerIntegrityError("BLOCKED_LIFECYCLE_EVIDENCE", "prior target changed")
+            # Only an originally unbound digest can match without the target.
+            ids = {} if changed_target else security_bindings(*frames)
+            try:
+                recovered = resolve_security_lifecycle(
+                    lifecycle.source_path, session_date=day, decision_time_utc=cutoff,
+                    active_tickers=active | set(ids), active_security_ids=ids,
+                    require_economic_continuity=True,
+                )
+            except SecurityLifecycleError as exc:
+                if changed_target:
+                    raise PaperLedgerIntegrityError("BLOCKED_LIFECYCLE_EVIDENCE", "prior target changed") from exc
+                raise
+            if recovered.source_sha256 != old["source_sha256"]:
+                raise PaperLedgerIntegrityError("BLOCKED_LIFECYCLE_EVIDENCE", "prior settlement source changed")
+            proof = _prior_settlement_payload(recovered, digest)
+            if changed_target and (not proof or canonical_hash(proof) != digest):
+                raise PaperLedgerIntegrityError("BLOCKED_LIFECYCLE_EVIDENCE", "prior target changed")
+        if proof is None or canonical_hash(proof) != digest:
+            raise PaperLedgerIntegrityError("BLOCKED_LIFECYCLE_EVIDENCE", "missing settlement evidence")
+        receipts[digest] = proof
+    return receipts
+
+
+def _settlement_proof(row: dict, manifest: dict, event_date: pd.Timestamp, price: float) -> float | None:
+    """Return unrounded proceeds only for the matching sealed settlement."""
+    digest = str(row.get("target_hash") or "")
+    receipt = manifest.get("settlement_receipts", {}).get(digest)
+    if receipt is None:
+        # Prior archives only attested positive proceeds for the current decision.
+        return price if price > 0 and digest == manifest.get("security_lifecycle_snapshot_hash") else None
+    if not isinstance(receipt, dict) or canonical_hash(receipt) != digest:
+        return None
+    day = event_date.date().isoformat()
+    if (receipt.get("schema_version") != "run287-security-lifecycle-v1"
+            or receipt.get("session_date") != day
+            or (day == manifest["as_of_date"] and digest != manifest["security_lifecycle_snapshot_hash"])):
+        return None
+    matches = [e for e in receipt["events"] if e["stable_event_id"] == row["idempotency_key"]]
+    if len(matches) != 1:
+        return None
+    event = matches[0]
+    ticker = clean_ticker(row["ticker"])
+    expected = receipt.get("active_security_ids", {}).get(ticker, event["stable_security_id"])
+    proceeds = _strict_number(event["verified_proceeds"], "verified_proceeds")
+    # Compare the sealed scalar exactly, but replay cash at the original precision.
+    sealed_price = csv_stable_event_row({"fill_price": proceeds})["fill_price"]
+    if (
+        ticker in event["aliases_normalized"].split("|")
+        and expected == event["stable_security_id"]
+        and event["event_type"] == row["reason"]
+        and event["event_type"] in {"cash_merger", "delisting", "liquidation", "bankruptcy"}
+        and (event["event_type"] != "cash_merger" or proceeds > 0)
+        and event["currency"] == "USD"
+        and event["last_trading_date"] <= event["effective_date"] <= day
+        and pd.Timestamp(event["available_from"]) == pd.Timestamp(row["signal_date"])
+        and _valid_sha256_text(event["source_sha256"])
+        and proceeds >= 0
+        and sealed_price == price
+    ):
+        return proceeds
+    return None
+
+
 def _validate_and_replay_events(
     *,
     fills: pd.DataFrame,
@@ -2220,7 +2370,8 @@ def _validate_and_replay_events(
         fill_price = _strict_number(
             row.get("fill_price"), f"{label}.fill_price"
         )
-        if fill_price <= 0:
+        settlement = event_type == "LIFECYCLE_SETTLEMENT"
+        if fill_price < 0 or (not settlement and fill_price == 0):
             raise ValueError(f"{label}:fill_price_positive_required")
         observed = {
             field: _strict_number(row.get(field), f"{label}.{field}")
@@ -2232,7 +2383,8 @@ def _validate_and_replay_events(
                 "shares_after",
             )
         }
-        if observed["gross_value"] <= 0 or observed["fee_usd"] < 0:
+        if (observed["gross_value"] < 0 or observed["fee_usd"] < 0
+                or (not settlement and observed["gross_value"] == 0)):
             raise ValueError(f"{label}:fill_value_domain_invalid")
         if event_type == "FILL":
             if side not in {"BUY", "SELL"}:
@@ -2295,6 +2447,7 @@ def _validate_and_replay_events(
                 "shares_after": expected["shares_after"],
             }
         else:
+            proceeds = _settlement_proof(row, manifest, event_date, fill_price)
             if (
                 side != "SETTLEMENT"
                 or execution_ticker != ticker
@@ -2312,8 +2465,7 @@ def _validate_and_replay_events(
                     0.0,
                 )
                 or str(row.get("order_batch_id") or "") != "LIFECYCLE"
-                or str(row.get("target_hash") or "")
-                != str(manifest.get("security_lifecycle_snapshot_hash") or "")
+                or proceeds is None
             ):
                 raise ValueError(f"{label}:lifecycle_fill_contract_invalid")
             held = float(replay_state.shares.get(ticker, 0.0))
@@ -2323,12 +2475,20 @@ def _validate_and_replay_events(
                 or not _close_enough(observed["fee_usd"], 0.0)
             ):
                 raise ValueError(f"{label}:lifecycle_position_mismatch")
-            gross = float(quantity) * fill_price
-            basis = float(replay_state.cost_basis.get(ticker, fill_price))
+            gross = float(quantity) * proceeds
+            # Unit price and total are rounded independently. A sealed zero
+            # price can still represent a positive total for several shares.
+            if row["target_hash"] in manifest.get("settlement_receipts", {}):
+                sealed_total = csv_stable_event_row({"gross_value": gross})["gross_value"]
+                if observed["gross_value"] != sealed_total or observed["cash_delta"] != sealed_total:
+                    raise ValueError(f"{label}:lifecycle_total_mismatch")
+            elif observed["gross_value"] == 0:
+                raise ValueError(f"{label}:fill_value_domain_invalid")
+            basis = float(replay_state.cost_basis.get(ticker, proceeds))
             replay_state.cash += gross
             replay_state.realized_pnl[ticker] = float(
                 replay_state.realized_pnl.get(ticker, 0.0)
-                + quantity * (fill_price - basis)
+                + quantity * (proceeds - basis)
             )
             replay_state.shares.pop(ticker, None)
             replay_state.cost_basis.pop(ticker, None)
@@ -5815,6 +5975,7 @@ def run_portfolio(
     reserve_mode_explicit: bool,
     replay_session_dates: set[str],
     legacy_schema_profile: str = "",
+    original_target_paths: dict[str, Path] | None = None,
 ) -> dict[str, Any]:
     portfolio_dir = state_root / portfolio
     portfolio_dir.mkdir(parents=True, exist_ok=True)
@@ -6153,7 +6314,9 @@ def run_portfolio(
         }
     )
     write_json(portfolio_dir / "state_meta.json", meta)
+    receipts = _settlement_history(portfolio_dir, fills, lifecycle, target_paths=original_target_paths)
     manifest = {
+        **({"settlement_receipts": receipts} if receipts else {}),
         "schema_version": "daily-simulated-fill-ledger-manifest-v2",
         "portfolio_kind": portfolio,
         "as_of_date": as_of_date.date().isoformat(),
@@ -6195,6 +6358,8 @@ def run_portfolio(
         "result_status": "GENESIS" if seeded else "RESTORED_CONTINUATION",
     }
     write_json(portfolio_dir / "manifest.json", manifest)
+    if receipts:
+        validate_restored_snapshot(portfolio_dir, portfolio, bootstrap_path=bootstrap_path)
     return manifest
 
 
@@ -6559,6 +6724,7 @@ def run(args: argparse.Namespace) -> dict[str, Any]:
                 reserve_mode_explicit=reserve_mode_explicit,
                 replay_session_dates=replay_session_dates,
                 legacy_schema_profile=legacy_schema_profile,
+                original_target_paths=target_paths,
             )
         same_session_count = sum(
             1 for payload in results.values() if payload.get("same_session_reused") is True
