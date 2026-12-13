@@ -797,6 +797,15 @@ from the same parent, a changed artifact, a refund or an extra debit all
 block this path. The failed run retains its original result alongside the
 separate accounting debit.
 
+The December 10 continuation requires the exact 12/09 parent 48783988268/1
+and an ordered list of two records in `post_parent_unmetered_debit`. Bind
+48814093482/1 and 48988412679/1 to their respective hosted jobs, producer SHAs
+and result-only artifacts 16538046189 and 16622024746. Verify each archived
+`MANAGED_WINDOW` result independently. The history digest covers all three
+runs and the opening usage includes one full debit for each refusal. The
+child still adds a single unchanged allowance under a new immutable OWNER
+grant. The December 8 continuation keeps its single-object encoding.
+
 The existing 18-hour market freshness gate, close buffer, provider endpoint
 delay and chronological session rules are unchanged. `force_run` affects only
 the older daily job; it cannot open the private managed job's stale market

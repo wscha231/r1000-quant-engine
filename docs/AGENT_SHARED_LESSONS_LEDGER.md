@@ -12998,3 +12998,12 @@ price grid and cannot establish future suspensions.
 - Register a new PR smoke in the A6 proof inventory with its reader and
   direct parser. Update the independent count and byte-mutation fixtures
   together. A passing standalone smoke cannot verify packet invalidation.
+
+### 2026-12-13 KST — Preserve each unmetered December 10 Source refusal
+
+- Bind the successful 12/09 parent and both after-window refusals in the
+  history digest. Verify each result-only archive against its own hosted
+  job and producer. Identical result text does not prove identical origin.
+- Carry the parent's full reservation and charge one separate full debit
+  per refusal. Require an exact new OWNER grant for the unchanged child
+  allowance. Missing, mixed, repeated or additional runs block renewal.

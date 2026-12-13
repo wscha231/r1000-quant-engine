@@ -34,15 +34,39 @@ SCHEDULE_REFUSAL_HEAD = "31bd5caf38f78ac2421f89e39ebcb3b8e26acc7b"
 WINDOW_REFUSAL_HEAD = "4c2de76f7790199be2844c93507e8f9167a399f4"
 LIFECYCLE_ONLY_HEAD = "6196d90bdd0576ad629a9cca78d6c350986b0edb"
 LIFECYCLE_JOB = "US listing and corporate action reference"
-DEC08_UNMETERED_DEBIT = dict(
-    run_id=48570554401, job_id=149237102743, artifact_id=16418786026,
-    artifact_sha256="5b901545ef6991a273c1cff31bb15b9315d4ddf60b2ef92d7cd607265c2cadd8",
-)
-DEC08_DEBIT_PARENT_RUN = 48466047758
-DEC08_DEBIT_PARENT_CONTROL = "abc120b0420de963bbd8d1ba217fab328a06d549123f11b3e3fd2fe07a713439"
-DEC08_DEBIT_PARENT_CHECKPOINT = "d9048c98de3076c582fd800df02486166075c45c45de04f3959a316463148984"
-DEC08_DEBIT_PARENT_RESERVATION = "9aabff63a3d311c7da01adafa32850527f78a2b6956efac91f04e7faea0f69ca"
-DEC08_DEBIT_SOURCE_HEAD = "f349a2f1d529993aea358b5fccb81956170e9686"
+# Each continuation is limited to its reviewed parent and ordered hosted refusals.
+UNMETERED_DEBIT_ORIGINS = {
+    "2026-12-08": dict(
+        parent_run_id=48466047758,
+        parent_control_sha256="abc120b0420de963bbd8d1ba217fab328a06d549123f11b3e3fd2fe07a713439",
+        parent_reservation_sha256="9aabff63a3d311c7da01adafa32850527f78a2b6956efac91f04e7faea0f69ca",
+        parent_checkpoint_sha256="d9048c98de3076c582fd800df02486166075c45c45de04f3959a316463148984",
+        head_sha="f349a2f1d529993aea358b5fccb81956170e9686",
+        refusals=(
+            ("f349a2f1d529993aea358b5fccb81956170e9686", dict(
+                run_id=48570554401, job_id=149237102743, artifact_id=16418786026,
+                artifact_sha256="5b901545ef6991a273c1cff31bb15b9315d4ddf60b2ef92d7cd607265c2cadd8",
+            )),
+        ),
+    ),
+    "2026-12-10": dict(
+        parent_run_id=48783988268,
+        parent_control_sha256="22f593d4e5e84248583fe4acda11ddb69a1913814040b6bfe8fb8593c69a7ef5",
+        parent_reservation_sha256="5ee5e7869fe3a97984f0718431b8ec46a433a38a25e36f655fac3427ef4af700",
+        parent_checkpoint_sha256="afc20d7cc72a68777d90b71b28581efdd3e2ba5c2c209f9fc548fb0350cd7dfa",
+        head_sha="97e5ec9b0af31c7005e234eac0b18676b55a3a08",
+        refusals=(
+            ("97e5ec9b0af31c7005e234eac0b18676b55a3a08", dict(
+                run_id=48814093482, job_id=150084997337, artifact_id=16538046189,
+                artifact_sha256="691746649910215c8bd4b7bbe42ecfef7ff7889e6c83233bba4b5fb03c4837e8",
+            )),
+            ("cb33f32d19db93a18b45e81a28924c4c8a0b42d9", dict(
+                run_id=48988412679, job_id=150677132627, artifact_id=16622024746,
+                artifact_sha256="c793be2268fc1692efd0a5425f0ffd83e4e34e1aa6e23d3316d5e19165476193",
+            )),
+        ),
+    ),
+}
 # The December 8 transport failure has its own immutable origin and archive.
 # The earlier Drive-create recovery keeps its existing proof and partition.
 DEC08_RECOVERY_ORIGIN = dict(
@@ -470,27 +494,41 @@ def verify_lifecycle_only_skip(gh, run, proof, read_artifact):
             and gate == evaluate_market_session(now_utc=observed), reason)
 
 
-def validate_dec08_unmetered_debit(renewal, spec):
-    require(renewal["post_parent_unmetered_debit"] == DEC08_UNMETERED_DEBIT
-            and renewal["parent_control_sha256"] == DEC08_DEBIT_PARENT_CONTROL
-            and spec["target_session"] == "2026-12-08"
-            and spec["parent_reservation"]["sha256"] == DEC08_DEBIT_PARENT_RESERVATION
-            and spec["parent_checkpoint"]["sha256"] == DEC08_DEBIT_PARENT_CHECKPOINT,
-            "MANAGED_BUDGET_RENEWAL_UNMETERED_DEBIT")
+def validate_unmetered_debit(renewal, spec):
+    origin = UNMETERED_DEBIT_ORIGINS.get(spec["target_session"])
+    reason = "MANAGED_BUDGET_RENEWAL_UNMETERED_DEBIT"
+    require(origin is not None, reason)
+    expected = [proof for _, proof in origin["refusals"]]
+    debit = renewal["post_parent_unmetered_debit"]
+    require(debit == (expected[0] if len(expected) == 1 else expected)
+            and renewal["parent_control_sha256"] == origin["parent_control_sha256"]
+            and spec["parent_reservation"]["sha256"] == origin["parent_reservation_sha256"]
+            and spec["parent_checkpoint"]["sha256"] == origin["parent_checkpoint_sha256"], reason)
+    return debit if isinstance(debit, list) else [debit]
 
 
-def verify_dec08_debit_history(chronological, original, parent_run_id, debit):
+def verify_unmetered_debit_history(chronological, original, parent_run_id, origin):
     reason = "MANAGED_BUDGET_RENEWAL_ACCOUNTING"
-    require(len(chronological) == 2 and original["max_runs"] == 1
-            and parent_run_id == DEC08_DEBIT_PARENT_RUN, reason)
-    parent, refused = chronological
+    refusals = origin["refusals"]
+    require(len(chronological) == 1 + len(refusals) and original["max_runs"] == 1
+            and parent_run_id == origin["parent_run_id"]
+            and all(isinstance(run.get(k), str) for run in chronological for k in ("created_at", "updated_at")),
+            reason)
+    parent = chronological[0]
+    parent_expires = utc(original["expires_at"])
     require(parent["id"] == parent_run_id and parent["event"] == "workflow_dispatch"
-            and parent["conclusion"] == "success" and refused["id"] == debit["run_id"]
-            and refused["event"] == "schedule" and refused["conclusion"] == "failure"
-            and parent["head_sha"] == refused["head_sha"] == DEC08_DEBIT_SOURCE_HEAD
-            and all(isinstance(run.get(k), str) for run in chronological for k in ("created_at", "updated_at"))
+            and parent["conclusion"] == "success" and parent["head_sha"] == origin["head_sha"]
             and utc(original["not_before"]) <= utc(parent["created_at"]) <= utc(parent["updated_at"])
-            < utc(original["expires_at"]) <= utc(refused["created_at"]) <= utc(refused["updated_at"]), reason)
+            < parent_expires, reason)
+    previous_end = parent_expires
+    verified = []
+    for run, (head, proof) in zip(chronological[1:], refusals, strict=True):
+        require(run["id"] == proof["run_id"] and run["event"] == "schedule"
+                and run["conclusion"] == "failure" and run["head_sha"] == head
+                and previous_end <= utc(run["created_at"]) <= utc(run["updated_at"]), reason)
+        previous_end = utc(run["updated_at"])
+        verified.append((run, proof))
+    return verified
 
 
 def continuation_accounting(control, original, gh, parent_run_id, *, now=None, read_artifact=None):
@@ -523,9 +561,12 @@ def continuation_accounting(control, original, gh, parent_run_id, *, now=None, r
     # grant must name this exact one-slot increase and every carried reservation.
     chronological = sorted(prior, key=lambda run: (run["created_at"], run["id"]))
     reserved_count = len(prior)
+    unmetered_runs = []
     if debit is not None:
         require(read_artifact is not None, "MANAGED_BUDGET_RENEWAL_ACCOUNTING")
-        verify_dec08_debit_history(chronological, original, parent_run_id, debit)
+        target = control["reviewed_close_continuation"]["target_session"]
+        unmetered_runs = verify_unmetered_debit_history(
+            chronological, original, parent_run_id, UNMETERED_DEBIT_ORIGINS[target])
         reserved_count = 1
     elif refusal is None:
         require(chronological[-1]["id"] == parent_run_id, "MANAGED_BUDGET_RENEWAL_ACCOUNTING")
@@ -556,7 +597,7 @@ def continuation_accounting(control, original, gh, parent_run_id, *, now=None, r
     proof = [{key: run.get(key) for key in RUN_ACCOUNTING_FIELDS} for run in sorted(prior, key=lambda run: run["id"])]
     parent_carried = {key: original["opening_usage"][key] + reserved_count * reserve[key]
                       for key in managed.TOTAL_KEYS}
-    carried = parent_carried if debit is None else {key: parent_carried[key] + reserve[key] for key in managed.TOTAL_KEYS}
+    carried = {key: amount + len(unmetered_runs) * reserve[key] for key, amount in parent_carried.items()}
     parent_sha = managed.sha({key: value for key, value in original.items() if key != "approval_reference"})
     require(now is not None and reserved_count == original["max_runs"]
             and renewal["parent_control_sha256"] == parent_sha
@@ -574,8 +615,8 @@ def continuation_accounting(control, original, gh, parent_run_id, *, now=None, r
     if followups is not None:
         verify_scheduled_refusal(gh, window, followups["window_refusal"], read_artifact, rejection="MANAGED_WINDOW")
         verify_lifecycle_only_skip(gh, lifecycle, followups["lifecycle_only"], read_artifact)
-    if debit is not None:
-        verify_scheduled_refusal(gh, chronological[-1], debit, read_artifact, rejection="MANAGED_WINDOW")
+    for run, debit_proof in unmetered_runs:
+        verify_scheduled_refusal(gh, run, debit_proof, read_artifact, rejection="MANAGED_WINDOW")
 
 
 def complete_parent_groups(terminal, observed):
