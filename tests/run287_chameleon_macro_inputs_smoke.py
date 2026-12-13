@@ -3,11 +3,13 @@
 from __future__ import annotations
 
 import argparse
+from datetime import datetime, timedelta, timezone
 import hashlib
 import json
 import sys
 import tempfile
 from pathlib import Path
+from unittest.mock import Mock, patch
 
 import numpy as np
 import pandas as pd
@@ -657,6 +659,79 @@ def test_explicit_missing_release_blocks_prior_value_until_next_release() -> Non
             raise AssertionError("New valid HY release did not resume context")
 
 
+def test_vix_timed_capture_collects_only_fresh_exact_session_body() -> None:
+    day = "2026-12-09"
+    body = b"DATE,CLOSE\n2026-12-09,18\n"
+    valid_clock = datetime(2026, 12, 9, 21, 15, tzinfo=timezone.utc)
+    with tempfile.TemporaryDirectory() as temp:
+        root = Path(temp)
+        for key, raw, status, cached, second, expected in (
+            ("fresh_integer", body, 200, False, 0, True),
+            ("fresh_decimal", b"DATE,OPEN,HIGH,LOW,CLOSE\n12/09/2026,18.100000,18.500000,18.010000,18.260000\n",
+             200, False, 0, True),
+            ("boolean_true", b"DATE,CLOSE\n2026-12-09,True\n", 200, False, 0, False),
+            ("boolean_false", b"DATE,CLOSE\n2026-12-09,False\n", 200, False, 0, False),
+            ("not_a_number", b"DATE,CLOSE\n2026-12-09,NaN\n", 200, False, 0, False),
+            ("infinite", b"DATE,CLOSE\n2026-12-09,inf\n", 200, False, 0, False),
+            ("overflow", b"DATE,CLOSE\n2026-12-09,1e999\n", 200, False, 0, False),
+            ("zero", b"DATE,CLOSE\n2026-12-09,0\n", 200, False, 0, False),
+            ("negative", b"DATE,CLOSE\n2026-12-09,-1\n", 200, False, 0, False),
+            ("missing_close", b"DATE,CLOSE\n2026-12-09,\n", 200, False, 0, False),
+            ("duplicate_day", b"DATE,CLOSE\n2026-12-09,18\n12/09/2026,19\n", 200, False, 0, False),
+            ("late", body, 200, False, 1, True),
+            ("before_close", body, 200, False, -901, False),
+            ("cached", body, 200, True, 0, False),
+            ("not_modified", body, 304, False, 0, False),
+            ("empty", b"", 200, False, 0, False),
+            ("denied", body, 403, False, 0, False),
+            ("stale", b"DATE,CLOSE\n2026-12-08,18\n", 200, False, 0, False),
+        ):
+            bundle = root / (key + "_bundle")
+            (bundle / "prices").mkdir(parents=True)
+            dates = fixture_dates(day, 28)
+            pd.DataFrame({"Date": dates, "Close": np.arange(len(dates)) + 100,
+                          "Volume": 1_000_000}).to_csv(bundle / "prices/SPY.csv", index=False)
+            if cached:
+                (bundle / "cboe").mkdir()
+                (bundle / "cboe/VIX.csv").write_bytes(body)
+            output = root / key
+            args = argparse.Namespace(as_of=day, contract=str(inputs.DEFAULT_CONTRACT),
+                source_bundle=str(bundle), price_cache="", universe_file="", output_dir=str(output),
+                allow_network=True, http_timeout_seconds=1, run_engine=False)
+            vix_url = inputs.load_contract(inputs.DEFAULT_CONTRACT)["cboe"]["VIX"]
+            response = Mock(status_code=status, content=raw)
+            if status == 403:
+                response.raise_for_status.side_effect = inputs.requests.HTTPError("fixture forbidden")
+
+            def fetch(url, **_):
+                if url != vix_url:
+                    raise inputs.requests.HTTPError("fixture source absent")
+                assert not cached
+                return response
+
+            received = valid_clock + timedelta(seconds=second)
+            with patch.object(inputs.requests, "get", side_effect=fetch), patch.object(inputs, "datetime") as clock:
+                clock.now.return_value = received
+                manifest = inputs.build(args)
+            assert manifest["status"] == inputs.READY_STATUS, manifest
+            assert manifest["truth_class"] == "FREE_PROXY" and not manifest["historical_ab_allowed"]
+            lineage = json.loads((output / "source_lineage.json").read_bytes())
+            receipt = output / "vix_timed_capture.json"
+            if expected:
+                assert json.loads(receipt.read_bytes()) == {
+                    "schema": inputs.VIX_CAPTURE_SCHEMA,
+                    "original_sha256": hashlib.sha256(raw).hexdigest(),
+                    "observation_date": day,
+                    "body_received_at_utc": received.isoformat(),
+                }
+                assert lineage[inputs.VIX_CAPTURE_LINEAGE_KEY] == sha(receipt)
+                assert sha(output / inputs.VIX_CAPTURE_ORIGINAL) == hashlib.sha256(raw).hexdigest()
+            else:
+                assert not receipt.exists()
+                assert (inputs.VIX_CAPTURE_LINEAGE_KEY in lineage) == (not cached)
+                assert lineage.get(inputs.VIX_CAPTURE_LINEAGE_KEY) is None
+
+
 def test_treasury_holiday_non_observation_keeps_original_clocks_and_business_day_blocks() -> None:
     calendar = inputs.build_calendar(
         pd.Timestamp("2026-11-16"), inputs.load_contract(inputs.DEFAULT_CONTRACT)
@@ -750,6 +825,7 @@ def main() -> int:
     test_source_identity_date_and_cross_section_guards()
     test_empty_context_header_engine_propagation_and_input_limits()
     test_explicit_missing_release_blocks_prior_value_until_next_release()
+    test_vix_timed_capture_collects_only_fresh_exact_session_body()
     test_treasury_holiday_non_observation_keeps_original_clocks_and_business_day_blocks()
     test_rrp_reviewed_non_operation_keeps_real_clocks_and_other_gaps_blocking()
     print("run287_chameleon_macro_inputs_smoke: PASS")

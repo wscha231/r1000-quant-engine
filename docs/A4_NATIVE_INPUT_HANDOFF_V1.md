@@ -173,6 +173,26 @@ FRED-delivered ICE HY/IG. EODHD or direct ICE approval would require a
 separately reviewed original-source adapter and cannot be recorded as the
 Cboe or FRED delivery route.
 
+### Fresh Cboe VIX capture evidence
+
+When the existing normalizer downloads a new official VIX history response
+with HTTP 200, it can record the actual UTC body completion time, original
+SHA-256 and exact final NYSE observation date in `vix_timed_capture.json`.
+A cached fixture, empty or refused response, or a missing current close
+cannot supply that evidence. The reviewer rejects a capture before the
+actual NYSE close, including early closes. A capture after the decision
+cutoff remains late at its actual receipt time.
+
+For review, keep `raw/cboe/VIX.csv` alongside the existing Native source
+files. Place the unchanged receipt in `supplier_review/objects/<sha256>`
+and cite its lineage-bound digest in the existing `publication.vix` entry
+with method `TIMED_CAPTURE`. The preparer verifies the exact receipt and
+requires a nonempty original whose latest observation matches the decision
+session and whose close equals the current `vix_level` before sealing the
+request. Both receipt generation and preparation check the original close
+cells as text before coercion and require finite positive numbers. The
+existing supplier approvals, cutoff and `FREE_PROXY` classification apply.
+
 ## EODHD VIX source check
 
 The Daily Crisis Monitor accepts an exclusive manual `vix_probe_session`

@@ -176,6 +176,8 @@ def prepare(source_root, expected_manifest_sha256, *, cutoff, output_dir,
         lineage.get("resolved_as_of") == lineage.get("requested_as_of") == source_session and
         lineage.get("truth_class") == "FREE_PROXY" and lineage.get("historical_ab_allowed") is False,
         "NATIVE_HANDOFF_LINEAGE_BINDING")
+    has_vix_capture = producer.VIX_CAPTURE_LINEAGE_KEY in lineage
+    market.need(not has_vix_capture or supplier_review is not None, "NATIVE_HANDOFF_SUPPLIER_REVIEW_MISSING")
     blobs = {kind: bodies[name] for name, kind, _ in FILES.values() if kind is not None}
     reviewed_metrics = None
     for kind in ("risk_metrics", "risk_context"):
@@ -207,6 +209,30 @@ def prepare(source_root, expected_manifest_sha256, *, cutoff, output_dir,
     market.need(assessment["status"] == "READY_RESEARCH_ONLY", "NATIVE_HANDOFF_TEN_AXIS_NOT_READY")
     if supplier_unavailable is not None:
         raise ValueError(supplier_unavailable)
+    if has_vix_capture:
+        name = producer.VIX_CAPTURE_ORIGINAL
+        remaining = market.MAX_TOTAL_BYTES - credit_bytes - sum(map(len, bodies.values()))
+        market.need(remaining > 0, "NATIVE_HANDOFF_TOTAL_BYTES")
+        try:
+            original = read_local(root, name, min(market.MAX_FILE_BYTES, remaining))
+        except FileNotFoundError:
+            raise ValueError("NATIVE_HANDOFF_SUPPLIER_VIX_ORIGINAL_MISSING") from None
+        vix = next(item for item in lineage["sources"] if item.get("name") == "vix")
+        market.need(digest(original) == vix["source_sha256"], "NATIVE_HANDOFF_SUPPLIER_VIX_ORIGINAL_HASH")
+        try:
+            observations = producer.normalize_cboe(original, "VIX", strict_close=True)
+        except ValueError as exc:
+            raise ValueError("NATIVE_HANDOFF_SUPPLIER_VIX_ORIGINAL_FORMAT") from exc
+        market.need(not observations.empty, "NATIVE_HANDOFF_SUPPLIER_VIX_ORIGINAL_EMPTY")
+        market.need(observations.iloc[-1]["date"].date().isoformat() == source_session,
+                    "NATIVE_HANDOFF_SUPPLIER_VIX_ORIGINAL_SESSION")
+        current_level = reviewed_metrics.loc[
+            reviewed_metrics["decision_date"].astype(str).eq(source_session)
+            & reviewed_metrics["component"].eq(supplier.COMPONENTS["vix"][1]), "raw_value"
+        ].item()
+        close = float(observations.iloc[-1]["value"])
+        market.need(close > 0 and close == float(current_level), "NATIVE_HANDOFF_SUPPLIER_VIX_ORIGINAL_CLOSE")
+        bodies[name] = original
     entries, objects = [], {}
     for name, kind, _ in FILES.values():
         if kind is None:
