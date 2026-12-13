@@ -2,9 +2,11 @@
 
 ### 2026-12-14 - Create the benchmark meter directory in the capture job
 
-- Actions jobs start with separate checkouts. In run 49123442867, capture
-  tried to open the atomic meter file before its parent existed and stopped
-  before contacting the provider or Drive.
+- Run 49123442867/1 reported `BENCHMARK_REPAIR_INTERNAL` and zero
+  provider and Drive requests. An isolated replay of the protected base in a
+  clean worker raised `FileNotFoundError` when opening the atomic meter file
+  under a missing parent. The replay's failure JSON matched the hosted
+  result byte for byte.
 - Create the meter parent in capture before constructing the runtime meter.
   Exercise a missing nested output path with the real meter in the offline
   smoke test.
