@@ -1193,7 +1193,55 @@ def test_dated_chain_consumed_by_score_preview_and_ledger() -> None:
         assert prices["ACQ"]["close"].tolist() == expected
 
 
+def test_rename_during_fill_and_new_buy_binding() -> None:
+    for before, two_steps in ((True, False), (False, False), (True, True)):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            cache = root / "cache_prices"
+            cache.mkdir()
+            for i, ticker in enumerate(("AAA", "BBB", "NEW", "MID")):
+                write_prices(cache, ticker, [100. + i, 102. + i, 103. + i])
+            events = root / "lifecycle.csv"
+            write_lifecycle(events, event_type="ticker_change", ticker="BBB", successor_ticker="NEW")
+            if two_steps:
+                row = pd.read_csv(events, keep_default_na=False).iloc[0].to_dict()
+                pd.DataFrame([
+                    dict(row, aliases="BBB|MID", successor_ticker="MID",
+                         available_from="2026-01-05T13:00:00Z", last_trading_date="2026-01-02",
+                         effective_date="2026-01-05", stable_event_id="EVENT:BBB:20260105"),
+                    dict(row, ticker="MID", aliases="MID|NEW"),
+                ]).to_csv(events, index=False)
+            portfolios = ("main", "concentrated")
+            for portfolio in portfolios:
+                seed = root / "seed" / f"{portfolio}.json"
+                write_seed(seed, portfolio)
+                account = json.loads(seed.read_bytes())
+                account["positions"][0]["stable_security_id"] = "SECURITY:AAA"
+                seed.write_text(json.dumps(account), encoding="utf-8")
+                target = root / "targets" / f"{portfolio}.csv"
+                write_target(target)
+                frame = pd.read_csv(target)
+                frame["stable_security_id"] = ["SECURITY:AAA", "SECURITY:BBB", ""]
+                if not before:
+                    frame["rebalance_date"] = "2026-01-06"
+                frame.to_csv(target, index=False)
+            if before:
+                run(args_for(root, "2026-01-05", str(events)))
+            run(args_for(root, "2026-01-06", str(events)))
+            for portfolio in portfolios:
+                directory = root / "paper" / portfolio
+                if before:
+                    fills = pd.read_csv(directory / "fills.csv")
+                    logical = "MID" if two_steps else "BBB"
+                    assert fills.loc[fills.ticker == logical, "execution_ticker"].tolist() == ["NEW"]
+                else:
+                    pending = pd.read_csv(directory / "pending_orders.csv")
+                    assert pending.loc[pending.ticker == "NEW", "stable_security_id"].tolist() == ["SECURITY:BBB"]
+                validate_restored_snapshot(directory, portfolio, bootstrap_path=root / "seed" / f"{portfolio}.json")
+
+
 def main() -> int:
+    test_rename_during_fill_and_new_buy_binding()
     test_dated_chain_consumed_by_score_preview_and_ledger()
     test_reused_symbol_keeps_identity_across_pending_and_fill()
     test_pending_resolves_once_at_next_close()

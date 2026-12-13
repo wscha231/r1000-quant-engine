@@ -13066,3 +13066,13 @@ pending orders and marks. Check the intermediate NYSE sessions before scoring
 or marking. A mismatch, missing leg or ambiguous binding must block the affected
 path. A symbol-only legacy input cannot establish safe ticker reuse. A fixture
 pass provides no approval for a real event or for ledger publication.
+
+
+### Follow the execution date across pending ticker changes
+
+A next-close order opened before a rename used the new close but attempted to
+attest it with the old symbol. Resolve the symbol on the fill date and bind
+new purchases to the target ID under the execution alias. Test both the first
+and second change and restore both portfolios. Separately, verified zero
+delisting proceeds could be recorded but failed semantic replay. Keep that
+case blocked until the verified settlement can be distinguished from a trade.

@@ -42,7 +42,12 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
-from tools.run_account_order_preview import normalize_target, run as run_order_preview  # noqa: E402
+from tools.run_account_order_preview import (  # noqa: E402
+    canonicalize_target_execution_tickers,
+    lifecycle_execution_ticker,
+    normalize_target,
+    run as run_order_preview,
+)
 from tools.run_broker_ledger_replay import LedgerState, account_equity, execute_order, safe_float  # noqa: E402
 from tools.run287_hold_exit_policy import SELL_TAXONOMY  # noqa: E402
 from tools.run287_paper_ledger_integrity import (  # noqa: E402
@@ -4369,6 +4374,12 @@ def resolve_pending_orders(
         candidates, key=lambda item: (item[0], item[1], item[2], clean_ticker(item[3].get("ticker")))
     ):
         client_id = str(row.get("client_order_id") or "")
+        logical = clean_ticker(row.get("ticker"))
+        if logical in (provider_symbol_links or {}):
+            # The symbol at signal time can be obsolete at the actual fill.
+            row["execution_ticker"] = lifecycle_execution_ticker(
+                logical, as_of_date=fill_date, provider_symbol_links=provider_symbol_links,
+            )
         requested = float(safe_float(row.get("quantity"), 0.0))
         sell_taxonomy, sell_taxonomy_reason = normalized_sell_taxonomy(row)
         order = execute_order(
@@ -5135,6 +5146,7 @@ def enqueue_preview_orders(
     meta: dict[str, Any],
     pending: pd.DataFrame,
     cost_bps: float,
+    provider_symbol_links: dict | None = None,
 ) -> tuple[pd.DataFrame, dict[str, Any], int]:
     if not target_digest or target.empty:
         raise ValueError(f"empty target allocation for {portfolio}")
@@ -5150,7 +5162,10 @@ def enqueue_preview_orders(
     manifest = read_json(preview_dir / "order_batch_manifest.json")
     batch_id = str(manifest.get("order_batch_id") or "")
     queued: list[dict[str, Any]] = []
-    order_ids = security_bindings(target, read_csv(portfolio_dir / "positions_latest.csv"))
+    execution_target = canonicalize_target_execution_tickers(
+        target, as_of_date=as_of_date, provider_symbol_links=provider_symbol_links,
+    )
+    order_ids = security_bindings(target, execution_target, read_csv(portfolio_dir / "positions_latest.csv"))
     order_client_ids = [
         str(value) for value in orders.get("client_order_id", pd.Series(dtype=str)).fillna("").tolist()
         if str(value)
@@ -6062,6 +6077,7 @@ def run_portfolio(
             meta=meta,
             pending=pending,
             cost_bps=cost_bps,
+            provider_symbol_links=lifecycle.provider_symbol_links,
         )
     marked_account["pending_order_count"] = int(len(pending))
     write_json(account_path, marked_account)
