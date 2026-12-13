@@ -22,6 +22,7 @@ import re
 import shutil
 import sys
 import tempfile
+from io import BytesIO
 from pathlib import Path
 from typing import Any
 
@@ -153,11 +154,37 @@ def write_json_atomic(path: Path, payload: dict[str, Any]) -> None:
     os.replace(temporary, path)
 
 
-def read_json_object(path: Path, code: str) -> dict[str, Any]:
+class SourcePins:
+    """Keep one identity per path across capture validation and replay export."""
+
+    def __init__(self) -> None:
+        self._pins: dict[Path, tuple[int, str]] = {}
+
+    def bind(self, path: Path, size: int, digest: str) -> None:
+        if self._pins.setdefault(path, (size, digest)) != (size, digest):
+            fail("artifact_source_changed_during_validation")
+
+    def read(self, path: Path) -> bytes:
+        raw = path.read_bytes()
+        self.bind(path, len(raw), hashlib.sha256(raw).hexdigest())
+        return raw
+
+    def verify(self) -> None:
+        for path, expected in self._pins.items():
+            if path.is_symlink() or (path.stat().st_size, sha256_file(path)) != expected:
+                fail("artifact_source_changed_during_validation")
+
+
+def read_json_object(
+    path: Path, code: str, *, pins: SourcePins | None = None,
+) -> dict[str, Any]:
     if not path.is_file():
         fail(f"{code}_missing")
     try:
-        value = json.loads(path.read_text(encoding="utf-8"))
+        raw = path.read_bytes() if pins is None else pins.read(path)
+        value = json.loads(raw.decode("utf-8"))
+    except ContractError:
+        raise
     except Exception:
         fail(f"{code}_invalid_json")
     if not isinstance(value, dict):
@@ -188,6 +215,7 @@ def artifact_regular_file(
 
 
 def require_fingerprint(
+    pins: SourcePins,
     artifact_root: Path,
     record: Any,
     *,
@@ -211,11 +239,13 @@ def require_fingerprint(
     )
     if path.stat().st_size != record["bytes"] or sha256_file(path) != record["sha256"]:
         fail(f"{code}_hash")
+    pins.bind(path, record["bytes"], record["sha256"])
     return path
 
 
 def resolve_capture_source_files(
     *,
+    pins: SourcePins,
     artifact_root: Path,
     selected_date: pd.Timestamp,
     artifact_identity: dict[str, Any],
@@ -228,7 +258,7 @@ def resolve_capture_source_files(
         capture_relative,
         code="capture_manifest",
     )
-    capture = read_json_object(capture_path, "capture_manifest")
+    capture = read_json_object(capture_path, "capture_manifest", pins=pins)
     if (
         set(capture) != CAPTURE_MANIFEST_KEYS
         or capture.get("schema_version") != CAPTURE_SCHEMA
@@ -332,12 +362,12 @@ def resolve_capture_source_files(
         )
     }
     marker_path = require_fingerprint(
-        artifact_root,
+        pins, artifact_root,
         capture.get("artifact_root_marker"),
         expected_path=CAPTURE_ARTIFACT_ROOT_MARKER.as_posix(),
         code="capture_artifact_root_marker",
     )
-    marker = read_json_object(marker_path, "capture_artifact_root_marker")
+    marker = read_json_object(marker_path, "capture_artifact_root_marker", pins=pins)
     if marker != {
         "schema_version": "run287-catchup-price-capture-artifact-root-v1",
         "capture_manifest_path": capture_relative.as_posix(),
@@ -351,12 +381,12 @@ def resolve_capture_source_files(
         fail("capture_artifact_root_marker_contract")
     expected_top.add(CAPTURE_ARTIFACT_ROOT_MARKER.as_posix())
     plan_path = require_fingerprint(
-        artifact_root,
+        pins, artifact_root,
         capture.get("capture_plan"),
         expected_path=(CAPTURE_ROOT_RELATIVE / "plan.json").as_posix(),
         code="capture_plan",
     )
-    plan = read_json_object(plan_path, "capture_plan")
+    plan = read_json_object(plan_path, "capture_plan", pins=pins)
     if (
         set(plan) != PLAN_KEYS
         or plan.get("schema_version") != PLAN_SCHEMA
@@ -395,7 +425,7 @@ def resolve_capture_source_files(
         fail("capture_time_order_invalid")
 
     ticker_book_path = require_fingerprint(
-        artifact_root,
+        pins, artifact_root,
         capture.get("ticker_book"),
         expected_path=(CAPTURE_ROOT_RELATIVE / "ticker_union.csv").as_posix(),
         code="capture_ticker_book",
@@ -407,8 +437,9 @@ def resolve_capture_source_files(
         "sha256": ticker_book_record["sha256"],
     }:
         fail("capture_plan_ticker_book_mismatch")
+    book_bytes = pins.read(ticker_book_path)
     try:
-        ticker_book = pd.read_csv(ticker_book_path, dtype=str)
+        ticker_book = pd.read_csv(BytesIO(book_bytes), dtype=str)
     except Exception:
         fail("capture_ticker_book_invalid")
     if (
@@ -418,13 +449,13 @@ def resolve_capture_source_files(
         fail("capture_ticker_book_contract")
 
     source_price_manifest_path = require_fingerprint(
-        artifact_root,
+        pins, artifact_root,
         capture.get("source_price_cache_manifest"),
         expected_path=(CAPTURE_ROOT_RELATIVE / "source_price_cache_manifest.json").as_posix(),
         code="capture_source_price_manifest",
     )
     source_price_manifest = read_json_object(
-        source_price_manifest_path, "capture_source_price_manifest"
+        source_price_manifest_path, "capture_source_price_manifest", pins=pins
     )
     paper_close_basis = source_price_manifest.get("paper_close_basis")
     if "paper_close_basis" in source_price_manifest and paper_close_basis != AS_TRADED_CLOSE_BASIS:
@@ -471,6 +502,7 @@ def resolve_capture_source_files(
         or sha256_file(selection_path) != selection_record.get("selection_sha256")
     ):
         fail("capture_paper_selection_hash")
+    pins.bind(selection_path, selection_record["selection_bytes"], selection_record["selection_sha256"])
 
     selected_text = selected_date.date().isoformat()
     selected_paths: dict[str, Path] | None = None
@@ -511,14 +543,14 @@ def resolve_capture_source_files(
         for label, relative in expected.items():
             expected_path = relative.as_posix()
             verified[label] = require_fingerprint(
-                artifact_root,
+                pins, artifact_root,
                 files.get(label),
                 expected_path=expected_path,
                 code=f"capture_session_{label}",
             )
             expected_tree.add(expected_path)
         gate = read_json_object(
-            verified["market_session_gate"], "capture_session_gate"
+            verified["market_session_gate"], "capture_session_gate", pins=pins
         )
         gate_checked_at = validate_gate(
             gate,
@@ -527,7 +559,7 @@ def resolve_capture_source_files(
         )
         summary = read_json_object(
             verified["market_snapshot_summary"],
-            "capture_session_summary",
+            "capture_session_summary", pins=pins
         )
         validate_summary(
             summary,
@@ -606,6 +638,7 @@ def resolve_capture_source_files(
 
 def resolve_source_files(
     *,
+    pins: SourcePins,
     artifact_root: Path,
     selected_date: pd.Timestamp,
     artifact_identity: dict[str, Any],
@@ -621,6 +654,7 @@ def resolve_source_files(
         if any(flat_present):
             fail("artifact_source_layout_ambiguous")
         return resolve_capture_source_files(
+            pins=pins,
             artifact_root=artifact_root,
             selected_date=selected_date,
             artifact_identity=artifact_identity,
@@ -989,7 +1023,7 @@ def numeric_value(row: pd.Series, column: str, *, positive: bool) -> float:
 
 
 def validate_snapshot(
-    path: Path,
+    path: Path | BytesIO,
     *,
     summary: dict[str, Any],
     selected_date: pd.Timestamp,
@@ -1214,7 +1248,8 @@ def build(args: argparse.Namespace) -> dict[str, Any]:
         selected_date = parse_session_date(selected_text, "selected_session_date_invalid")
         official_close = exact_nyse_close(selected_date)
         requested = requested_tickers(list(getattr(args, "ticker", []) or []))
-        metadata = read_json_object(metadata_path, "artifact_metadata")
+        pins = SourcePins()
+        metadata = read_json_object(metadata_path, "artifact_metadata", pins=pins)
         artifact_identity, captured_at = validate_metadata(
             metadata,
             artifact_root=artifact_root,
@@ -1223,6 +1258,7 @@ def build(args: argparse.Namespace) -> dict[str, Any]:
         artifact_name = str(artifact_identity["artifact_name"])
 
         source_paths, resolved_source_specs, source_layout, paper_share_basis = resolve_source_files(
+            pins=pins,
             artifact_root=artifact_root,
             selected_date=selected_date,
             artifact_identity=artifact_identity,
@@ -1238,10 +1274,13 @@ def build(args: argparse.Namespace) -> dict[str, Any]:
             for path, label, relative in source_specs
         ]
 
-        gate = read_json_object(source_paths["market_session_gate"], "session_gate")
+        for (path, _, _), record in zip(source_specs, sources_before):
+            pins.bind(path, record["bytes"], record["sha256"])
+
+        gate = read_json_object(source_paths["market_session_gate"], "session_gate", pins=pins)
         summary = read_json_object(
             source_paths["market_snapshot_summary"],
-            "market_snapshot_summary",
+            "market_snapshot_summary", pins=pins
         )
         gate_checked_at = validate_gate(
             gate,
@@ -1263,7 +1302,7 @@ def build(args: argparse.Namespace) -> dict[str, Any]:
             reference_ohlc_anomalies,
             share_basis,
         ) = validate_snapshot(
-            source_paths["market_snapshot_csv"],
+            BytesIO(pins.read(source_paths["market_snapshot_csv"])),
             summary=summary,
             selected_date=selected_date,
             requested=requested,
@@ -1363,6 +1402,7 @@ def build(args: argparse.Namespace) -> dict[str, Any]:
                 "live_trading_enabled": False,
             }
             write_json_atomic(stage / "manifest.json", manifest)
+            pins.verify()
             os.replace(stage, output_cache)
         finally:
             if stage.exists():

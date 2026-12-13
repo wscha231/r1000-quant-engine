@@ -13164,3 +13164,5 @@ entitlement to make a partial share disappear. Read CSV observations with
 round-trip precision for the as-traded path.
 
 - A6 #915. Reading the cache again by path after validating split history can mix two file versions. Parse the captured plan and manifest bytes directly. Check every session price read against that same manifest and pass those exact bytes to the snapshot parser. Reject replacement before publishing any session.
+
+- A6 #915 follow-up. Starting a fresh source hash after resolving the capture can accept a replaced session CSV. Bind the first verified identities through parsing and cache publication, including the selected split ratio and close.
