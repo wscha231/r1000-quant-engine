@@ -621,6 +621,50 @@ Adding both versions as bootstrap groups fails duplicate-ticker validation.
 The recovery checkpoint covers only the two benchmarks through November 24.
 A4 still requires its separately verified November 25 608-symbol input.
 
+### Manual SPY and QQQ archive supplement for the 2026-12-09 cutoff
+
+The standalone A1 Benchmark Price Archive Supplement workflow is manual only.
+The control fixes the SPY window to 2025-09-30 through 2025-11-14 with symbol
+mapping as of 2026-10-13, and QQQ to 2025-12-09 through 2026-10-16 with
+mapping as of 2026-12-09. Each end is the last included calendar day.
+Two current asset GETs plus four single-page SIP 1Day RAW/SPLIT GETs give
+249 symbol-sessions and 498 USD observations. This one attempt reserves
+6 provider GETs, 256 Drive requests, 32 MiB of Drive transfer and 2 MiB
+of storage. The exact grant specifies zero additional authorized cost.
+
+A separate private control uses `A1_MANAGED_BENCHMARK_REPAIR_CONTROL`. Its
+dispatch input is the full control SHA-256 and the immutable issue 448 OWNER
+grant uses the existing managed grant format. The full digest includes both
+additional code pins, the reviewed account rights and opening history, the two
+expected current asset IDs, and a SHA-verified scope evidence reference. Stage
+two empty owner-only child folders under the approved root with the exact names
+`a1-benchmark-repair-20261209-data` and
+`a1-benchmark-repair-20261209-journal`. The ordinary evidence folder may be reused.
+Its bootstrap must have an empty group list and exact opening accounting.
+
+Both jobs receive the existing `A1_MANAGED_OHLCV_ENABLED` repository variable
+independently. The worker requires the literal value `true` at each preflight
+and checks it again before capture credentials and transport. An absent, empty
+or disabled value blocks the stage. This gate evaluates the value Actions
+supplies to the job.
+
+The authorization job has no provider or Drive credentials and stays outside
+the shared Source concurrency group. The capture job rechecks approval and
+run history after entering the existing single-writer queue. The approved
+worker must fit between 03:00 and 22:30 UTC and refuse active recent scheduled
+Source runs. Only the first master registration qualifies. An earlier
+registration, a rerun, or a nonempty dedicated folder stops the scope for
+reconciliation, including when its previous usage is unavailable.
+
+The worker reads back the private reservation, both original RAW/SPLIT ZIPs,
+their normalized objects and the terminal before finalizing the meter. The
+published artifact contains safe counts and hashes. The private reader
+`read_complete` takes the terminal reference and the final meter bytes and
+digest from the accepted artifact. Its output is keyed by session and symbol.
+These are retrospective research observations. Current asset IDs and request
+mapping dates establish neither historical identity nor PIT availability.
+Daily Source frontiers and all existing approval and settings paths are separate.
+
 ## Reconcile a retained session with official trading suspensions
 
 Use the manual A1 session reconciliation workflow for a failed managed

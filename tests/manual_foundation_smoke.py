@@ -9973,6 +9973,8 @@ class ManualTests(unittest.TestCase):
         # managed/prepare imports it consumes. No proof/collector is invoked.
         names = ('tests/alpaca_sip_managed_refresh_smoke.py',
                  'tools/alpaca_sip_managed_refresh.py',
+                 'tools/alpaca_sip_benchmark_repair.py',
+                 '.github/workflows/a1_benchmark_price_repair.yml',
                  'tools/prepare_a1_managed_ohlcv.py')
         packet, scope = self.packet('A6_INDEPENDENT_QA')
         for name in names:

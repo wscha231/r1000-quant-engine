@@ -1,5 +1,17 @@
 # Agent Shared Lessons Ledger
 
+### 2026-12-13 — Keep one-shot benchmark supplements outside daily deployment pins
+
+- The December benchmark supplement needs four distinct price requests and two
+  current asset checks. Changing the shared collector or daily adapter would
+  invalidate the existing exact code pins before the regular workflow collected.
+- Verify the exact grant before joining the existing Source writer queue. Use
+  dedicated private folders and a scope-wide run-history fence so the attempt
+  can neither advance the daily frontier nor be reset with a new control.
+- Publish only hashes and counters. The private reader verifies the final meter
+  hash, journal reservation, both price originals and both normalized grids.
+
+
 ### 2026-12-11 — Bind SEC root-form queries to their completion checkpoints
 
 - SEC EFTS interprets a mixed `25,25-NSE,25/A,25-NSE/A` query as root-form

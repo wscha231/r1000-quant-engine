@@ -1,0 +1,98 @@
+name: A1 Benchmark Price Archive Supplement
+run-name: A1 SIP SPY-QQQ December 2026 archive supplement
+
+on:
+  workflow_dispatch:
+    inputs:
+      control_sha256:
+        description: Exact SHA-256 named by the immutable issue 448 OWNER grant
+        required: true
+        type: string
+
+permissions:
+  contents: read
+  actions: read
+  issues: read
+
+jobs:
+  authorize:
+    if: github.ref == 'refs/heads/master' && github.run_attempt == 1 && vars.A1_MANAGED_OHLCV_ENABLED == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          cache: pip
+          cache-dependency-path: requirements_github.txt
+      - name: Install existing Source dependencies
+        run: pip install -r requirements_github.txt
+      - name: Verify protected deployment, immutable OWNER grant and single attempt
+        env:
+          A1_MANAGED_OHLCV_ENABLED: ${{ vars.A1_MANAGED_OHLCV_ENABLED }}
+          A1_MANAGED_BENCHMARK_REPAIR_CONTROL: ${{ secrets.A1_MANAGED_BENCHMARK_REPAIR_CONTROL }}
+          BENCHMARK_REPAIR_EXPECTED_SHA: ${{ inputs.control_sha256 }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          python -m tools.alpaca_sip_benchmark_repair --authorize-only \
+            --inventory data_static/a1_ohlcv_inventory_v1.json \
+            --policy data_static/a1_ohlcv_managed_v1.json \
+            --output outputs/a1_benchmark_repair/preflight_result.json \
+            --meter outputs/a1_benchmark_repair/preflight_meter.json
+      - name: Publish safe preflight result
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: a1-benchmark-repair-preflight-${{ github.run_id }}
+          path: outputs/a1_benchmark_repair/preflight_result.json
+          if-no-files-found: error
+          retention-days: 90
+
+  capture:
+    needs: authorize
+    if: github.ref == 'refs/heads/master' && github.run_attempt == 1 && vars.A1_MANAGED_OHLCV_ENABLED == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    concurrency:
+      group: a1-private-research-single-writer
+      queue: max
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          cache: pip
+          cache-dependency-path: requirements_github.txt
+      - name: Install existing Source dependencies
+        run: pip install -r requirements_github.txt
+      - name: Recheck preflight, reserve and capture the two private benchmark windows
+        env:
+          A1_MANAGED_OHLCV_ENABLED: ${{ vars.A1_MANAGED_OHLCV_ENABLED }}
+          A1_MANAGED_BENCHMARK_REPAIR_CONTROL: ${{ secrets.A1_MANAGED_BENCHMARK_REPAIR_CONTROL }}
+          BENCHMARK_REPAIR_EXPECTED_SHA: ${{ inputs.control_sha256 }}
+          ALPACA_API_KEY: ${{ secrets.ALPACA_API_KEY }}
+          ALPACA_API_SECRET: ${{ secrets.ALPACA_API_SECRET }}
+          MACRO_DRIVE_CONFIG: ${{ secrets.RCLONE_CONFIG_GDRIVE }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          python -m tools.alpaca_sip_benchmark_repair \
+            --inventory data_static/a1_ohlcv_inventory_v1.json \
+            --policy data_static/a1_ohlcv_managed_v1.json \
+            --output outputs/a1_benchmark_repair/repair_result.json \
+            --meter outputs/a1_benchmark_repair/repair_meter.json
+      - name: Publish safe result and final meter
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: a1-benchmark-repair-${{ github.run_id }}
+          path: |
+            outputs/a1_benchmark_repair/repair_result.json
+            outputs/a1_benchmark_repair/repair_meter.json
+          if-no-files-found: error
+          retention-days: 90
