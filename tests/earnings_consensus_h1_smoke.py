@@ -468,6 +468,8 @@ class AdmissionTests(unittest.TestCase):
             if 'timeout' in kwargs:self.assertIn('--cutoff-mode',options)
             target=local(right)
             upload=str(right).startswith('gdrive:fixture/')
+            if command=='copy' and (str(left).endswith('/payload') or str(right).endswith('/payload')):
+                self.assertEqual(options[options.index('--transfers')+1],'1')
             if damage=='partial_upload' and upload and str(right).endswith('/payload'):
                 target.mkdir(parents=True);(target/'partial').write_bytes(b'not accepted')
                 raise RuntimeError('generation_transfer_failed:copy:exit9')
@@ -725,6 +727,40 @@ class AdmissionTests(unittest.TestCase):
         self.assertFalse(result['provider_response_security_identity_verified'])
         self.assertEqual(drive.forward_response_ticker_evidence(b'[{"symbol":"MU"}]'),
             'EXPLICIT_TICKER_MATCH_ONLY_NOT_SECURITY_VERIFIED')
+
+    def test_head_needs_both_readback_reservations_before_write(self):
+        from tools import earnings_estimate_drive_generation as drive
+        from datetime import datetime, timezone
+        with tempfile.TemporaryDirectory() as temp, patch.object(
+                drive,'forward_now',return_value=datetime(2026,7,1,18,tzinfo=timezone.utc)):
+            root=Path(temp)
+            head=root/'head.json';head.write_bytes(b'{}')
+            dest='gdrive:fixture/'+drive.HEAD
+            for processes,nbytes in ((1,6),(2,5),(2,6)):
+                contract=dict(expires_at='2026-07-01T19:00:00Z',
+                              budget=dict(drive.FORWARD_CEILINGS,drive_processes=processes,
+                                          transfer_reservation_bytes=nbytes))
+                meter=drive.ForwardBudget(contract,root)
+                meter.publication_bytes=4096
+                calls=[]
+                def stub(*args,**kwargs):
+                    calls.append(args)
+                if processes<2 or nbytes<6:
+                    with self.assertRaisesRegex(ValueError,'source_forward_budget_'):
+                        meter.transfer(stub,'copyto',head,dest)
+                    self.assertEqual(calls,[])
+                    self.assertFalse(meter.usage['head_write_attempted'])
+                    continue
+                meter.transfer(stub,'copyto',head,dest)
+                self.assertEqual(meter.usage['drive_processes'],2)
+                self.assertEqual(meter.usage['transfer_reservation_bytes'],6)
+                meter.transfer(stub,'copyto',dest,root/'result')
+                with self.assertRaisesRegex(ValueError,'head_readback_binding'):
+                    meter.transfer(stub,'copyto',dest,root/'another')
+                self.assertEqual(len(calls),2)
+                for args in calls:
+                    self.assertEqual(args[args.index('--max-transfer')+1],'3B')
+                    self.assertEqual(args[args.index('--cutoff-mode')+1],'HARD')
 
     def test_bounded_source_forward_budget_reservations_fail_before_next_operation(self):
         from tools import earnings_estimate_drive_generation as drive

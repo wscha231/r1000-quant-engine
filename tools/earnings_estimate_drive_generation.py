@@ -551,7 +551,7 @@ def preflight_legacy_base(base, archive_path, output_root, expected_archive_fold
                                for name in names)
                         or any(type(row.get('Size')) is not int or not 0 <= row['Size'] <= 2*1024*1024
                                for row in inventory)
-                        or sum(row['Size'] for row in inventory) > 16*1024*1024):
+                        or sum(row['Size'] for row in inventory) > 4*1024*1024):
                     raise ValueError('source_preflight_archive_inventory_changed')
                 archive_records.update({row['Path']: {'size_bytes': row['Size']} for row in inventory})
             if (len(names) != len(set(names)) or set(names) != set(archive_records)
@@ -570,9 +570,12 @@ def preflight_legacy_base(base, archive_path, output_root, expected_archive_fold
         observed = output / 'observed'
         target = observed / ARCHIVE
         target.mkdir(parents=True)
-        # The exact census and hard read budget precede a fresh remote-to-local copy.
+        # The independently pinned archive is under 2 MiB. Bounding the copy at
+        # 4 MiB leaves room for all three parent checks and publication readback.
+        if sum(record['size_bytes'] for record in archive_records.values()) > 4*1024*1024:
+            raise ValueError('source_preflight_archive_byte_limit')
         transfer('copy', base + ARCHIVE, target, '--checksum', '--max-depth', '1',
-                 '--max-size', '2MiB', '--max-transfer', '16MiB', '--transfers', '1', '--checkers', '1')
+                 '--max-size', '2MiB', '--max-transfer', '4MiB', '--transfers', '1', '--checkers', '1')
         # One filtered copy preserves the 3 x 2 MiB cap and keeps all three
         # identity checks inside the existing 64-process ceiling.
         transfer('copyto', base + SIGNALS, observed / SIGNALS, '--checksum', '--max-transfer', '2MiB')
@@ -721,6 +724,8 @@ class ForwardBudget:
     def __init__(self, contract, output):
         self.contract,self.output = contract,output
         self.started = time.monotonic()
+        self._object_caps={}
+        self._head_readback=None
         self.usage = dict(provider_gets=0, provider_response_bytes=0, drive_processes=0,
             transfer_reservation_bytes=0, drive_http_requests=None, head_write_attempted=False,
             provider_response_complete=False)
@@ -753,29 +758,56 @@ class ForwardBudget:
             raise ValueError('source_forward_transfer_scope')
         # Reserve the existing hard download cap; failed/uncertain transfers keep it.
         bound=1024*1024
+        head_write = verb=='copyto' and str(args[2]).endswith(HEAD)
+        head_read = verb=='copyto' and str(args[1]).endswith(HEAD)
         if verb in ('copy','copyto'):
             source=Path(args[1])
             if not str(args[1]).startswith('gdrive:'):
                 records=files(source) if source.is_dir() else {'file':{'size_bytes':source.stat().st_size}}
-                bound=sum(r['size_bytes'] for r in records.values())
+                # rclone HARD can stop exactly at the threshold. Meter the extra
+                # byte, including for the individual manifest and head writes.
+                bound=sum(r['size_bytes'] for r in records.values())+(65536 if source.is_dir() else 1)
+                if verb=='copyto':
+                    self._object_caps[str(args[2])]=bound
             elif '--max-transfer' in args:
                 cap=str(args[args.index('--max-transfer')+1])
-                if cap not in ('2MiB','6MiB','16MiB'):
+                if cap not in ('2MiB','4MiB','6MiB'):
                     raise ValueError('source_forward_transfer_cap')
                 bound=int(cap[:-3])*1024*1024
             else:
-                # Publication readback is bounded by its already prepared payload.
-                bound=self.publication_bytes
-            if verb=='copyto' and str(args[2]).endswith(HEAD):
-                self.usage['head_write_attempted']=True
-        self.reserve('drive_processes',1)
-        self.reserve('transfer_reservation_bytes',max(1,bound))
+                if verb=='copyto':
+                    bound=self._object_caps.get(str(args[1]))
+                    if bound is None:
+                        raise ValueError('source_forward_unbound_object_readback')
+                else:
+                    bound=self.publication_bytes
+        if head_write:
+            # Debit both operations durably before the irreversible transition.
+            # Never reuse the reservation after failure or an uncertain result.
+            if self._head_readback or self.usage['head_write_attempted']:
+                raise ValueError('source_forward_duplicate_head')
+            self.reserve('drive_processes',2)
+            self.reserve('transfer_reservation_bytes',2*bound)
+            self._head_readback = (str(args[2]),bound)
+        elif head_read:
+            if self._head_readback != (str(args[1]),bound):
+                raise ValueError('source_forward_head_readback_binding')
+            self._head_readback = None
+        else:
+            self.reserve('drive_processes',1)
+            self.reserve('transfer_reservation_bytes',max(1,bound))
         kwargs['timeout']=min(kwargs.get('timeout',480),self.remaining())
         if verb in ('copy','copyto'):
+            if verb=='copy' and '--max-transfer' not in args:
+                # Concurrent rclone workers can trip HARD on the final file.
+                args=(*args,'--transfers','1')
             if '--max-transfer' not in args:
                 args=(*args,'--max-transfer',str(max(1,bound))+'B')
             if '--cutoff-mode' not in args:
                 args=(*args,'--cutoff-mode','HARD')
+        if head_write:
+            self.usage['head_write_attempted']=True
+            self.save()
         result=original(*args,**kwargs)
         self.check()
         return result

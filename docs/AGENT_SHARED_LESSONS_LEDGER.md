@@ -13035,3 +13035,13 @@ A6 demonstrated that a duplicate daily parent can hide an entire second file set
 Resolve every Source ancestor by parent census, bind IDs across reads, and keep the
 filtered daily copy inside the existing budget. Test the actual refusal reason so
 a failed mock transport cannot be mistaken for a successful identity check.
+
+
+## 2026-12-13 — Reserve the earnings head readback before publication
+
+The pinned parent fit three identity checks but the previous transfer ceilings could
+exhaust the byte budget after advancing the head. With HARD limits even a 100% progress
+report can accompany a failed parallel copy. Serialize payload transfers, meter their
+headroom and bound the pinned archive at 4 MiB. Debit both head operations before
+advancement, even when an approved cap is smaller. A local replay with a synthetic
+provider only tests mechanics and cannot admit any estimates for research.
