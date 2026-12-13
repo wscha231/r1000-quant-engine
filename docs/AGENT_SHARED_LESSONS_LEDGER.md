@@ -13055,3 +13055,51 @@ Verify the two shared-config and import tests with the complete static proof inp
 Bind only the reviewed helper and its updated contract in group_556. Keep the
 historical configuration pin, unrelated catalog entries and refusal logic intact.
 Local identity checks do not prove the connection used by Actions.
+
+
+## 2026-12-13 — Bind corporate events to dated security identity
+
+A retired symbol removed an unrelated new security after both cash merger and
+zero-proceeds delisting. A second rename left the first symbol pointing to the
+intermediate quote. Carry verified IDs from dated targets and holdings through
+pending orders and marks. Check the intermediate NYSE sessions before scoring
+or marking. A mismatch, missing leg or ambiguous binding must block the affected
+path. A symbol-only legacy input cannot establish safe ticker reuse. A fixture
+pass provides no approval for a real event or for ledger publication.
+
+
+### Follow the execution date across pending ticker changes
+
+A next-close order opened before a rename used the new close but attempted to
+attest it with the old symbol. Resolve the symbol on the fill date and bind
+new purchases to the target ID under the execution alias. Test both the first
+and second change and restore both portfolios. Separately, verified zero
+delisting proceeds could be recorded but failed semantic replay. Keep that
+case blocked until the verified settlement can be distinguished from a trade.
+
+
+### Verify cache boundaries independently of current identity
+
+A matching current security ID cannot certify the prefix of a reused symbol's
+price cache. Block before download or scoring when that history is unbound.
+Use the same intermediate cache set upstream and at scoring, and compare to
+NYSE sessions instead of calendar endpoints. A materialized reserve follows
+the existing reserve policy and must not inherit a stock ID. Regression tests
+exercise both reserve instruments through next-close fill and restore.
+
+
+### Separate a successor from a same-security name change
+
+An approved successor mapping alone cannot transfer a predecessor ID onto a
+new buy. Require economic continuity at scoring, preview and ledger entry.
+Block cross-ID predecessor actions before enqueue or pending execution and
+retain the preceding verified account unchanged. A directly identified
+successor can still be evaluated independently.
+
+
+### Keep a successor's own renames independent
+
+When a predecessor changes security ID, do not include its obsolete link in
+the chain of a directly identified successor. If the ticker did not change
+at the cross-ID event, block symbol-only price history even when the current
+ID is verified. A current binding says nothing about the historical prefix.
