@@ -13045,3 +13045,13 @@ report can accompany a failed parallel copy. Serialize payload transfers, meter 
 headroom and bound the pinned archive at 4 MiB. Debit both head operations before
 advancement, even when an approved cap is smaller. A local replay with a synthetic
 provider only tests mechanics and cannot admit any estimates for research.
+
+
+## 2026-12-13 — Recheck group_556 with the actual earnings helper
+
+PR validation 49060615079 exposed catalog_dependency_changed in two manual
+positives. A passing collector suite alone does not exercise the reuse lookup.
+Verify the two shared-config and import tests with the complete static proof inputs.
+Bind only the reviewed helper and its updated contract in group_556. Keep the
+historical configuration pin, unrelated catalog entries and refusal logic intact.
+Local identity checks do not prove the connection used by Actions.
