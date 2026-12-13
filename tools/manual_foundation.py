@@ -1112,6 +1112,8 @@ A6_FIXED_PROOF_PROGRAMS = (
     'tools/trade_insights.py',
     'tools/train_explosion_classifier.py',
     'tools/alpaca_sip_campaign.py',
+    'tools/alpaca_sip_benchmark_repair.py',
+    '.github/workflows/a1_benchmark_price_repair.yml',
     'tools/alpaca_sip_managed_refresh.py',
     'tools/alpaca_sip_private_backfill_v1.py',
     'tools/prepare_a1_managed_ohlcv.py',

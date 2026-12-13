@@ -1,5 +1,17 @@
 # Agent Shared Lessons Ledger
 
+### 2026-12-13 — Keep one-shot benchmark supplements outside daily deployment pins
+
+- The December benchmark supplement needs four distinct price requests and two
+  current asset checks. Changing the shared collector or daily adapter would
+  invalidate the existing exact code pins before the regular workflow collected.
+- Verify the exact grant before joining the existing Source writer queue. Use
+  dedicated private folders and a scope-wide run-history fence so the attempt
+  can neither advance the daily frontier nor be reset with a new control.
+- Publish only hashes and counters. The private reader verifies the final meter
+  hash, journal reservation, both price originals and both normalized grids.
+
+
 ### 2026-12-11 — Bind SEC root-form queries to their completion checkpoints
 
 - SEC EFTS interprets a mixed `25,25-NSE,25/A,25-NSE/A` query as root-form
@@ -13166,6 +13178,10 @@ round-trip precision for the as-traded path.
 - A6 #915. Reading the cache again by path after validating split history can mix two file versions. Parse the captured plan and manifest bytes directly. Check every session price read against that same manifest and pass those exact bytes to the snapshot parser. Reject replacement before publishing any session.
 
 - A6 #915 follow-up. Starting a fresh source hash after resolving the capture can accept a replaced session CSV. Bind the first verified identities through parsing and cache publication, including the selected split ratio and close.
+
+- A1 archive supplement. A valid UTC string does not prove event order. Bind reservation, completed asset responses, price responses, completion and the final meter to the same worker window in both production and readback. Test reversed and rehashed clocks, not just bad syntax.
+
+- A1 schedule rollback. Verify the UTC execution window against the original worker start and deadline, bind the final schedule check into both reservation and meter, and enforce the same ordering on readback. A later in-window observation must never authorize an earlier launch.
 
 - A4 date-archive research. Schedule expected ALFRED periods independently of delivered rows, and freeze both operands at their own cutoffs. Reserve the 63-session lookback before enforcing contiguous Native reader coverage. Use the exchange calendar for holiday fixtures and a Git checkout for provenance tests. A verified partial lake receipt and component counts do not establish publication time, rights or a usable risk score.
 
