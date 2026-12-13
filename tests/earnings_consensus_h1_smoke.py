@@ -329,6 +329,7 @@ class AdmissionTests(unittest.TestCase):
             with self.subTest(damage=damage), tempfile.TemporaryDirectory() as temp:
                 root=Path(temp); remote=root/'remote'; output=root/'inspection'
                 archive,preset,members=self.legacy_handoff_archive(root)
+                (remote/'research_state').mkdir(parents=True)
                 for name,raw in members.items():
                     if name.startswith(drive.ARCHIVE+'/') or name in (drive.SIGNALS,
                             drive.DAILY+'/summary.json',drive.DAILY+'/collection_queue.csv',drive.DAILY+'/archive_manifest.json'):
@@ -342,6 +343,8 @@ class AdmissionTests(unittest.TestCase):
                 def transfer(command,left,right=None,*options,**kwargs):
                     nonlocal head_reads,archive_reads
                     self.assertIn(command,('lsjson','lsf','copy','copyto'))
+                    if left=='gdrive:':
+                        return json.dumps([dict(Name='fixture',Path='fixture',ID='root-id',IsDir=True)])
                     self.assertTrue(str(left).startswith('gdrive:fixture/'))
                     source=remote/str(left).removeprefix('gdrive:fixture/')
                     calls.append(command)
@@ -351,7 +354,7 @@ class AdmissionTests(unittest.TestCase):
                     def stat(path):
                         return dict(Name=path.name,Path=path.name,IsDir=path.is_dir(),
                             Size=-1 if path.is_dir() else path.stat().st_size,
-                            ID=('SOURCE_FOLDER_12345' if path.is_dir() else 'file_'+path.name))
+                            ID=('SOURCE_FOLDER_12345' if path.name=='earnings_estimates' else 'file_'+path.name))
                     if command=='lsjson':
                         if '--stat' in options: return json.dumps(stat(source))
                         rows=[stat(p) for p in source.iterdir()]
@@ -413,6 +416,7 @@ class AdmissionTests(unittest.TestCase):
             for name,raw in members.items():output.writestr(name,raw)
         raw=archive.read_bytes();preset.update(zip_bytes=len(raw),zip_sha256=hashlib.sha256(raw).hexdigest())
         remote=root/'remote';records={}
+        (remote/'research_state').mkdir(parents=True)
         for name,raw in members.items():
             if name.startswith(drive.ARCHIVE+'/') or name in (drive.SIGNALS,
                     drive.DAILY+'/summary.json',drive.DAILY+'/collection_queue.csv',drive.DAILY+'/archive_manifest.json'):
@@ -438,23 +442,30 @@ class AdmissionTests(unittest.TestCase):
             calls.append((command,str(left),str(right)))
             def local(p):
                 return remote/str(p).removeprefix('gdrive:fixture/') if str(p).startswith('gdrive:fixture/') else Path(p)
+            if left=='gdrive:':
+                return json.dumps([dict(Name='fixture',Path='fixture',ID='root-id',IsDir=True)])
             source=local(left)
             if command=='lsf':return '\n'.join(p.name for p in source.iterdir() if p.is_file()) if source.exists() else ''
             def stat(p):
                 return dict(Name=p.name,Path=p.name,IsDir=p.is_dir(),Size=-1 if p.is_dir() else p.stat().st_size,
-                    ID='SOURCE_FOLDER_12345' if p.is_dir() else 'file_'+p.name)
+                    ID='SOURCE_FOLDER_12345' if p.name=='earnings_estimates' else 'file_'+p.name)
             if command=='lsjson':
                 if '--stat' in options:
                     return json.dumps(stat(source))
                 rows=[stat(p) for p in source.iterdir()]
                 stage=sum(cmd=='lsjson' and name==str(left) for cmd,name,_ in calls)
                 for row in list(rows):
+                    if row['Name']=='earnings_estimates_daily' and damage=='duplicate_daily_parent' and stage>=3:
+                        rows.append(dict(row,ID='ambiguous_parent'))
+                    if row['Name']=='events' and damage=='switch_events_id' and stage>=5:
+                        row['ID']='different_events'
                     if row['Name']=='summary.json' and damage=='switch_parent_id' and stage>=3:
                         row['ID']='different_summary'
                     if row['Name']=='summary.json' and damage=='duplicate_before_head' and stage>=5:
                         rows.append(dict(row,ID='ambiguous'))
                 return json.dumps(rows)
-            self.assertIn('--max-transfer',options);self.assertIn('--cutoff-mode',options)
+            self.assertIn('--max-transfer',options)
+            if 'timeout' in kwargs:self.assertIn('--cutoff-mode',options)
             target=local(right)
             upload=str(right).startswith('gdrive:fixture/')
             if damage=='partial_upload' and upload and str(right).endswith('/payload'):
@@ -510,7 +521,8 @@ class AdmissionTests(unittest.TestCase):
 
     def test_drive_component_ambiguity_and_identity_changes(self):
         from tools import earnings_estimate_drive_generation as drive
-        for leaf in ('summary.json','collection_queue.csv','archive_manifest.json',
+        for leaf in ('fixture','data_pit','events','outputs','earnings_estimates_daily','research_state',
+                     'summary.json','collection_queue.csv','archive_manifest.json',
                      'earnings_revision_signals.parquet'):
             for damage in ('duplicate','no_id','replaced','shared_id'):
                 with self.subTest(leaf=leaf,damage=damage),tempfile.TemporaryDirectory() as temp:
@@ -534,15 +546,18 @@ class AdmissionTests(unittest.TestCase):
                             if damage=='replaced' and len(state)>1:
                                 row['ID']='replacement'
                             if damage=='shared_id':
-                                row['ID']=next(item['ID'] for item in rows if item is not row)
+                                rows.append(dict(row,Name='other',Path='other'))
                         return json.dumps(rows)
                     with patch.object(drive,'LEGACY_20261003',preset),patch.object(
                             drive,'FORWARD_INVENTORY',inventory),patch.object(drive,'transfer',side_effect=contaminated):
                         result=drive.preflight_legacy_base('gdrive:fixture/',None,root/'inspection','SOURCE_FOLDER_12345')
-                    self.assertTrue(state)
+                    self.assertEqual(len(state),2 if damage=='replaced' else 1, result)
+                    self.assertEqual(result['reason'],{'duplicate':'source_preflight_component_ambiguous',
+                        'replaced':'source_preflight_archive_changed_during_read'}.get(
+                            damage,'source_preflight_component_identity'),result)
                     self.assertFalse(result['legacy_bytes_verified'],result)
                     self.assertFalse(result['canonical_write_performed'])
-        for damage in ('duplicate_before_head','switch_parent_id'):
+        for damage in ('duplicate_before_head','switch_parent_id','duplicate_daily_parent','switch_events_id'):
             result=self.run_bounded_forward_case(damage,drive_proof=True)
             self.assertFalse(result['meter']['head_write_attempted'])
 

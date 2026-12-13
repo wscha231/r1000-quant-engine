@@ -13027,3 +13027,11 @@ A6 reproduced an ambiguous Drive summary with one matching file and a duplicate.
 Enumerate the parents before and after reading, require one unique object per
 companion and compare the object-set digest again before publication and before
 head advancement. A single-file stat plus a matching digest can hide ambiguity.
+
+
+## 2026-12-13 — Verify ancestor folders before reading the earnings archive
+
+A6 demonstrated that a duplicate daily parent can hide an entire second file set.
+Resolve every Source ancestor by parent census, bind IDs across reads, and keep the
+filtered daily copy inside the existing budget. Test the actual refusal reason so
+a failed mock transport cannot be mistaken for a successful identity check.

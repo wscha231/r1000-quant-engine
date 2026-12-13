@@ -466,17 +466,14 @@ def preflight_legacy_base(base, archive_path, output_root, expected_archive_fold
             'GITHUB_REPOSITORY', 'GITHUB_SHA', 'GITHUB_RUN_ID', 'GITHUB_RUN_ATTEMPT')},
     }
 
-    def listing(remote, *, directory=False):
+    def listing(remote, *, only=None):
         raw = transfer('lsjson', remote, '--max-depth', '1', '--no-modtime', '--no-mimetype',
-                       *(() if directory else ('--stat',)))
+                       *(() if only is None else ('--filter', '+ /'+only+'/', '--filter', '+ /'+only, '--filter', '- /**')))
         if len(raw.encode('utf-8')) > 1024 * 1024:
             raise ValueError('source_preflight_metadata_budget')
         value = json.loads(raw)
-        if directory:
-            if not isinstance(value, list) or len(value) > 1000:
-                raise ValueError('source_preflight_invalid_listing')
-        elif not isinstance(value, dict):
-            raise ValueError('source_preflight_invalid_stat')
+        if not isinstance(value, list) or len(value) > 1000 or not all(isinstance(row,dict) for row in value):
+            raise ValueError('source_preflight_invalid_listing')
         return value
 
     def head_absent():
@@ -496,11 +493,23 @@ def preflight_legacy_base(base, archive_path, output_root, expected_archive_fold
         def component_inventory():
             """Drive permits duplicate names. A --stat lookup can hide a second object."""
             components = {}
-            for parent in (str(PurePosixPath(ARCHIVE).parent), DAILY):
-                children = listing(base + parent, directory=True)
-                targets = [name for name in records if str(PurePosixPath(name).parent) == parent]
-                if parent != DAILY:
-                    targets.append(ARCHIVE)
+            # List each parent instead of letting rclone silently resolve a same-name folder.
+            # A root-ID remote already designates its root. The fallback supports one named root.
+            root_name = base.removeprefix('gdrive:').rstrip('/')
+            if '/' in root_name:
+                raise ValueError('source_preflight_unsupported_root')
+            folders = {'data_pit', 'outputs', 'data_pit/events', DAILY, ARCHIVE, 'research_state'}
+            parents = [('', ['data_pit', 'outputs', 'research_state']),
+                       ('data_pit', ['data_pit/events']), ('outputs', [DAILY]),
+                       ('data_pit/events', [ARCHIVE, SIGNALS]),
+                       (DAILY, [DAILY + '/' + name for name in
+                                ('summary.json','collection_queue.csv','archive_manifest.json')])]
+            if root_name:
+                parents.insert(0, (None, ['@root/' + root_name]))
+                folders.add('@root/' + root_name)
+            for parent, targets in parents:
+                children = (listing('gdrive:', only=root_name) if parent is None
+                            else listing(base + parent))
                 for name in targets:
                     leaf = PurePosixPath(name).name
                     hits = [row for row in children if leaf in (row.get('Name'), row.get('Path'))]
@@ -512,14 +521,14 @@ def preflight_legacy_base(base, archive_path, output_root, expected_archive_fold
                             or not isinstance(key, str) or not key.strip()
                             or sum(item.get('ID') == key for item in children) != 1):
                         raise ValueError('source_preflight_component_identity')
-                    if name == ARCHIVE:
-                        if row.get('IsDir') is not True or key != expected_archive_folder_id:
+                    if name in folders:
+                        if row.get('IsDir') is not True or (name == ARCHIVE and key != expected_archive_folder_id):
                             raise ValueError('source_preflight_namespace_mismatch')
                     elif (row.get('IsDir') is not False or type(row.get('Size')) is not int
                           or not 0 <= row['Size'] <= 2*1024*1024
                           or (records[name] is not None and row['Size'] != records[name]['size_bytes'])):
                         raise ValueError('source_preflight_component_size_changed')
-                    components[name] = (key, row['Size'] if name != ARCHIVE else None)
+                    components[name] = (key, row['Size'] if name not in folders else None)
             if len({item[0] for item in components.values()}) != len(components):
                 raise ValueError('source_preflight_duplicate_object_id')
             return components
@@ -532,7 +541,7 @@ def preflight_legacy_base(base, archive_path, output_root, expected_archive_fold
                            if name.startswith(ARCHIVE + '/')}
 
         def archive_inventory():
-            inventory = listing(base + ARCHIVE, directory=True)
+            inventory = listing(base + ARCHIVE)
             names = [row.get('Path') for row in inventory]
             if archive_path is None and not archive_records:
                 fixed = {'collection_checkpoint.json', 'archive_index.jsonl', 'collection_universe.csv'}
@@ -564,12 +573,14 @@ def preflight_legacy_base(base, archive_path, output_root, expected_archive_fold
         # The exact census and hard read budget precede a fresh remote-to-local copy.
         transfer('copy', base + ARCHIVE, target, '--checksum', '--max-depth', '1',
                  '--max-size', '2MiB', '--max-transfer', '16MiB', '--transfers', '1', '--checkers', '1')
-        for name, record in records.items():
-            if name.startswith(ARCHIVE + '/'):
-                continue
-            target = observed / name
-            target.parent.mkdir(parents=True, exist_ok=True)
-            transfer('copyto', base + name, target, '--checksum', '--max-transfer', '2MiB')
+        # One filtered copy preserves the 3 x 2 MiB cap and keeps all three
+        # identity checks inside the existing 64-process ceiling.
+        transfer('copyto', base + SIGNALS, observed / SIGNALS, '--checksum', '--max-transfer', '2MiB')
+        (observed / DAILY).mkdir(parents=True)
+        transfer('copy', base + DAILY, observed / DAILY, '--checksum', '--max-depth', '1',
+                 '--include', '/summary.json', '--include', '/collection_queue.csv',
+                 '--include', '/archive_manifest.json', '--max-size', '2MiB',
+                 '--max-transfer', '6MiB', '--transfers', '1', '--checkers', '1')
         if archive_path is None:
             expected = _prepare_drive_inventory(observed, output / 'expected')
             records = expected['preserved_files']
@@ -749,7 +760,7 @@ class ForwardBudget:
                 bound=sum(r['size_bytes'] for r in records.values())
             elif '--max-transfer' in args:
                 cap=str(args[args.index('--max-transfer')+1])
-                if cap not in ('2MiB','16MiB'):
+                if cap not in ('2MiB','6MiB','16MiB'):
                     raise ValueError('source_forward_transfer_cap')
                 bound=int(cap[:-3])*1024*1024
             else:
