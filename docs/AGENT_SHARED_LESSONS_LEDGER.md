@@ -13145,3 +13145,20 @@ issuer links. Require exact evidence and an unchanged prior decision digest.
 - Pre-receipt settlements (#914). A parser change can alter an archived decision digest even on unchanged CSV bytes. Only reconstruct prior amounts against the pinned source, unchanged identity and timing evidence, and exact archived digest. Never apply historical rounding to a new settlement.
 
 - A sole settlement can leave a one-row event file. Preserve the all-zero genesis hash as a string so a later write cannot shorten it to 0. Validate the entire parent CSV prefix with require_state_descends_from in addition to validating each snapshot.
+
+
+### Bind catch-up share units across capture, fill and restore
+
+An adjusted historical close paired with original shares can produce a false
+loss. Reconstruct as-traded closes only in the isolated capture path. Match
+the split ratio against the per-session price bytes and replay it before fills
+on restoration. Fractional entitlements and simultaneous identity changes
+require independent settlement evidence. Do not synthesize trades or cash.
+
+
+### Validate reverse ratios before testing whole shares
+
+An exact 1-for-3 event can arrive as the nearest float. Accept simplified
+terms only if they round-trip to that same float. Never round the investor's
+entitlement to make a partial share disappear. Read CSV observations with
+round-trip precision for the as-traded path.

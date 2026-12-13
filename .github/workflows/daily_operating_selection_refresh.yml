@@ -5174,6 +5174,7 @@ jobs:
             --output-dir "$PRICE_CACHE" \
             --required-tickers SPY QQQ SMH SOXX \
             --refresh-through-date "$REQUESTED_SESSION_DATE" \
+            --paper-split-basis \
             --refresh-stale-days -1 \
             --max-scored 0 \
             --start "${RANGE[0]}" \

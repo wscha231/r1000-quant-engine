@@ -152,7 +152,9 @@ def file_record(path: Path, artifact: Path) -> dict[str, object]:
     }
 
 
-def convert_to_multi_session_capture(artifact: Path, metadata: Path) -> Path:
+def convert_to_multi_session_capture(
+    artifact: Path, metadata: Path, *, paper_split_basis: bool = False
+) -> Path:
     metadata_payload = json.loads(metadata.read_text(encoding="utf-8"))
     metadata_payload["workflow_event"] = "workflow_dispatch"
     metadata_payload["workflow_conclusion"] = "success"
@@ -197,6 +199,7 @@ def convert_to_multi_session_capture(artifact: Path, metadata: Path) -> Path:
         source_price,
         {
             "schema_version": "run287-replay-price-cache-manifest-v2",
+            **({"paper_close_basis": "AS_TRADED_SHARE_UNITS"} if paper_split_basis else {}),
             "status": "completed",
             "exact_operating_universe": True,
             "refresh_through_date": "2026-07-21",
@@ -267,9 +270,16 @@ def convert_to_multi_session_capture(artifact: Path, metadata: Path) -> Path:
                 "live_trading_enabled": False,
             },
         )
-        pd.DataFrame(
+        rows = pd.DataFrame(
             [source_row(ticker, latest_price_date=session) for ticker in ticker_union]
-        ).to_csv(snapshot, index=False)
+        )
+        if paper_split_basis:
+            rows["paper_close_basis"] = "AS_TRADED_SHARE_UNITS"
+            rows["stock_split_ratio"] = 0.0
+            if session == SESSION_DATE:
+                rows.loc[rows["ticker"].eq("AAA"), "stock_split_ratio"] = 8.0
+            rows["adjusted_close"] = rows["previous_close"]
+        rows.to_csv(snapshot, index=False)
         report.write_text("# capture fixture\n", encoding="utf-8")
         records.append(
             {
@@ -479,6 +489,22 @@ def test_multi_session_capture_selects_exact_session_and_binds_whole_tree() -> N
             "capture_session_market_snapshot_summary_hash"
         ]
         assert not blocked_cache.exists()
+
+        split_root = root / "with_splits"
+        split_artifact, split_metadata = make_artifact(split_root)
+        convert_to_multi_session_capture(split_artifact, split_metadata, paper_split_basis=True)
+        split_result, split_cache, _ = run_build(split_root, split_artifact, split_metadata)
+        assert split_result["status"] == READY_STATUS, split_result
+        split_manifest = json.loads((split_cache / "manifest.json").read_text(encoding="utf-8"))
+        assert split_manifest["paper_share_basis"] == {
+            "close_basis": "AS_TRADED_SHARE_UNITS", "effective_ratios": {"AAA": 8.0}
+        }
+        verify = validate_replay_price_evidence(
+            price_cache=split_cache,
+            manifest_path=split_cache / "manifest.json",
+            as_of_date=pd.Timestamp(SESSION_DATE),
+        )
+        assert verify["ticker_count"] == 2
 
         gap_root = root / "gap"
         gap_artifact, gap_metadata = make_artifact(gap_root)
