@@ -271,6 +271,44 @@ class NativeHandoffTests(unittest.TestCase):
                         credit_request=None, credit=[], session=DAY, cutoff=NOW)
                 self.assertFalse(self.dest.exists())
 
+    def test_vix_timed_capture_changed_primary_cannot_select_alternate(self):
+        review_root, primary, original = self.vix_timed_capture_candidate(f"{DAY}T22:00:01Z")
+        original_body = original.read_bytes()
+        alternate = NativeHandoffTests()
+        alternate.setUp()
+        self.addCleanup(alternate.doCleanups)
+        _, approved = alternate.supplier_candidate()
+        options = dict(fallback_root=alternate.source, fallback_pin=alternate.pin())
+
+        denied = copy.deepcopy(primary)
+        denial = b"Independent synthetic denial of the primary VIX grant"
+        denial_pin = digest(denial)
+        (review_root / "objects" / denial_pin).write_bytes(denial)
+        denied["decisions"]["CBOE"].update(decision="DENIED", scopes=[],
+            evidence_sha256=denial_pin, effective_at=None, expires_at=None)
+
+        original.write_bytes(original_body + b"tampered")
+        audit = self.source / "source_audit.csv"
+        audit_body = audit.read_bytes()
+        for label, candidates in (("late", [primary]), ("denied", [denied]),
+                                   ("unreviewed", []), ("audit_missing", [primary])):
+            with self.subTest(primary_refusal=label):
+                if label == "audit_missing":
+                    audit.unlink()
+                try:
+                    with self.assertRaisesRegex(ValueError, "NATIVE_HANDOFF_SUPPLIER_VIX_ORIGINAL_HASH"):
+                        self.reviewed_prepare(review_root, [*candidates, approved], **options)
+                    self.assertFalse(self.dest.exists())
+                finally:
+                    if label == "audit_missing":
+                        audit.write_bytes(audit_body)
+
+        original.write_bytes(original_body)
+        receipt = self.reviewed_prepare(review_root, [primary, approved], **options)
+        self.assertEqual(receipt["source_manifest_sha256"], alternate.pin())
+        self.assertEqual(receipt["primary_unavailable_reason"], "NATIVE_HANDOFF_SUPPLIER_RELEASE_LATE")
+        self.assertTrue((self.dest / "request.sha256").is_file())
+
     def test_supplier_approval_binds_request_and_replays_through_existing_loader(self):
         root, candidate = self.supplier_candidate()
         receipt = self.reviewed_prepare(root, [candidate])

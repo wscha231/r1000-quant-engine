@@ -13,6 +13,9 @@
   before treating the timestamp as evidence of a closing observation.
 - For a timed VIX capture, validate raw close tokens before type inference.
   A CSV boolean can otherwise compare equal to a numeric VIX level.
+- Verify a present timed VIX original before applying any recoverable
+  candidate refusal. A late release, denied grant or missing audit must
+  not hide changed original bytes and allow an alternate request.
 
 ### 2026-12-14 - Carry the reservation when the benchmark meter is missing
 
