@@ -309,6 +309,103 @@ class NativeHandoffTests(unittest.TestCase):
         self.assertEqual(receipt["primary_unavailable_reason"], "NATIVE_HANDOFF_SUPPLIER_RELEASE_LATE")
         self.assertTrue((self.dest / "request.sha256").is_file())
 
+    def test_vix_timed_capture_checks_preserved_original_without_receipt(self):
+        review_root, primary, original = self.vix_timed_capture_candidate()
+        original_body = original.read_bytes()
+        original_lineage = json.loads((self.source / "source_lineage.json").read_bytes())
+        alternate = NativeHandoffTests()
+        alternate.setUp()
+        self.addCleanup(alternate.doCleanups)
+        _, approved = alternate.supplier_candidate()
+        options = dict(fallback_root=alternate.source, fallback_pin=alternate.pin())
+
+        for receipt_field in ("omitted", "null"):
+            with self.subTest(receipt_field=receipt_field):
+                lineage = copy.deepcopy(original_lineage)
+                key = handoff.producer.VIX_CAPTURE_LINEAGE_KEY
+                if receipt_field == "omitted":
+                    lineage.pop(key)
+                else:
+                    lineage[key] = None
+                lineage_body = encoded(lineage)
+                self.replace("source_lineage", lineage_body)
+                for name in ("metrics", "context"):
+                    table = handoff.market.clock.table(self.bodies[name])
+                    table["source_sha256"] = digest(lineage_body)
+                    self.replace(name, table.to_csv(index=False).encode())
+                reviewed = copy.deepcopy(primary)
+                reviewed["manifest_sha256"] = self.pin()
+                reviewed["publication"].pop("vix")
+                self.dest = self.root / ("capture-" + receipt_field)
+
+                original.write_bytes(original_body + b"tampered")
+                with self.assertRaisesRegex(ValueError, "NATIVE_HANDOFF_SUPPLIER_VIX_ORIGINAL_HASH"):
+                    self.reviewed_prepare(review_root, [reviewed, approved], **options)
+                self.assertFalse(self.dest.exists())
+
+                original.write_bytes(original_body)
+                receipt = self.reviewed_prepare(review_root, [reviewed, approved], **options)
+                self.assertEqual(receipt["source_manifest_sha256"], alternate.pin())
+                self.assertEqual(receipt["primary_unavailable_reason"], "NATIVE_HANDOFF_SUPPLIER_PUBLICATION_REQUIRED")
+                self.assertTrue((self.dest / "request.sha256").is_file())
+
+    def test_vix_timed_capture_requires_original_only_for_selected_capture(self):
+        review_root, primary, original = self.vix_timed_capture_candidate()
+        original.unlink()
+        with self.assertRaisesRegex(ValueError, "NATIVE_HANDOFF_SUPPLIER_VIX_ORIGINAL_MISSING"):
+            self.reviewed_prepare(review_root, [primary])
+        self.assertFalse(self.dest.exists())
+
+    def test_preserved_vix_legacy_proxy_keeps_legacy_availability_contract(self):
+        self.supplier_candidate()
+        # A legacy non-capture packet can retain a hash-bound Cboe history CSV.
+        # Native does not apply the new timed-capture observation rule to this packet.
+        raw = b"DATE,CLOSE\n2026-11-10,18\n"
+        original = self.source / handoff.producer.VIX_CAPTURE_ORIGINAL
+        original.parent.mkdir(parents=True)
+        original.write_bytes(raw)
+        lineage = json.loads((self.source / "source_lineage.json").read_bytes())
+        self.assertNotIn(handoff.producer.VIX_CAPTURE_LINEAGE_KEY, lineage)
+        vix, = (row for row in lineage["sources"] if row["name"] == "vix")
+        vix["source_sha256"] = digest(raw)
+        lineage_body = encoded(lineage)
+        self.replace("source_lineage", lineage_body)
+        for name in ("metrics", "context"):
+            table = handoff.market.clock.table(self.bodies[name])
+            table["source_sha256"] = digest(lineage_body)
+            self.replace(name, table.to_csv(index=False).encode())
+        receipt = self.run_prepare()
+        self.assertNotIn("supplier_review_sha256", receipt)
+        self.assertTrue((self.dest / "request.sha256").is_file())
+        original.unlink()
+        self.dest = self.root / "legacy-no-original"
+        self.run_prepare()
+        self.assertTrue((self.dest / "request.sha256").is_file())
+
+    def test_preserved_vix_cannot_be_ignored_when_its_manifest_or_outputs_are_missing(self):
+        pin = self.pin()
+        original = self.source / handoff.producer.VIX_CAPTURE_ORIGINAL
+        original.parent.mkdir(parents=True)
+        original.write_bytes(b"DATE,CLOSE\n2026-11-11,18\n")
+        manifest = self.source / "manifest.json"
+        saved_manifest = manifest.read_bytes()
+
+        def prepare():
+            handoff.prepare(self.source, pin, cutoff=NOW, output_dir=self.dest)
+
+        manifest.unlink()
+        with self.assertRaisesRegex(ValueError, "NATIVE_HANDOFF_SUPPLIER_LINEAGE"):
+            prepare()
+        manifest.write_bytes(saved_manifest)
+        for name, _, _ in handoff.FILES.values():
+            (self.source / name).unlink()
+        with self.assertRaisesRegex(ValueError, "NATIVE_HANDOFF_SUPPLIER_LINEAGE"):
+            prepare()
+        original.unlink()
+        with self.assertRaisesRegex(ValueError, "NATIVE_HANDOFF_OUTPUT_UNAVAILABLE"):
+            prepare()
+        self.assertFalse(self.dest.exists())
+
     def test_supplier_approval_binds_request_and_replays_through_existing_loader(self):
         root, candidate = self.supplier_candidate()
         receipt = self.reviewed_prepare(root, [candidate])

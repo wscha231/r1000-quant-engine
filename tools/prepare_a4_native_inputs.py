@@ -45,6 +45,13 @@ def read_local(root, name, limit):
     return market.bounded(path, limit)
 
 
+def read_vix_original(root, remaining):
+    try:
+        return read_local(root, producer.VIX_CAPTURE_ORIGINAL, min(market.MAX_FILE_BYTES, remaining))
+    except FileNotFoundError:
+        return None
+
+
 def implementation_identity():
     identity = market.implementation_identity()
     identity[Path(__file__).name] = digest(Path(__file__).read_bytes())
@@ -128,6 +135,7 @@ def prepare(source_root, expected_manifest_sha256, *, cutoff, output_dir,
     try:
         raw = read_local(root, "manifest.json", 256*1024)
     except FileNotFoundError as exc:
+        market.need(read_vix_original(root, market.MAX_TOTAL_BYTES) is None, "NATIVE_HANDOFF_SUPPLIER_LINEAGE")
         raise ValueError('NATIVE_HANDOFF_MANIFEST_UNAVAILABLE') from exc
     market.need(digest(raw) == expected_manifest_sha256, "NATIVE_HANDOFF_MANIFEST_HASH")
     manifest = market.free.strict_json(raw)
@@ -167,7 +175,9 @@ def prepare(source_root, expected_manifest_sha256, *, cutoff, output_dir,
         pins[key] = spec["sha256"]
         market.need(credit_bytes + sum(map(len, bodies.values())) <= market.MAX_TOTAL_BYTES,
             "NATIVE_HANDOFF_TOTAL_BYTES")
-    market.need(pins, 'NATIVE_HANDOFF_OUTPUT_UNAVAILABLE')
+    if not pins:
+        market.need(read_vix_original(root, market.MAX_TOTAL_BYTES) is None, "NATIVE_HANDOFF_SUPPLIER_LINEAGE")
+        raise ValueError("NATIVE_HANDOFF_OUTPUT_UNAVAILABLE")
     market.need(set(FILES) - {'source_audit'} <= pins.keys(), 'NATIVE_HANDOFF_PARTIAL_OPERANDS_UNVERIFIABLE')
     lineage = market.free.strict_json(bodies["source_lineage.json"])
     market.need(type(lineage) is dict and lineage.get("schema_version") == "run287-chameleon-source-lineage-v1" and
@@ -197,23 +207,18 @@ def prepare(source_root, expected_manifest_sha256, *, cutoff, output_dir,
             if str(exc) not in supplier.UNAVAILABLE:
                 raise
             supplier_unavailable = str(exc)
-    # Verify an available timed original before a recoverable refusal can select an alternate.
-    if lineage.get(producer.VIX_CAPTURE_LINEAGE_KEY) is not None:
-        name = producer.VIX_CAPTURE_ORIGINAL
-        remaining = market.MAX_TOTAL_BYTES - credit_bytes - sum(map(len, bodies.values()))
-        market.need(remaining > 0, "NATIVE_HANDOFF_TOTAL_BYTES")
-        try:
-            original = read_local(root, name, min(market.MAX_FILE_BYTES, remaining))
-        except FileNotFoundError:
-            # A candidate that will be used still requires the original below.
-            pass
-        else:
-            sources = lineage.get("sources")
-            market.need(isinstance(sources, list), "NATIVE_HANDOFF_SUPPLIER_LINEAGE")
-            vix = [item for item in sources if isinstance(item, dict) and item.get("name") == "vix"]
-            market.need(len(vix) == 1 and supplier.is_hash(vix[0].get("source_sha256")),
-                        "NATIVE_HANDOFF_SUPPLIER_LINEAGE")
-            market.need(digest(original) == vix[0]["source_sha256"], "NATIVE_HANDOFF_SUPPLIER_VIX_ORIGINAL_HASH")
+    # A preserved original is bound by the lineage even if no timed receipt was issued.
+    remaining = market.MAX_TOTAL_BYTES - credit_bytes - sum(map(len, bodies.values()))
+    original = read_vix_original(root, remaining)
+    if original is not None:
+        sources = lineage.get("sources")
+        market.need(isinstance(sources, list), "NATIVE_HANDOFF_SUPPLIER_LINEAGE")
+        vix = [item for item in sources if isinstance(item, dict) and item.get("name") == "vix"]
+        market.need(len(vix) == 1 and supplier.is_hash(vix[0].get("source_sha256")),
+                    "NATIVE_HANDOFF_SUPPLIER_LINEAGE")
+        market.need(digest(original) == vix[0]["source_sha256"], "NATIVE_HANDOFF_SUPPLIER_VIX_ORIGINAL_HASH")
+        bodies[producer.VIX_CAPTURE_ORIGINAL] = original
+        if lineage.get(producer.VIX_CAPTURE_LINEAGE_KEY) is not None:
             try:
                 observations = producer.normalize_cboe(original, "VIX", strict_close=True)
             except ValueError as exc:
@@ -228,7 +233,6 @@ def prepare(source_root, expected_manifest_sha256, *, cutoff, output_dir,
             market.need(len(current_level) == 1, "NATIVE_HANDOFF_SUPPLIER_CURRENT_LEVEL_REQUIRED")
             close = float(observations.iloc[-1]["value"])
             market.need(close > 0 and close == float(current_level.item()), "NATIVE_HANDOFF_SUPPLIER_VIX_ORIGINAL_CLOSE")
-            bodies[name] = original
     market.need('source_audit' in pins, 'NATIVE_HANDOFF_OUTPUT_UNAVAILABLE')
     market.need(source_session == session, 'NATIVE_HANDOFF_SESSION_NOT_CURRENT')
     if credit_unavailable:

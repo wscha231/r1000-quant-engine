@@ -110,8 +110,9 @@ Hash mismatch, invalid source identity and malformed or future clocks stop
 preparation. The candidate is consumed as a whole with the existing current
 session and mandatory-axis checks. The preparation receipt records the
 primary refusal and the actually consumed manifest, lineage and credit pins.
-Verify any present timed-capture VIX original before applying a recoverable
-refusal. A changed original stops preparation before alternate selection.
+Verify the lineage hash of any preserved VIX original before applying a
+recoverable refusal, including when the timed-capture field is absent or null.
+Changed or unbound bytes stop preparation before alternate selection.
 The request marker is still written last.
 
 Free public web pages can help locate the same Cboe close or the same ICE OAS
