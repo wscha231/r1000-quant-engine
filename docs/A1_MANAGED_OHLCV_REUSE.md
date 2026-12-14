@@ -926,3 +926,51 @@ this same verifier before accepting the mixed COMPLETE as its parent and
 requires its own target-date witness and accounting approval. Source evidence
 remains private and research-only. A4 applies its own admission, point-in-time
 and purpose-specific rights checks.
+
+### QQQ-only 49-session warmup repair
+
+The dedicated manual workflow `.github/workflows/a1_qqq_warmup_repair.yml`
+uses task `R1000-A1-QQQ-WARMUP-20261209` and the temporary
+`A1_MANAGED_QQQ_WARMUP_CONTROL` secret. There is no scheduled entry point.
+The existing explicit `A1_MANAGED_OHLCV_ENABLED=true` switch, protected
+master, original source-history fence and private Source writer still apply.
+The workflow history must contain exactly the current first-attempt run,
+including registrations on other branches in the count.
+
+The fixed request is QQQ, SIP 1Day USD, `[2025-09-30, 2025-12-09)` and
+symbol mapping `asof=2026-12-09`. Capture 49 NYSE sessions on each basis,
+RAW and SPLIT. Allow one paper Assets GET and two price GETs with no
+pagination or retries. Reserve at most 256 Drive requests, 32 MiB metered
+transfer, 2 MiB new storage and zero additional authorized USD. Reserve the
+whole slot in the existing accounting scheme. The opening evidence must
+reconcile current Source activity and include a full debit for each of the
+two prior benchmark attempts. A refused or incomplete run does not permit
+another registration.
+
+Use fresh empty owner-only data and journal folders named
+`a1-qqq-warmup-20261209-data` and `a1-qqq-warmup-20261209-journal` under the
+configured private root. Use the existing reviewed historical SIP/private
+retention rights and opening accounting formats with an empty bootstrap.
+Under `qqq_warmup` bind the schema `a1-qqq-warmup-repair-v1`, the fixed
+`window`, `expected_id`, `additional_cost_usd=0`, and the archived
+`prior_checkpoint_ref`, `prior_journal_folder_id`, and `prior_data_folder_id`.
+The prior QQQ asset original under the COMPLETE from 49202647586/1 must
+match the current paper Assets response before pricing starts. This
+comparison establishes continuity with the prior archive and current
+mapping. The historical validity claim for the provider ID remains unset.
+
+Prepare the common pins and the three pins in `EXTRA_PINS` on the actual
+protected deployment. Verify the control window under the existing benchmark
+03:00–22:30 UTC worker fence and verify live account rights, remaining quota,
+an empty slot, and no competing Source workflow before dispatch. Post a new
+immutable issue #448 OWNER grant over this control's digest before binding
+its locator. The earlier SPY/QQQ grant carries no authority for this task.
+
+After the authorized run, obtain the accepted run/attempt and metered artifact
+from GitHub and resolve the checkpoint by digest under the owner-only journal.
+`tools.alpaca_sip_qqq_warmup.read_complete` rereads that checkpoint, its
+reservation, prior QQQ identity and the private archive. It checks original
+response digests and clocks, both fixed wire queries, the 49-session grid
+and exact normalized bytes before returning the 98 observations. Preserve
+actual availability times. Source admission, PIT, economic and commercial
+authority remain false.
