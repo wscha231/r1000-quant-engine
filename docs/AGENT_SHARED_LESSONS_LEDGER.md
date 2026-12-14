@@ -1,5 +1,22 @@
 # Agent Shared Lessons Ledger
 
+### 2026-12-14 — Bind the VIX response clock to the reviewed body
+
+- The calendar decision time on a FREE_PROXY row does not establish when
+  the official close was received. Preserve the fresh Cboe body digest,
+  observation date and completion clock together. Require the same evidence
+  in the independent supplier review and verify the archived original again
+  before writing a Native request. Reparse the body and compare the exact
+  session and close with the current VIX level. Consistent hashes alone
+  can bind a header-only file, a previous session, or a mismatched value.
+  Recheck the actual NYSE close clock in the reviewer, including early closes,
+  before treating the timestamp as evidence of a closing observation.
+- For a timed VIX capture, validate raw close tokens before type inference.
+  A CSV boolean can otherwise compare equal to a numeric VIX level.
+- Verify the lineage hash of any preserved VIX original before applying a
+  recoverable candidate refusal. An omitted or null timing receipt cannot hide
+  changed bytes. Eligibility for a timed capture still requires its own receipt.
+
 ### 2026-12-14 - Carry the reservation when the benchmark meter is missing
 
 - An Actions result can report zero provider and Drive requests without a

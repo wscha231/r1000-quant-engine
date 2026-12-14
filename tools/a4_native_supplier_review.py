@@ -6,6 +6,7 @@ from pathlib import Path
 import re
 
 from tools import a4_liquidity_analysis as liquidity, market_analysis_engine as market
+from tools.build_run287_chameleon_macro_inputs import VIX_CAPTURE_LINEAGE_KEY, VIX_CAPTURE_SCHEMA
 from tools.macro_history_sources import digest
 
 
@@ -85,6 +86,7 @@ class Review:
         except FileNotFoundError:
             raise ValueError("NATIVE_HANDOFF_SUPPLIER_EVIDENCE_MISSING") from None
         market.need(bool(body) and digest(body) == pin, "NATIVE_HANDOFF_SUPPLIER_EVIDENCE_HASH")
+        return body
 
     def bind_evidence(self, pin):
         if is_hash(pin) and pin in self.evidence:
@@ -137,6 +139,27 @@ class Review:
         market.need(observed <= claimed_time, "NATIVE_HANDOFF_SUPPLIER_BACKDATED_CLOCK")
         return "NATIVE_HANDOFF_SUPPLIER_RELEASE_LATE" if observed > decision_time else None
 
+    def vix_capture_time(self, proof, pin):
+        reason = "NATIVE_HANDOFF_SUPPLIER_VIX_CAPTURE_BINDING"
+        if pin is None:
+            if proof["method"] == "TIMED_CAPTURE":
+                raw = self.check_evidence(proof["evidence_sha256"])
+                try:
+                    witness = market.free.strict_json(raw)
+                except ValueError:
+                    return None
+                market.need(not isinstance(witness, dict) or witness.get("schema") != VIX_CAPTURE_SCHEMA, reason)
+            return None
+        market.need(proof["method"] == "TIMED_CAPTURE" and proof["evidence_sha256"] == pin, reason)
+        witness = document(market.free.strict_json(self.check_evidence(pin)),
+            {"schema", "original_sha256", "observation_date", "body_received_at_utc"}, reason)
+        received = market.clock.stamp(witness["body_received_at_utc"])
+        market.need(witness["schema"] == VIX_CAPTURE_SCHEMA
+                    and witness["original_sha256"] == proof["original_sha256"]
+                    and witness["observation_date"] == proof["observation_date"]
+                    and received == market.clock.stamp(proof["available_at"]), reason)
+        return received
+
     def require_candidate(self, manifest_pin, credit_pin, *,
                           lineage, metrics, credit_request, credit, session, cutoff):
         candidate = self.candidates.get((manifest_pin, credit_pin))
@@ -146,6 +169,8 @@ class Review:
         market.need(isinstance(source_rows, list), "NATIVE_HANDOFF_SUPPLIER_LINEAGE")
         selected = metrics.loc[metrics["decision_date"].astype(str).eq(session)]
         blockers = []
+        if VIX_CAPTURE_LINEAGE_KEY in lineage and lineage[VIX_CAPTURE_LINEAGE_KEY] is None:
+            blockers.append("NATIVE_HANDOFF_SUPPLIER_PUBLICATION_REQUIRED")
         for name, (provider, component) in COMPONENTS.items():
             if name not in proofs:
                 blockers.append("NATIVE_HANDOFF_SUPPLIER_PUBLICATION_REQUIRED")
@@ -158,6 +183,19 @@ class Review:
             market.need(len(rows) == 1, "NATIVE_HANDOFF_SUPPLIER_CURRENT_LEVEL_REQUIRED")
             row = rows.iloc[0]
             decision = market.clock.stamp(str(row["decision_time_utc"]))
+            if name == "vix":
+                proof = proofs[name]
+                captured_at = self.vix_capture_time(proof, lineage.get(VIX_CAPTURE_LINEAGE_KEY))
+                if captured_at is not None:
+                    market.need(proof["original_sha256"] == sources[0]["source_sha256"]
+                                and proof["observation_date"] == str(row["source_observation_date"]) == session,
+                                "NATIVE_HANDOFF_SUPPLIER_PUBLICATION_BINDING")
+                    times = market.clock.session_times(session)
+                    market.need(times is not None and captured_at >= times["close"],
+                                "NATIVE_HANDOFF_SUPPLIER_VIX_CAPTURE_BEFORE_CLOSE")
+                    if captured_at > decision:
+                        blockers.append("NATIVE_HANDOFF_SUPPLIER_RELEASE_LATE")
+                        continue
             blockers.append(self.require_publication(proofs[name], sources[0]["source_sha256"],
                 str(row["source_observation_date"]), market.clock.stamp(str(row["available_from"])), decision))
         credit_proofs = proofs.keys() - COMPONENTS.keys()

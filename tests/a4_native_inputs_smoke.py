@@ -106,6 +106,306 @@ class NativeHandoffTests(unittest.TestCase):
         return handoff.prepare_with_fallback(self.source, self.pin(), cutoff=NOW, output_dir=self.dest,
             supplier_review_root=review_root, supplier_review_pin=digest(raw), **kwargs)
 
+    def vix_timed_capture_candidate(self, received=RELEASE, *, observation=DAY, close=1, metric_close=None):
+        review_root, candidate = self.supplier_candidate()
+        original = self.source / handoff.producer.VIX_CAPTURE_ORIGINAL
+        original.parent.mkdir(parents=True)
+        body = "DATE,CLOSE\n"
+        if observation is not None:
+            body += f"{observation},{close}\n"
+        original.write_bytes(body.encode())
+        original_pin = digest(original.read_bytes())
+        witness = encoded(dict(schema=handoff.producer.VIX_CAPTURE_SCHEMA, original_sha256=original_pin,
+                               observation_date=DAY, body_received_at_utc=received))
+        witness_pin = digest(witness)
+        (review_root / "objects" / witness_pin).write_bytes(witness)
+        lineage = json.loads((self.source / "source_lineage.json").read_bytes())
+        lineage[handoff.producer.VIX_CAPTURE_LINEAGE_KEY] = witness_pin
+        next(row for row in lineage["sources"] if row["name"] == "vix")["source_sha256"] = original_pin
+        changed_lineage = encoded(lineage)
+        self.replace("source_lineage", changed_lineage)
+        for name in ("metrics", "context"):
+            table = handoff.market.clock.table(self.bodies[name])
+            table["source_sha256"] = digest(changed_lineage)
+            if name == "metrics" and metric_close is not None:
+                current_vix = table["decision_date"].eq(DAY) & table["component"].eq("vix_level")
+                table.loc[current_vix, "raw_value"] = str(metric_close)
+            self.replace(name, table.to_csv(index=False).encode())
+        candidate["manifest_sha256"] = self.pin()
+        candidate["publication"]["vix"].update(original_sha256=original_pin,
+            available_at=received, method="TIMED_CAPTURE", evidence_sha256=witness_pin)
+        return review_root, candidate, original
+
+    def test_vix_timed_capture_requires_review_and_rereads_original(self):
+        root, candidate, original = self.vix_timed_capture_candidate()
+        raw = original.read_bytes()
+        with self.assertRaisesRegex(ValueError, "NATIVE_HANDOFF_SUPPLIER_REVIEW_MISSING"):
+            self.run_prepare()
+        self.assertFalse(self.dest.exists())
+        original.write_bytes(raw + b"altered")
+        with self.assertRaisesRegex(ValueError, "NATIVE_HANDOFF_SUPPLIER_VIX_ORIGINAL_HASH"):
+            self.reviewed_prepare(root, [candidate])
+        self.assertFalse(self.dest.exists())
+        original.write_bytes(raw)
+        receipt = self.reviewed_prepare(root, [candidate])
+        self.assertTrue((self.dest / "request.sha256").is_file())
+        self.assertFalse(receipt["supplier_rights_certified"])
+        self.assertFalse(receipt["historical_pit_certified"])
+
+    def test_vix_timed_capture_uses_actual_regular_and_early_market_close(self):
+        root, base_candidate, original = self.vix_timed_capture_candidate()
+        base_lineage = json.loads((self.source / "source_lineage.json").read_bytes())
+        review_at = "2026-12-10T00:00:00Z"
+        for session, before_close, closing, cutoff in (
+            ("2026-12-09", "20:59:59", "21:00:00", "21:15:00"),
+            ("2026-11-27", "17:59:59", "18:00:00", "18:15:00"),
+        ):
+            decision = f"{session}T{cutoff}Z"
+            original.write_bytes(f"DATE,CLOSE\n{session},1\n".encode())
+            original_pin = digest(original.read_bytes())
+            metrics = fixture.pd.DataFrame(dict(decision_date=session, component=component,
+                decision_time_utc=decision, source_observation_date=session, available_from=decision)
+                for _, component in supplier.COMPONENTS.values())
+            for received, expected in ((before_close, False), (closing, True)):
+                with self.subTest(session=session, received=received):
+                    captured = f"{session}T{received}Z"
+                    candidate = copy.deepcopy(base_candidate)
+                    lineage = copy.deepcopy(base_lineage)
+                    witness = encoded(dict(schema=handoff.producer.VIX_CAPTURE_SCHEMA, original_sha256=original_pin,
+                        observation_date=session, body_received_at_utc=captured))
+                    pin = digest(witness)
+                    (root / "objects" / pin).write_bytes(witness)
+                    lineage[handoff.producer.VIX_CAPTURE_LINEAGE_KEY] = pin
+                    next(row for row in lineage["sources"] if row["name"] == "vix")["source_sha256"] = original_pin
+                    self.replace("source_lineage", encoded(lineage))
+                    candidate["manifest_sha256"] = self.pin()
+                    for proof in candidate["publication"].values():
+                        proof.update(observation_date=session, available_at=decision)
+                    candidate["publication"]["vix"].update(original_sha256=original_pin, available_at=captured,
+                        evidence_sha256=pin)
+                    for grant in candidate["decisions"].values():
+                        grant.update(effective_at="2026-11-26T00:00:00Z", expires_at="2026-12-11T00:00:00Z")
+                    package = encoded(dict(schema=supplier.SCHEMA, purpose="PRIVATE_RESEARCH_ONLY",
+                                           reviewed_at=review_at, candidates=[candidate]))
+                    (root / "review.json").write_bytes(package)
+                    review = supplier.Review(root, digest(package), review_at, handoff.read_local)
+                    args = dict(lineage=lineage, metrics=metrics, credit_request=None, credit=[],
+                                session=session, cutoff=review_at)
+                    if expected:
+                        self.assertEqual(review.require_candidate(candidate["manifest_sha256"], None, **args),
+                                         handoff.market.clock.stamp("2026-12-11T00:00:00Z"))
+                    else:
+                        with self.assertRaisesRegex(ValueError, "NATIVE_HANDOFF_SUPPLIER_VIX_CAPTURE_BEFORE_CLOSE"):
+                            review.require_candidate(candidate["manifest_sha256"], None, **args)
+
+    def test_vix_timed_capture_rejects_boolean_original_against_numeric_level(self):
+        root, candidate, _ = self.vix_timed_capture_candidate(close="True")
+        with self.assertRaisesRegex(ValueError, "NATIVE_HANDOFF_SUPPLIER_VIX_ORIGINAL_FORMAT"):
+            self.reviewed_prepare(root, [candidate])
+        self.assertFalse(self.dest.exists())
+
+    def test_vix_timed_capture_accepts_decimal_close(self):
+        root, candidate, _ = self.vix_timed_capture_candidate(close="18.260000", metric_close=18.26)
+        self.reviewed_prepare(root, [candidate])
+        self.assertTrue((self.dest / "request.sha256").is_file())
+
+    def test_vix_timed_capture_rejects_pinned_csv_with_header_only(self):
+        root, candidate, _ = self.vix_timed_capture_candidate(observation=None)
+        with self.assertRaisesRegex(ValueError, "NATIVE_HANDOFF_SUPPLIER_VIX_ORIGINAL_EMPTY"):
+            self.reviewed_prepare(root, [candidate])
+        self.assertFalse(self.dest.exists())
+
+    def test_vix_timed_capture_rejects_pinned_csv_from_previous_session(self):
+        root, candidate, _ = self.vix_timed_capture_candidate(observation="2026-11-10")
+        with self.assertRaisesRegex(ValueError, "NATIVE_HANDOFF_SUPPLIER_VIX_ORIGINAL_SESSION"):
+            self.reviewed_prepare(root, [candidate])
+        self.assertFalse(self.dest.exists())
+
+    def test_vix_timed_capture_rejects_pinned_csv_with_different_close(self):
+        root, candidate, _ = self.vix_timed_capture_candidate(close=2)
+        with self.assertRaisesRegex(ValueError, "NATIVE_HANDOFF_SUPPLIER_VIX_ORIGINAL_CLOSE"):
+            self.reviewed_prepare(root, [candidate])
+        self.assertFalse(self.dest.exists())
+
+    def test_vix_timed_capture_rejects_late_wrong_evidence_and_unapproved_rights(self):
+        received = f"{DAY}T22:00:01Z"
+        root, candidate, _ = self.vix_timed_capture_candidate(received)
+        lineage = json.loads((self.source / "source_lineage.json").read_bytes())
+        metrics = handoff.market.clock.table((self.source / "input_metrics.csv").read_bytes())
+        proof = candidate["publication"]["vix"]
+        witness = root / "objects" / proof["evidence_sha256"]
+        body = witness.read_bytes()
+        for action, reason in (
+            ("late", "RELEASE_LATE"),
+            ("changed_proof_time", "VIX_CAPTURE_BINDING"),
+            ("wrong_evidence", "VIX_CAPTURE_BINDING"),
+            ("cached_reuse", "VIX_CAPTURE_BINDING"),
+            ("missing_evidence", "PUBLICATION_REQUIRED"),
+            ("tampered_evidence", "EVIDENCE_HASH"),
+            ("PENDING", "PENDING"),
+            ("DENIED", "DENIED"),
+        ):
+            with self.subTest(action=action):
+                amended = copy.deepcopy(candidate)
+                inputs = copy.deepcopy(lineage)
+                witness.write_bytes(body)
+                if action == "changed_proof_time":
+                    amended["publication"]["vix"]["available_at"] = RELEASE
+                elif action == "wrong_evidence":
+                    amended["publication"]["vix"]["evidence_sha256"] = amended["decisions"]["CBOE"]["evidence_sha256"]
+                elif action == "cached_reuse":
+                    inputs.pop(handoff.producer.VIX_CAPTURE_LINEAGE_KEY)
+                elif action == "missing_evidence":
+                    inputs[handoff.producer.VIX_CAPTURE_LINEAGE_KEY] = None
+                    amended["publication"].pop("vix")
+                elif action == "tampered_evidence":
+                    witness.write_bytes(body + b"tampered")
+                elif action in ("PENDING", "DENIED"):
+                    amended["decisions"]["CBOE"].update(decision=action, scopes=[], effective_at=None, expires_at=None)
+                review_json = encoded(dict(schema=supplier.SCHEMA, purpose="PRIVATE_RESEARCH_ONLY",
+                                          reviewed_at=NOW, candidates=[amended]))
+                (root / "review.json").write_bytes(review_json)
+                with self.assertRaisesRegex(ValueError, "NATIVE_HANDOFF_SUPPLIER_" + reason):
+                    review = supplier.Review(root, digest(review_json), NOW, handoff.read_local)
+                    review.require_candidate(amended["manifest_sha256"], None, lineage=inputs, metrics=metrics,
+                        credit_request=None, credit=[], session=DAY, cutoff=NOW)
+                self.assertFalse(self.dest.exists())
+
+    def test_vix_timed_capture_changed_primary_cannot_select_alternate(self):
+        review_root, primary, original = self.vix_timed_capture_candidate(f"{DAY}T22:00:01Z")
+        original_body = original.read_bytes()
+        alternate = NativeHandoffTests()
+        alternate.setUp()
+        self.addCleanup(alternate.doCleanups)
+        _, approved = alternate.supplier_candidate()
+        options = dict(fallback_root=alternate.source, fallback_pin=alternate.pin())
+
+        denied = copy.deepcopy(primary)
+        denial = b"Independent synthetic denial of the primary VIX grant"
+        denial_pin = digest(denial)
+        (review_root / "objects" / denial_pin).write_bytes(denial)
+        denied["decisions"]["CBOE"].update(decision="DENIED", scopes=[],
+            evidence_sha256=denial_pin, effective_at=None, expires_at=None)
+
+        original.write_bytes(original_body + b"tampered")
+        audit = self.source / "source_audit.csv"
+        audit_body = audit.read_bytes()
+        for label, candidates in (("late", [primary]), ("denied", [denied]),
+                                   ("unreviewed", []), ("audit_missing", [primary])):
+            with self.subTest(primary_refusal=label):
+                if label == "audit_missing":
+                    audit.unlink()
+                try:
+                    with self.assertRaisesRegex(ValueError, "NATIVE_HANDOFF_SUPPLIER_VIX_ORIGINAL_HASH"):
+                        self.reviewed_prepare(review_root, [*candidates, approved], **options)
+                    self.assertFalse(self.dest.exists())
+                finally:
+                    if label == "audit_missing":
+                        audit.write_bytes(audit_body)
+
+        original.write_bytes(original_body)
+        receipt = self.reviewed_prepare(review_root, [primary, approved], **options)
+        self.assertEqual(receipt["source_manifest_sha256"], alternate.pin())
+        self.assertEqual(receipt["primary_unavailable_reason"], "NATIVE_HANDOFF_SUPPLIER_RELEASE_LATE")
+        self.assertTrue((self.dest / "request.sha256").is_file())
+
+    def test_vix_timed_capture_checks_preserved_original_without_receipt(self):
+        review_root, primary, original = self.vix_timed_capture_candidate()
+        original_body = original.read_bytes()
+        original_lineage = json.loads((self.source / "source_lineage.json").read_bytes())
+        alternate = NativeHandoffTests()
+        alternate.setUp()
+        self.addCleanup(alternate.doCleanups)
+        _, approved = alternate.supplier_candidate()
+        options = dict(fallback_root=alternate.source, fallback_pin=alternate.pin())
+
+        for receipt_field in ("omitted", "null"):
+            with self.subTest(receipt_field=receipt_field):
+                lineage = copy.deepcopy(original_lineage)
+                key = handoff.producer.VIX_CAPTURE_LINEAGE_KEY
+                if receipt_field == "omitted":
+                    lineage.pop(key)
+                else:
+                    lineage[key] = None
+                lineage_body = encoded(lineage)
+                self.replace("source_lineage", lineage_body)
+                for name in ("metrics", "context"):
+                    table = handoff.market.clock.table(self.bodies[name])
+                    table["source_sha256"] = digest(lineage_body)
+                    self.replace(name, table.to_csv(index=False).encode())
+                reviewed = copy.deepcopy(primary)
+                reviewed["manifest_sha256"] = self.pin()
+                reviewed["publication"].pop("vix")
+                self.dest = self.root / ("capture-" + receipt_field)
+
+                original.write_bytes(original_body + b"tampered")
+                with self.assertRaisesRegex(ValueError, "NATIVE_HANDOFF_SUPPLIER_VIX_ORIGINAL_HASH"):
+                    self.reviewed_prepare(review_root, [reviewed, approved], **options)
+                self.assertFalse(self.dest.exists())
+
+                original.write_bytes(original_body)
+                receipt = self.reviewed_prepare(review_root, [reviewed, approved], **options)
+                self.assertEqual(receipt["source_manifest_sha256"], alternate.pin())
+                self.assertEqual(receipt["primary_unavailable_reason"], "NATIVE_HANDOFF_SUPPLIER_PUBLICATION_REQUIRED")
+                self.assertTrue((self.dest / "request.sha256").is_file())
+
+    def test_vix_timed_capture_requires_original_only_for_selected_capture(self):
+        review_root, primary, original = self.vix_timed_capture_candidate()
+        original.unlink()
+        with self.assertRaisesRegex(ValueError, "NATIVE_HANDOFF_SUPPLIER_VIX_ORIGINAL_MISSING"):
+            self.reviewed_prepare(review_root, [primary])
+        self.assertFalse(self.dest.exists())
+
+    def test_preserved_vix_legacy_proxy_keeps_legacy_availability_contract(self):
+        self.supplier_candidate()
+        # A legacy non-capture packet can retain a hash-bound Cboe history CSV.
+        # Native does not apply the new timed-capture observation rule to this packet.
+        raw = b"DATE,CLOSE\n2026-11-10,18\n"
+        original = self.source / handoff.producer.VIX_CAPTURE_ORIGINAL
+        original.parent.mkdir(parents=True)
+        original.write_bytes(raw)
+        lineage = json.loads((self.source / "source_lineage.json").read_bytes())
+        self.assertNotIn(handoff.producer.VIX_CAPTURE_LINEAGE_KEY, lineage)
+        vix, = (row for row in lineage["sources"] if row["name"] == "vix")
+        vix["source_sha256"] = digest(raw)
+        lineage_body = encoded(lineage)
+        self.replace("source_lineage", lineage_body)
+        for name in ("metrics", "context"):
+            table = handoff.market.clock.table(self.bodies[name])
+            table["source_sha256"] = digest(lineage_body)
+            self.replace(name, table.to_csv(index=False).encode())
+        receipt = self.run_prepare()
+        self.assertNotIn("supplier_review_sha256", receipt)
+        self.assertTrue((self.dest / "request.sha256").is_file())
+        original.unlink()
+        self.dest = self.root / "legacy-no-original"
+        self.run_prepare()
+        self.assertTrue((self.dest / "request.sha256").is_file())
+
+    def test_preserved_vix_cannot_be_ignored_when_its_manifest_or_outputs_are_missing(self):
+        pin = self.pin()
+        original = self.source / handoff.producer.VIX_CAPTURE_ORIGINAL
+        original.parent.mkdir(parents=True)
+        original.write_bytes(b"DATE,CLOSE\n2026-11-11,18\n")
+        manifest = self.source / "manifest.json"
+        saved_manifest = manifest.read_bytes()
+
+        def prepare():
+            handoff.prepare(self.source, pin, cutoff=NOW, output_dir=self.dest)
+
+        manifest.unlink()
+        with self.assertRaisesRegex(ValueError, "NATIVE_HANDOFF_SUPPLIER_LINEAGE"):
+            prepare()
+        manifest.write_bytes(saved_manifest)
+        for name, _, _ in handoff.FILES.values():
+            (self.source / name).unlink()
+        with self.assertRaisesRegex(ValueError, "NATIVE_HANDOFF_SUPPLIER_LINEAGE"):
+            prepare()
+        original.unlink()
+        with self.assertRaisesRegex(ValueError, "NATIVE_HANDOFF_OUTPUT_UNAVAILABLE"):
+            prepare()
+        self.assertFalse(self.dest.exists())
+
     def test_supplier_approval_binds_request_and_replays_through_existing_loader(self):
         root, candidate = self.supplier_candidate()
         receipt = self.reviewed_prepare(root, [candidate])

@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import argparse
 import csv
+from datetime import datetime, timezone
 import hashlib
 import io
 import json
@@ -19,7 +20,7 @@ import re
 import subprocess
 import sys
 from pathlib import Path
-from typing import Any, Mapping
+from typing import Any, Callable, Mapping
 
 import numpy as np
 import pandas as pd
@@ -38,6 +39,10 @@ from tools import build_run287_chameleon_macro_risk as risk_engine  # noqa: E402
 
 
 SCHEMA_VERSION = "run287-chameleon-macro-inputs-v1"
+VIX_CAPTURE_SCHEMA = "a4-cboe-vix-timed-capture-v1"
+VIX_CAPTURE_LINEAGE_KEY = "vix_timed_capture_sha256"
+VIX_CAPTURE_ORIGINAL = "raw/cboe/VIX.csv"
+CBOE_NUMERIC_CLOSE = r"[+-]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[eE][+-]?[0-9]+)?"
 DEFAULT_CONTRACT = ROOT / "docs" / "run287_chameleon_macro_inputs_contract.json"
 CANONICAL_CONTRACT_SEMANTIC_SHA256 = (
     "b2eada9dcb7e8ec9e46fbad06a2ef1477f79545778167f4d1a9a0ae7c08c7da2"
@@ -303,9 +308,19 @@ def normalize_fred(
     return result
 
 
-def normalize_cboe(raw: bytes, expected_symbol: str) -> pd.DataFrame:
+def normalize_cboe(raw: bytes, expected_symbol: str, *, strict_close: bool = False) -> pd.DataFrame:
     validate_csv_header_identity(raw, source="cboe", uppercase=True)
-    frame = pd.read_csv(io.BytesIO(raw))
+    if strict_close:
+        try:
+            header, *raw_rows = csv.reader(io.StringIO(raw.decode("utf-8-sig"), newline=""), strict=True)
+        except (UnicodeError, csv.Error) as exc:
+            raise InputContractError("cboe_invalid_csv_rows") from exc
+        rows = [row for row in raw_rows if row]
+        if any(len(row) != len(header) for row in rows):
+            raise InputContractError("cboe_invalid_csv_rows")
+        frame = pd.DataFrame(rows, columns=header)
+    else:
+        frame = pd.read_csv(io.BytesIO(raw))
     columns = {str(column).replace("\ufeff", "").strip().upper(): column for column in frame.columns}
     date_column = columns.get("DATE")
     value_candidates = [
@@ -318,8 +333,17 @@ def normalize_cboe(raw: bytes, expected_symbol: str) -> pd.DataFrame:
     close_column = value_candidates[0] if value_candidates else None
     if date_column is None or close_column is None:
         raise InputContractError("cboe_date_or_close_column_missing")
-    values = pd.to_numeric(frame[close_column], errors="coerce")
-    if (values.notna() & ~np.isfinite(values)).any():
+    close_cells = frame[close_column]
+    if strict_close:
+        close_cells = close_cells.astype("string").str.strip()
+        if not close_cells.str.fullmatch(CBOE_NUMERIC_CLOSE, na=False).all():
+            raise InputContractError("cboe_close_requires_positive_finite_number")
+    values = pd.to_numeric(close_cells, errors="coerce")
+    if strict_close:
+        numeric = values.to_numpy(dtype=float, na_value=np.nan)
+        if not (np.isfinite(numeric) & (numeric > 0)).all():
+            raise InputContractError("cboe_close_requires_positive_finite_number")
+    elif (values.notna() & ~np.isfinite(values)).any():
         raise InputContractError("cboe_non_finite_value")
     output = pd.DataFrame(
         {
@@ -332,6 +356,17 @@ def normalize_cboe(raw: bytes, expected_symbol: str) -> pd.DataFrame:
         }
     ).dropna(subset=["date", "value"])
     return output.sort_values("date").reset_index(drop=True)
+
+
+def matches_vix_capture_close(raw: bytes, session: pd.Timestamp, proxy_close: float) -> bool:
+    try:
+        observations = normalize_cboe(raw, "VIX", strict_close=True)
+    except InputContractError:
+        return False
+    if observations.empty:
+        return False
+    last = observations.iloc[-1]
+    return last["date"] == session and float(last["value"]) == proxy_close
 
 
 def validate_csv_header_identity(
@@ -404,6 +439,7 @@ def copy_or_fetch(
     destination: Path,
     allow_network: bool,
     timeout_seconds: int,
+    on_received: Callable[[datetime], None] | None = None,
 ) -> tuple[bytes | None, str]:
     if fixture is not None and fixture.is_file():
         raw = fixture.read_bytes()
@@ -419,6 +455,8 @@ def copy_or_fetch(
     )
     response.raise_for_status()
     raw = response.content
+    if on_received is not None and response.status_code == 200 and raw:
+        on_received(datetime.now(timezone.utc))
     destination.parent.mkdir(parents=True, exist_ok=True)
     destination.write_bytes(raw)
     return raw, "official_network_download"
@@ -996,6 +1034,7 @@ def build(args: argparse.Namespace) -> dict[str, Any]:
                     )
                 )
 
+        vix_capture_lineage: dict[str, Any] = {}
         for symbol, url in contract["cboe"].items():
             fixture = (
                 source_bundle / "cboe" / f"{symbol}.csv"
@@ -1004,6 +1043,10 @@ def build(args: argparse.Namespace) -> dict[str, Any]:
             )
             destination = raw_dir / "cboe" / f"{symbol}.csv"
             key = symbol.lower()
+            fresh_vix = symbol == "VIX" and args.allow_network and (fixture is None or not fixture.is_file())
+            received: list[datetime] = []
+            if fresh_vix:
+                vix_capture_lineage[VIX_CAPTURE_LINEAGE_KEY] = None
             try:
                 raw, mode = copy_or_fetch(
                     fixture=fixture,
@@ -1011,6 +1054,7 @@ def build(args: argparse.Namespace) -> dict[str, Any]:
                     destination=destination,
                     allow_network=bool(args.allow_network),
                     timeout_seconds=int(args.http_timeout_seconds),
+                    on_received=received.append if fresh_vix else None,
                 )
                 if raw is None:
                     source_rows.append(
@@ -1027,6 +1071,21 @@ def build(args: argparse.Namespace) -> dict[str, Any]:
                 raw_sha = bind_raw_copy(raw, destination, consumed_inputs)
                 observations = normalize_cboe(raw, symbol)
                 series = observations.set_index("date")["value"]
+                if received and requested_as_of == resolved_as_of and not series.empty and series.index[-1] == resolved_as_of:
+                    market_close = calendar_map.loc[resolved_as_of, "decision_time_utc"] - pd.Timedelta(
+                        minutes=contract["history"]["decision_delay_after_xnys_close_minutes"]
+                    )
+                    if received[0] >= market_close and matches_vix_capture_close(raw, resolved_as_of, series.iloc[-1]):
+                        evidence_path = output_dir / "vix_timed_capture.json"
+                        write_json(evidence_path, {
+                            "schema": VIX_CAPTURE_SCHEMA,
+                            "original_sha256": raw_sha,
+                            "observation_date": resolved_as_of.date().isoformat(),
+                            "body_received_at_utc": received[0].isoformat(),
+                        })
+                        evidence_sha = sha256_file(evidence_path)
+                        record_consumed_input(consumed_inputs, evidence_path, evidence_sha)
+                        vix_capture_lineage[VIX_CAPTURE_LINEAGE_KEY] = evidence_sha
                 aligned[key] = daily_aligned(calendar, series)
                 source_rows.append(
                     source_record(
@@ -1240,6 +1299,7 @@ def build(args: argparse.Namespace) -> dict[str, Any]:
             "truth_class": "FREE_PROXY",
             "historical_ab_allowed": False,
             "sources": source_rows,
+            **vix_capture_lineage,
             "consumed_external_inputs": [
                 {"path": path, "sha256": digest}
                 for path, digest in sorted(consumed_inputs.items())
