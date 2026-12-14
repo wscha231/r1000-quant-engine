@@ -1,5 +1,13 @@
 # Agent Shared Lessons Ledger
 
+### 2026-12-14 — Keep a benchmark warmup separate from a spent supplement
+
+- A complete 252-session benchmark archive can still omit the earlier warmup.
+  Bind a separate fixed SIP window and its mapping asof, independently count
+  the exact sessions per basis, and reserve a new one-shot grant. Archived
+  identity can anchor the current asset comparison without transferring the
+  previous grant or establishing historical PIT eligibility.
+
 ### 2026-12-14 — Bind the VIX response clock to the reviewed body
 
 - The calendar decision time on a FREE_PROXY row does not establish when

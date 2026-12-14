@@ -20,6 +20,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from tools import alpaca_sip_managed_refresh as runtime
 from tools import alpaca_sip_benchmark_repair as repair
+from tools import alpaca_sip_qqq_warmup as warmup
 
 
 cap = runtime.capture
@@ -2148,6 +2149,297 @@ class BenchmarkRepairTests(unittest.TestCase):
         self.assertEqual(set(workflow["permissions"].values()), {"read"})
         self.assertEqual(set(repair.FOLDERS.values()), {
             "a1-benchmark-repair-20261209-data", "a1-benchmark-repair-20261209-journal"})
+
+
+class QQQWarmupTests(unittest.TestCase):
+    def setUp(self):
+        stack = self.enterContext(ExitStack())
+        stack.enter_context(patch.object(socket, "create_connection", side_effect=AssertionError("network")))
+        stack.enter_context(patch.object(runtime.subprocess, "run", side_effect=AssertionError("child")))
+        stack.enter_context(patch.object(cap.time, "sleep", return_value=None))
+        self.temp = Path(stack.enter_context(tempfile.TemporaryDirectory()))
+        self.now = runtime.campaign.utc("2026-12-14T10:00:00Z")
+        self.args = SimpleNamespace(
+            policy=runtime.ROOT / "data_static/a1_ohlcv_managed_v1.json",
+            inventory=runtime.ROOT / "data_static/a1_ohlcv_inventory_v1.json",
+            meter=self.temp / "new" / "meter.json", output=self.temp / "new" / "result.json", authorize_only=False,
+        )
+        self.drive = MemoryDrive(None)
+        self.data, self.journal, self.evidence = "fixture-data-123", "fixture-journal-123", "fixture-evidence-123"
+        self.prior_data, self.prior_journal = "fixture-prior-data-123", "fixture-prior-journal-123"
+        normal_check = self.drive.check
+
+        def check(fid, parent=None, folder=False):
+            if fid in {self.prior_data, self.prior_journal} and parent == self.drive.root_id:
+                self.drive.cost()
+                return
+            normal_check(fid, parent, folder)
+
+        self.drive.check = check
+        names = dict(zip((self.data, self.journal), warmup.FOLDERS.values()))
+        self.drive.get = lambda path, query: dict(id=path.split("/")[-1], name=names[path.split("/")[-1]])
+        self.drive_access = []
+        self.opener = Opener()
+        self.inventory_sha, self.policy_sha = (runtime.managed.load(p)[1] for p in
+                                               (self.args.inventory, self.args.policy))
+        credential = runtime.digest(b"fixture-key\0fixture-secret")
+        history = runtime.sha([])
+        usage = {k: 2 * v for k, v in repair.full_reservation().items()}
+        source = self.drive.seed(self.evidence, b'{"fixture_reviewed":true}\n')
+        rights = self.drive.seed(self.evidence, runtime.encoded(dict(
+            schema="a1-reviewed-account-rights-v1", credential_binding=credential,
+            purpose="PRIVATE_NONCOMMERCIAL_RESEARCH", provider="alpaca", historical_sip_allowed=True,
+            private_retention_allowed=True, source_documents=[source])))
+        opening = self.drive.seed(self.evidence, runtime.encoded(dict(
+            schema="a1-managed-opening-accounting-v1", opening_usage=usage, credential_binding=credential,
+            source_history_sha256=history, original_campaigns_unchanged=True, unresolved_costs_reserved=True,
+            source_documents=[source])))
+        bootstrap = self.drive.seed(self.evidence, runtime.encoded(dict(
+            schema="a1-managed-reuse-bootstrap-v1", inventory_sha256=self.inventory_sha, opening_usage=usage,
+            opening_evidence_sha256=opening["sha256"], groups=[])))
+        asset_raw = runtime.encoded(asset("QQQ"))
+        prior_control = "a" * 64
+        manifest = dict(schema=repair.SCHEMA, ticker="QQQ", source=cap.SOURCE, source_sha=warmup.PRIOR_HEAD,
+                        control_sha256=prior_control, assets=[dict(
+                            symbol="QQQ", url="https://paper-api.alpaca.markets/v2/assets/QQQ",
+                            collected_at_utc="2026-12-14T03:10:00Z", http_status=200,
+                            response_utf8=asset_raw.decode(), sha256=runtime.digest(asset_raw))])
+        prior_pack = self.drive.seed(self.prior_data, cap.zip_bytes({"capture.json": runtime.encoded(manifest)}), ".zip")
+        prior_ref = self.drive.seed(self.prior_journal, runtime.encoded(dict(
+            schema=repair.SCHEMA, session="2026-12-09", rows=498, state="COMPLETE", run_id=warmup.PRIOR_RUN,
+            run_attempt=1, source_sha=warmup.PRIOR_HEAD, control_sha256=prior_control,
+            groups={"QQQ": dict(raw=prior_pack)})))
+        stack.enter_context(patch.object(warmup, "PRIOR_CHECKPOINT", prior_ref["sha256"]))
+        self.control = dict(
+            schema=runtime.SCHEMA, repository=runtime.REPO, task_key=warmup.TASK,
+            not_before="2026-12-14T09:54:00Z", expires_at="2026-12-14T12:00:00Z",
+            inventory_sha256=self.inventory_sha, policy_sha256=self.policy_sha, max_runs=1, max_symbols_per_run=1,
+            max_active_seconds_per_run=4800, authorized_tickers=["QQQ"], execution_tickers=["QQQ"], backfill_tickers=[],
+            private_noncommercial=True, supplier_rights_verified=True, source_admission=False,
+            private_root_folder_id=self.drive.root_id, private_data_folder_id=self.data,
+            journal_folder_id=self.journal, evidence_folder_id=self.evidence, rights_ref=rights,
+            credential_binding=credential, owner_sha256=runtime.digest(self.drive.owner.encode()),
+            bootstrap_ref=bootstrap, opening_evidence_ref=opening, opening_evidence_sha256=opening["sha256"],
+            source_history_sha256=history, opening_usage=usage, per_run_allowance=dict(warmup.CAPS),
+            cumulative_ceiling={k: usage[k] + v for k, v in warmup.RESERVATION.items()},
+            approval_reference=runtime.managed.A0 + "#issuecomment-100",
+            deployment=dict(pull_request=888, reviewed_head="4" * 40, merge_sha="5" * 40),
+            code_pins={p: runtime.digest((runtime.ROOT / p).read_bytes().replace(b"\r\n", b"\n"))
+                       for p in runtime.PIN_PATHS + warmup.EXTRA_PINS},
+            qqq_warmup=dict(schema=warmup.SCHEMA, window=warmup.scope(), expected_id=asset("QQQ")["id"],
+                            prior_checkpoint_ref=prior_ref, prior_journal_folder_id=self.prior_journal,
+                            prior_data_folder_id=self.prior_data, additional_cost_usd=0),
+        )
+        self.active = dict(id=123, display_title=warmup.RUN_NAME, event="workflow_dispatch",
+                           head_branch="master", head_sha="2" * 40, status="in_progress",
+                           run_attempt=1, created_at="2026-12-14T09:59:00Z")
+        self.attempts, self.daily, self.prior = [self.active], [], [
+            dict(id=rid, head_sha=head, conclusion=result, event="workflow_dispatch",
+                 head_branch="master", run_attempt=1, status="completed")
+            for rid, head, result in ((repair.FAILED_RUN, repair.FAILED_HEAD, "failure"),
+                                      (warmup.PRIOR_RUN, warmup.PRIOR_HEAD, "success"))
+        ]
+        self.approved_override = None
+        self.env = stack.enter_context(patch.dict("os.environ", dict(
+            ALPACA_API_KEY="fixture-key", ALPACA_API_SECRET="fixture-secret", GITHUB_REPOSITORY=runtime.REPO,
+            GITHUB_REF="refs/heads/master", GITHUB_WORKFLOW_REF=f"{runtime.REPO}/{warmup.WORKFLOW_PATH}@refs/heads/master",
+            GITHUB_EVENT_NAME="workflow_dispatch", GITHUB_RUN_ATTEMPT="1", GITHUB_RUN_ID="123",
+            GITHUB_SHA=self.active["head_sha"], A1_MANAGED_OHLCV_ENABLED="true"), clear=True))
+
+    def github(self, path):
+        path = path.split("?")[0]
+        if path.endswith("/pulls/888"):
+            return dict(merged=True, base=dict(ref="master"), head=dict(sha="4" * 40),
+                        merge_commit_sha="5" * 40, merged_at="2026-12-14T09:50:00Z")
+        if path.endswith("/branches/master"):
+            return dict(protected=True, commit=dict(sha="2" * 40))
+        if "/compare/" in path:
+            return dict(status="ahead", merge_base_commit=dict(sha="5" * 40))
+        if path.endswith("/issues/comments/100"):
+            grant = dict(control_sha256=self.approved_override or self.sha,
+                         rights_sha256=self.control["rights_ref"]["sha256"],
+                         opening_evidence_sha256=self.control["opening_evidence_sha256"],
+                         expires_at=self.control["expires_at"], private_retention_reviewed=True,
+                         historical_sip_reviewed=True, standing_budget_approved=True)
+            stamp = "2026-12-14T09:57:00Z"
+            return dict(id=100, author_association="OWNER", user=dict(type="User"),
+                        issue_url=f"https://api.github.com/repos/{runtime.REPO}/issues/448",
+                        created_at=stamp, updated_at=stamp, body=runtime.TAG + runtime.encoded(grant).decode())
+        for workflow, rows in ((warmup.WORKFLOW, self.attempts), (repair.WORKFLOW, self.prior),
+                               (runtime.WORKFLOW, self.daily), (runtime.campaign.WORKFLOW, [])):
+            if path.endswith(f"/actions/workflows/{workflow}/runs"):
+                return dict(workflow_runs=rows, total_count=len(rows))
+        self.fail("unrecognized metadata route")
+
+    def drive_factory(self, folder, temp, *, meter):
+        self.assertEqual(folder, self.drive.root_id)
+        self.drive_access.append(folder)
+        self.drive.meter = meter
+        return self.drive
+
+    def launch(self):
+        self.sha = warmup.control_digest(self.control)
+        with patch.dict("os.environ", {warmup.CONTROL_ENV: runtime.encoded(self.control).decode(),
+                                       warmup.INPUT_ENV: self.sha}):
+            return warmup.run(
+                self.args, gh=self.github, drive_factory=self.drive_factory, clock=lambda: self.now,
+                meter_factory=lambda *a, **kw: runtime.campaign.RuntimeMeter(*a, **kw, opener=self.opener))
+
+    def by_hash(self, sha):
+        fid, = [f for f, b in self.drive.objects.items() if runtime.digest(b) == sha]
+        return dict(file_id=fid, bytes=len(self.drive.objects[fid]), sha256=sha)
+
+    def test_exact_grid_meter_and_independent_readback(self):
+        self.args.authorize_only = True
+        self.assertEqual(self.launch()["status"], "QQQ_WARMUP_PREFLIGHT_VERIFIED")
+        self.assertEqual((self.opener.urls, self.drive_access), ([], []))
+        self.args.authorize_only = False
+        result = self.launch()
+        self.assertEqual(result["rows"], 98)
+        self.assertEqual(result["measured_usage"]["provider_gets"], 3)
+        self.assertTrue(result["readback_verified"])
+        current, *prices = list(map(urlsplit, self.opener.urls))
+        self.assertEqual((current.netloc, current.path), ("paper-api.alpaca.markets", "/v2/assets/QQQ"))
+        for request, basis in zip(prices, warmup.BASES):
+            self.assertEqual(parse_qs(request.query), {k: [v] for k, v in
+                                                       repair.wire_query(warmup.WINDOW, basis).items()})
+            self.assertEqual(parse_qs(request.query)["asof"], ["2026-12-09"])
+            self.assertEqual(parse_qs(request.query)["end"], ["2025-12-08T23:59:59Z"])
+        # A reader uses a separate, independently metered read-only Drive session.
+        self.drive.meter = runtime.campaign.RuntimeMeter(warmup.CAPS, self.temp / "reader.json",
+            (self.now + timedelta(seconds=120)).isoformat(), dict(parent_checkpoint_sha256=None, examined_before=0),
+            clock=lambda: self.now, opener=self.opener)
+        ref = self.by_hash(result["checkpoint_sha256"])
+        meter = self.args.meter.read_bytes()
+        rows = warmup.read_complete(self.drive, self.control, self.sha, ref, meter, result["final_meter_sha256"],
+                                    clock=lambda: self.now)
+        days = {r["date"] for r in rows}
+        self.assertEqual((len(rows), len(days), min(days), max(days)), (98, 49, "2025-09-30", "2025-12-08"))
+        self.assertNotIn("2025-11-27", days)
+        self.assertIn("2025-11-28", days)
+        self.assertEqual({(r["date"], r["adjustment"]) for r in rows}, {(d, b) for d in days for b in warmup.BASES})
+        self.assertFalse(result["source_admission"])
+        with self.assertRaisesRegex(runtime.Refused, "QQQ_WARMUP_METER_HASH"):
+            warmup.read_complete(self.drive, self.control, self.sha, ref, meter + b" ", result["final_meter_sha256"])
+
+    def test_exact_scope_and_new_owner_grant(self):
+        for field, value in (("symbol", "SPY"), ("asof", "2025-12-08"), ("end_exclusive", "2025-12-10"),
+                             ("start", "2025-10-01"), ("sessions", 50)):
+            with self.subTest(field=field), patch.dict(self.control["qqq_warmup"]["window"], {field: value}):
+                with self.assertRaisesRegex(runtime.Refused, "QQQ_WARMUP_SCOPE"):
+                    self.launch()
+        self.approved_override = "0d069cfb3f66a309655cf07bae7acc9f45b4b3c91e705d9ed3564c28a116502a"
+        with self.assertRaisesRegex(runtime.Refused, "MANAGED_OWNER_SCOPE"):
+            self.launch()
+        self.assertEqual((self.opener.urls, self.drive_access), ([], []))
+
+    def test_revocation_route_and_lifetime_attempt_fence(self):
+        from os import environ
+        for value in ("", "false"):
+            with patch.dict(environ, {"A1_MANAGED_OHLCV_ENABLED": value}):
+                with self.assertRaisesRegex(runtime.Refused, "DISABLED"):
+                    self.launch()
+        for field, value in (("GITHUB_RUN_ATTEMPT", "2"), ("GITHUB_EVENT_NAME", "schedule"),
+                             ("GITHUB_WORKFLOW_REF", f"{runtime.REPO}/{repair.WORKFLOW_PATH}@refs/heads/master")):
+            with patch.dict(environ, {field: value}):
+                with self.assertRaisesRegex(runtime.Refused, "QQQ_WARMUP_WORKER"):
+                    self.launch()
+        self.attempts.append(dict(self.active, id=124, head_branch="other"))
+        with self.assertRaisesRegex(runtime.Refused, "QQQ_WARMUP_ALREADY_ATTEMPTED"):
+            self.launch()
+        self.assertEqual((self.opener.urls, self.drive_access), ([], []))
+
+    def test_carry_both_reservations_and_reject_active_writers(self):
+        with patch.dict(self.control["opening_usage"], {"dispatches": 1}):
+            with self.assertRaisesRegex(runtime.Refused, "QQQ_WARMUP_BUDGET"):
+                self.launch()
+        self.daily.append(dict(status="queued"))
+        with self.assertRaisesRegex(runtime.Refused, "QQQ_WARMUP_DAILY_ACTIVE"):
+            self.launch()
+        self.daily.clear()
+        self.prior[0]["run_attempt"] = 2
+        with self.assertRaisesRegex(runtime.Refused, "QQQ_WARMUP_PRIOR_HISTORY"):
+            self.launch()
+        self.assertEqual((self.opener.urls, self.drive_access), ([], []))
+
+    def test_prior_archive_hash_and_current_identity_are_required(self):
+        ref = self.control["qqq_warmup"]["prior_checkpoint_ref"]
+        prior = self.drive.objects[ref["file_id"]]
+        self.drive.objects[ref["file_id"]] = b" " * len(prior)
+        with self.assertRaisesRegex(runtime.Refused, "MANAGED_OBJECT_HASH"):
+            self.launch()
+        self.assertEqual(self.opener.urls, [])
+        self.args.meter.unlink()
+        self.drive.objects[ref["file_id"]] = prior
+        self.opener.asset_ids["QQQ"] = "00000000-0000-0000-0000-000000000003"
+        with self.assertRaisesRegex(runtime.Refused, "BENCHMARK_REPAIR_IDS"):
+            self.launch()
+        self.assertEqual(len(self.opener.urls), 1)
+        meter = runtime.decode(self.args.meter.read_bytes())
+        self.assertEqual((meter["status"], meter["usage"]["provider_gets"]), ("BLOCKED", 1))
+
+    def test_provider_pagination_stops_before_split(self):
+        real_open = self.opener.open
+
+        def paginated(request, **kwargs):
+            reply = real_open(request, **kwargs)
+            if "/bars?" in request.full_url:
+                body = runtime.decode(reply.body)
+                body["next_page_token"] = "unexpected"
+                reply.body = runtime.encoded(body)
+            return reply
+
+        self.opener.open = paginated
+        with self.assertRaisesRegex(runtime.Refused, "BENCHMARK_REPAIR_PAGINATION"):
+            self.launch()
+        self.assertEqual(len(self.opener.urls), 2)
+        self.assertEqual(runtime.decode(self.args.meter.read_bytes())["usage"]["provider_gets"], 2)
+
+    def test_reader_rejects_rehashed_grid_and_clock_changes(self):
+        result = self.launch()
+        raw = self.drive.objects[self.by_hash(result["pack_sha256"])["file_id"]]
+        with zipfile.ZipFile(io.BytesIO(raw)) as z:
+            members = {name: z.read(name) for name in z.namelist()}
+        original = runtime.decode(members["capture.json"])
+        packet = {k: original[k] for k in ("schema", "run_id", "run_attempt", "source_sha", "control_sha256", "window")}
+        for mutation, reason in (("clock", "QQQ_WARMUP_CLOCK_ORDER"), ("asof", "QQQ_WARMUP_PAGE"),
+                                 ("missing_day", "BENCHMARK_REPAIR_GRID")):
+            with self.subTest(mutation=mutation):
+                manifest, pack = deepcopy(original), dict(members)
+                page = manifest["pages"]["raw"]
+                if mutation == "clock":
+                    page["received_at_utc"] = "2026-12-14T09:59:59Z"
+                elif mutation == "asof":
+                    page["request"]["asof"] = "2025-12-08"
+                else:
+                    old = page["sha256"] + ".json"
+                    body = runtime.decode(pack[old])
+                    body["bars"]["QQQ"].pop()
+                    changed = runtime.encoded(body)
+                    page.update(sha256=runtime.digest(changed), bytes=len(changed))
+                    pack[page["sha256"] + ".json"] = changed
+                    if manifest["pages"]["split"]["sha256"] + ".json" != old:
+                        del pack[old]
+                pack["capture.json"] = runtime.encoded(manifest)
+                with self.assertRaisesRegex(runtime.Refused, reason):
+                    warmup.read_pack(cap.zip_bytes(pack), self.control, packet, self.now, self.now)
+
+    def test_workflow_is_manual_and_only_capture_has_credentials(self):
+        import yaml
+        workflow = yaml.safe_load((runtime.ROOT / warmup.WORKFLOW_PATH).read_text(encoding="utf-8"))
+        self.assertEqual(set(workflow[True]), {"workflow_dispatch"})
+        jobs = workflow["jobs"]
+        self.assertEqual(set(jobs), {"authorize", "capture"})
+        self.assertEqual(jobs["capture"]["needs"], "authorize")
+        self.assertEqual(jobs["capture"]["concurrency"]["group"], "a1-private-research-single-writer")
+        for name, job in jobs.items():
+            self.assertIn("vars.A1_MANAGED_OHLCV_ENABLED == 'true'", job["if"])
+            worker = next(step for step in job["steps"] if "tools.alpaca_sip_qqq_warmup" in step.get("run", ""))
+            self.assertIn(warmup.CONTROL_ENV, worker["env"])
+            self.assertNotIn("A1_MANAGED_BENCHMARK_REPAIR_CONTROL", worker["env"])
+            self.assertEqual("ALPACA_API_KEY" in worker["env"], name == "capture")
+            self.assertEqual("MACRO_DRIVE_CONFIG" in worker["env"], name == "capture")
+
 
 
 def load_tests(loader, standard_tests, pattern):
