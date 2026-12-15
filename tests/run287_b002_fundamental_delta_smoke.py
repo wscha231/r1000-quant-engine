@@ -2251,7 +2251,11 @@ class NativeFinancialContextTests(unittest.TestCase):
         self.assertTrue(pd.isna(mixed.op_income_ttm.iloc[2]))
         late = panel.copy()
         late.loc[1:, "period"] = pd.Timestamp("2024-09-30")
-        self.assertTrue(p.asof_join_fundamentals(request, late).op_income_ttm.iloc[1:].isna().all())
+        joined = p.asof_join_fundamentals(request, late).iloc[1:]
+        self.assertTrue(joined.fund_ttm_fallback_used.eq(0.).all())
+        older = joined.period.eq(pd.Timestamp("2024-09-30"))
+        self.assertTrue(joined.loc[older, "op_income_ttm"].isna().all())
+        self.assertTrue(joined.loc[~older, "accepted"].eq(dates[0]).all())
 
     def test_simultaneous_fiscal_sources_and_amounts_are_order_independent(self):
         import io
@@ -2328,6 +2332,33 @@ class NativeFinancialContextTests(unittest.TestCase):
                 results.append(got)
             pd.testing.assert_frame_equal(*results)
         self.assertEqual(p.asof_join_fundamentals(ask, raw).op_income_ttm.tolist(), [12., 12., 16., 16.])
+
+    def test_monthly_native_parquet_struct_duplicates_compare_by_content(self):
+        import io
+        import r1000_pipeline as p
+        day = pd.Timestamp("2025-04-10")
+        ask = pd.DataFrame(dict(cik10=["0000000001"], rebalance_date=[day]))
+        def filing(segment):
+            raw = pd.DataFrame([dict(cik="0000000001", period=pd.Timestamp("2025-03-31"),
+                accepted=day, field_name="assets", value=100.,
+                context_dimensions={"BusinessSegmentsAxis": segment})])
+            return p.pivot_companyfacts_fields(raw, "value").assign(
+                accepted=day, source="companyfacts", financial_metadata_version="native-unit-fiscal-v1")
+        first = filing("Consolidated")
+        for other, conflict in [(first, False), (filing("Other"), True)]:
+            pair = pd.concat([first, other], ignore_index=True)
+            pair["evidence"] = [{"tags": ["X", "Y"], "unit": "USD"},
+                                {"unit": "USD", "tags": ["X", "Y"]}]
+            frame = pd.read_parquet(io.BytesIO(pair.to_parquet(index=False)))
+            for rows in (frame, frame.iloc[::-1]):
+                got = p.asof_join_fundamentals(ask, rows)
+                if conflict:
+                    self.assertTrue(pd.isna(got.assets.iat[0]))
+                    self.assertEqual(got.audit_status.iat[0], "CONFLICT")
+                else:
+                    self.assertEqual(got.assets.iat[0], 100.)
+                    self.assertEqual(got.assets_context_dimensions.iat[0], {"BusinessSegmentsAxis": "Consolidated"})
+        self.assertNotEqual(p._monthly_cell_key({"a": [1, 2]}), p._monthly_cell_key({"a": [2, 1]}))
 
     def test_legacy_ttm_numerical_completeness_keeps_age_bounded_fallback_unverified(self):
         import r1000_features as f

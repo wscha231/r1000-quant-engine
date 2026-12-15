@@ -1624,7 +1624,7 @@ def reuse_fingerprint(cfg: EngineConfig, scope: str) -> str:
         "engine_version": ENGINE_REUSE_VERSION,
         "macro_feature_policy": MACRO_FEATURE_PREFIX_POLICY,
         "snapshot_policy": "separate-coverage-before-factors-v1",
-        "monthly_ttm_policy": "audit-and-source-bound-v3",
+        "monthly_ttm_policy": "audit-and-source-bound-v4",
         "scope": str(scope),
         "config": cfg_dict,
     }
@@ -7727,6 +7727,27 @@ def _monthly_source_label(values: pd.Series) -> pd.Series:
     return text.mask(unknown | ~values.map(lambda x: isinstance(x, str)))
 
 
+def _monthly_cell_key(value: object) -> object:
+    """Compare cached Parquet structs and lists without stringifying evidence."""
+    if isinstance(value, Mapping):
+        return ("mapping", frozenset((_monthly_cell_key(k), _monthly_cell_key(v))
+                                     for k, v in value.items()))
+    if isinstance(value, np.ndarray):
+        value = value.tolist()
+    if isinstance(value, (tuple, list)):
+        return ("sequence", tuple(_monthly_cell_key(item) for item in value))
+    if isinstance(value, np.generic):
+        value = value.item()
+    if pd.api.types.is_scalar(value) and pd.isna(value):
+        return ("null",)
+    try:
+        hash(value)
+    except TypeError:
+        # An unsupported payload must not certify two filings as identical.
+        return object()
+    return (type(value), value)
+
+
 def _monthly_ttm_history(panel: pd.DataFrame) -> pd.DataFrame:
     """Resolve issuer/acceptance collisions before choosing rows or donors."""
     panel = panel.sort_values(["cik", "accepted", "period"], kind="stable",
@@ -7744,7 +7765,7 @@ def _monthly_ttm_history(panel: pd.DataFrame) -> pd.DataFrame:
         # Multiple comparative periods can legitimately arrive together.
         # Different sources or conflicting versions of a single period cannot
         # be ranked by physical row order. Quarantine the whole release.
-        for field in [*labels.values(), native, status]:
+        for field in [*labels.values(), native, status.map(_monthly_cell_key)]:
             refused |= field.groupby(keys, dropna=False).transform("nunique", dropna=False).gt(1)
         same = ["cik", "accepted", "period"]
         repeated = panel.duplicated(same, keep=False)
@@ -7753,8 +7774,11 @@ def _monthly_ttm_history(panel: pd.DataFrame) -> pd.DataFrame:
             # costs and new derived columns can contradict an identical TTM.
             fields = [c for c in panel if c not in same]
             if fields:
-                counts = panel.loc[repeated].groupby(same, dropna=False)[fields].transform(
-                    "nunique", dropna=False)
+                payload = panel.loc[repeated, fields].copy()
+                for col in payload.select_dtypes(include="object"):
+                    payload[col] = payload[col].map(_monthly_cell_key)
+                counts = payload.groupby([panel.loc[repeated, c] for c in same],
+                                         dropna=False).transform("nunique", dropna=False)
                 refused.loc[repeated] |= counts.gt(1).any(axis=1)
         refused = refused.groupby(keys, dropna=False).transform("any")
     if refused.any():
@@ -7808,6 +7832,11 @@ def asof_join_fundamentals(
     panel["cik"] = normalize_cik_series(panel["cik"], index=panel.index)
     panel["accepted"] = pd.to_datetime(panel["accepted"], errors="coerce")
     panel["period"] = datetime_series_or_default(panel, "period")
+    # Parquet may read the filing clock at millisecond resolution while
+    # the request uses nanoseconds. Widen without rounding either cutoff.
+    if d["rebalance_date"].dtype != panel["accepted"].dtype:
+        d["rebalance_date"] = d["rebalance_date"].dt.as_unit("ns")
+        panel["accepted"] = panel["accepted"].dt.as_unit("ns")
     panel = _monthly_ttm_history(panel)
     ttm_fallback_cols = [c for c in FUND_TTM_FALLBACK_COLUMNS if c in panel.columns]
     ttm_meta_cols = [
