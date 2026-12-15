@@ -2300,6 +2300,35 @@ class NativeFinancialContextTests(unittest.TestCase):
             self.assertEqual(row.fund_ttm_fallback_source_status, "UNVERIFIED")
             self.assertEqual(row.fund_ttm_ready, 0.)
 
+    def test_monthly_release_conflict_extends_beyond_fallback_fields(self):
+        import io
+        import r1000_pipeline as p
+        days = pd.to_datetime(["2025-04-10", "2025-04-10", "2025-04-16", "2025-04-21", "2025-04-30"])
+        ask = pd.DataFrame(dict(cik10="0000000001", rebalance_date=days[1:]))
+        raw = pd.DataFrame(dict(cik="0000000001", accepted=days, source="fsds",
+            period=pd.Timestamp("2025-03-31"), op_income_ttm=[12., 12., np.nan, 16., np.nan],
+            cost_of_revenue_ttm=[60., 60., np.nan, 55., np.nan],
+            assets=[100., 100., np.nan, 150., np.nan], fund_ttm_ready=[1., 1., 0., 1., 0.],
+            fund_ttm_ready_raw=[1., 1., 0., 1., 0.], new_ratio=[0.2, 0.2, np.nan, 0.3, np.nan]))
+        for field, other in [("cost_of_revenue_ttm", 70.), ("assets", 200.),
+                             ("new_ratio", np.nan), ("source", "other"), ("fund_ttm_ready_raw", 0.)]:
+            panel = raw.copy()
+            panel.loc[1, field] = other
+            results = []
+            for rows in (panel, panel.iloc[::-1]):
+                view = p.project_feature_store_frame(rows, list(rows))
+                restored = pd.read_parquet(io.BytesIO(view.to_parquet(index=False)))
+                got = p.asof_join_fundamentals(ask, restored)
+                self.assertEqual(got.audit_status.iloc[0], "CONFLICT")
+                for key in ("op_income_ttm", "cost_of_revenue_ttm", "assets", "new_ratio"):
+                    self.assertTrue(got[key].iloc[:2].isna().all(), (field, key))
+                self.assertEqual(got.fund_ttm_ready_raw.iloc[0], 0.)
+                self.assertEqual(got.fund_ttm_fallback_used.tolist(), [0., 0., 0., 1.])
+                self.assertEqual(got.op_income_ttm.iloc[2:].tolist(), [16., 16.])
+                results.append(got)
+            pd.testing.assert_frame_equal(*results)
+        self.assertEqual(p.asof_join_fundamentals(ask, raw).op_income_ttm.tolist(), [12., 12., 16., 16.])
+
     def test_legacy_ttm_numerical_completeness_keeps_age_bounded_fallback_unverified(self):
         import r1000_features as f
         import r1000_pipeline as p

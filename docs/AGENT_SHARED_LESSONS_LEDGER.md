@@ -13238,3 +13238,4 @@ round-trip precision for the as-traded path.
 
 - Monthly legacy TTM fallback. Replaying isolated refused rows misses resurrection by a previous complete panel. Test donor and recipient source continuity, refusal, same-time ties, intervening gaps, verified direct recovery and cache round trips. Do not infer historical model use from this diagnostic.
 - Same-clock collisions must be resolved before both monthly selection and fallback source segmentation. Test reversed cached rows, impossible period clocks, contradictory audited amounts and source sentinels.
+- A fallback allowlist is insufficient for filing identity. Test cost-only, assets-only and newly added field conflicts after persistence. Quarantine the complete release before it reaches factors or subsequent gap filling. Treat a date-only filing clock as unverified until delivery and cutoff are bound.

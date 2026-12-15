@@ -1624,7 +1624,7 @@ def reuse_fingerprint(cfg: EngineConfig, scope: str) -> str:
         "engine_version": ENGINE_REUSE_VERSION,
         "macro_feature_policy": MACRO_FEATURE_PREFIX_POLICY,
         "snapshot_policy": "separate-coverage-before-factors-v1",
-        "monthly_ttm_policy": "audit-and-source-bound-v2",
+        "monthly_ttm_policy": "audit-and-source-bound-v3",
         "scope": str(scope),
         "config": cfg_dict,
     }
@@ -7749,17 +7749,21 @@ def _monthly_ttm_history(panel: pd.DataFrame) -> pd.DataFrame:
         same = ["cik", "accepted", "period"]
         repeated = panel.duplicated(same, keep=False)
         if repeated.any():
-            fields = [c for c in [*FUND_TTM_FALLBACK_COLUMNS, "fund_ttm_numerically_complete",
-                                  "fund_ttm_ready"] if c in panel]
+            # A donor represents the entire statement. Balance-sheet fields,
+            # costs and new derived columns can contradict an identical TTM.
+            fields = [c for c in panel if c not in same]
             if fields:
                 counts = panel.loc[repeated].groupby(same, dropna=False)[fields].transform(
                     "nunique", dropna=False)
                 refused.loc[repeated] |= counts.gt(1).any(axis=1)
         refused = refused.groupby(keys, dropna=False).transform("any")
     if refused.any():
-        affected = [c for c in FUND_TTM_FALLBACK_COLUMNS if c in panel]
-        panel.loc[refused, affected] = np.nan
-        panel["audit_status"] = status.astype(object).where(~refused | (audited & ~status.isin(["RECONCILED"])), "CONFLICT")
+        # Preserve the release key as a barrier. Never expose arbitrary
+        # winning amounts, metadata or source labels from the rejected rows.
+        for col in panel.columns.difference(["cik", "accepted", "period", "audit_status"]):
+            panel[col] = panel[col].mask(refused)
+        keep_reason = audited & ~status.isin(["RECONCILED"]) & ~tied
+        panel["audit_status"] = status.astype(object).where(~refused | keep_reason, "CONFLICT")
     for col in ("fund_ttm_numerically_complete", "fund_ttm_ready", "fund_ttm_ready_raw"):
         if col in panel:
             panel.loc[audited | refused, col] = 0.0
