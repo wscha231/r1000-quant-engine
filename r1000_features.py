@@ -2004,21 +2004,18 @@ def _history_without_snapshot(frame: pd.DataFrame) -> pd.DataFrame:
     d = frame.copy()
     for name in LATEST_ONLY_SIGNAL_COLUMNS:
         d[name] = np.nan
-    # Older caches copied AV values into SEC-shaped fields, with a single
-    # repair flag for the whole row. Quarantine the possible destinations
-    # rather than inferring which cells are original from their values.
+    # A prior current-view repair can already be embedded in arbitrary
+    # margins, growth rates, valuation inputs and model scores. A denylist
+    # cannot reconstruct their sources. Keep only identity and time keys
+    # for the affected rows. Rebuild facts from the original PIT panel.
     used = d.get("latest_statement_repair_used", pd.Series(False, index=d.index))
     repaired = ~used.isin([False, 0, "False", "false", "0"])
     if repaired.any():
-        for name in (
-            "assets", "liabilities", "shares", "revenues", "cost_of_revenue",
-            "gross_profit", "op_income", "net_income", "ocf", "capex",
-            "revenues_ttm", "cost_of_revenue_ttm", "gross_profit_ttm",
-            "op_income_ttm", "net_income_ttm", "ocf_ttm", "capex_ttm",
-            "fund_history_quarters_available",
-        ):
-            if name in d:
-                d.loc[repaired, name] = np.nan
+        identity = {"ticker", "cik", "cik10", "security_id", "stable_security_id",
+                    "rebalance_date", "feature_date"}
+        for name in d.columns:
+            if name not in identity:
+                d[name] = d[name].mask(repaired)
     d["latest_statement_repair_used"] = False
     # A cached repair or prior lookup must not refill the cleared inputs.
     for name in d.columns:

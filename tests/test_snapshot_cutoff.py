@@ -83,6 +83,37 @@ class TestSnapshotCutoff(unittest.TestCase):
             outputs.append(result)
         pd.testing.assert_frame_equal(*outputs, check_exact=True)
 
+    def test_normalized_repair_cannot_reenter_through_cached_ratios(self):
+        import io
+        source = self.monthly.head(4).assign(op_income_ttm=20.)
+        source.loc[source.ticker.eq("A"), "revenues_ttm"] = float("nan")
+        history, margins = [], []
+        for amount in (200., 500.):
+            def vendor(cfg, paths, ticker):
+                return {"ticker": ticker, "av_stmt_revenues_ttm": amount}
+
+            cfg = EngineConfig()
+            cfg.alpha_vantage_api_key = "offline-test-placeholder"
+            with patch.object(pipe, "repair_latest_history_depth_from_diagnostics",
+                              side_effect=lambda paths, frame: frame), \
+                 patch.object(ft, "effective_latest_statement_repair_tickers", return_value=4), \
+                 patch.object(ft, "load_or_fetch_alpha_vantage_statement_snapshot",
+                              side_effect=vendor) as fetch, \
+                 patch.object(ft, "_load_finnhub_features_for_fallback", return_value=pd.DataFrame()):
+                current = pipe.normalize_latest_fundamental_snapshot(
+                    cfg, {}, source, apply_statement_repair=True, add_fundamental_flags=False)
+                self.assertGreater(fetch.call_count, 0)
+            margins.append(current.op_margin_ttm.iat[0])
+            current["unknown_derived_factor"] = current.op_margin_ttm
+            restored = pd.read_parquet(io.BytesIO(current.to_parquet(index=False)))
+            scored = historical(restored, pd.DataFrame())
+            self.assertTrue(scored.loc[0, ["revenues_ttm", "op_margin_ttm",
+                                           "unknown_derived_factor"]].isna().all())
+            self.assertEqual(scored.revenues_ttm.iat[1], 70.)
+            history.append(scored)
+        self.assertEqual(margins, [.10, .04])
+        pd.testing.assert_frame_equal(*history, check_exact=True)
+
     def test_current_view_reacts_without_mutating_history(self):
         history = historical(self.monthly, self.live)
         view = history.tail(4)
