@@ -3337,6 +3337,96 @@ def _monthly_cell_key(value: object) -> object:
     return (type(value), value)
 
 
+def _fund_history_outputs() -> list[str]:
+    return [
+        "revenues_ttm",
+        "gross_profit_ttm",
+        "op_income_ttm",
+        "net_income_ttm",
+        "ocf_ttm",
+        "capex_ttm",
+        "asset_growth_yoy",
+        "shares_yoy",
+        "sales_growth_yoy",
+        "sales_cagr_1y",
+        "sales_cagr_2y",
+        "sales_cagr_3y",
+        "sales_cagr_5y",
+        "sales_cagr_best",
+        "op_income_growth_yoy",
+        "op_income_cagr_1y",
+        "op_income_cagr_2y",
+        "op_income_cagr_3y",
+        "op_income_cagr_5y",
+        "op_income_cagr_best",
+        "ocf_growth_yoy",
+        "ocf_cagr_1y",
+        "ocf_cagr_2y",
+        "ocf_cagr_3y",
+        "ocf_cagr_5y",
+        "ocf_cagr_best",
+        "gp_to_assets_ttm",
+        "op_margin_ttm",
+        "margin_stability_8q",
+        "accruals_to_assets",
+        "debt_to_equity",
+        "roe_proxy",
+        "net_income_growth_yoy",
+        "net_income_cagr_1y",
+        "net_income_cagr_2y",
+        "net_income_cagr_3y",
+        "net_income_cagr_5y",
+        "net_income_cagr_best",
+        "roe_trend_4q",
+        "debt_to_equity_delta_4q",
+        "eps_ttm",
+        "eps_growth_yoy",
+        "eps_cagr_1y",
+        "eps_cagr_2y",
+        "eps_cagr_3y",
+        "eps_cagr_5y",
+        "eps_cagr_best",
+        "fcf_ttm",
+        "fcf_growth_yoy",
+        "fcf_cagr_1y",
+        "fcf_cagr_2y",
+        "fcf_cagr_3y",
+        "fcf_cagr_5y",
+        "fcf_cagr_best",
+        "fund_history_quarters_available",
+        # Turnaround / loss-to-profit inflection panel features (Phase 1.1+1.2)
+        "op_income_sign_flip_pos",
+        "ocf_sign_flip_pos",
+        "fcf_sign_flip_pos",
+        "ni_sign_flip_pos",
+        "gp_sign_flip_pos",
+        "op_income_loss_narrowing_4q",
+        "ocf_loss_narrowing_4q",
+        "fcf_loss_narrowing_4q",
+        "ni_loss_narrowing_4q",
+        "ocf_under_loss_growth",
+        "fcf_under_loss_growth",
+        "op_income_under_loss_growth",
+        "any_profit_sign_flip_pos",
+        # Phase 9 C3: user-facing alias + ROE sign-flip (PHASE9_C3_TURNAROUND_COLUMNS)
+        "profit_turn_positive_4q",
+        "cashflow_turn_positive_4q",
+        "roe_turn_positive_4q",
+        "any_profitability_turn_positive_4q",
+        "roe_sign_flip_pos",
+        # SAGE derived metrics
+        "fcf_margin",
+        "net_margin",
+        "gross_margin_ttm",
+        "rule_of_40",
+        "sbc_to_revenue",
+        "rd_intensity",
+        "roic_approx",
+        "interest_coverage",
+        "dilution_penalty",
+    ]
+
+
 def _guard_native_restatements(d: pd.DataFrame) -> pd.DataFrame:
     """Preserve a rejection before same-clock duplicates can collapse."""
     key = ["cik", "period", "accepted"]
@@ -3346,10 +3436,34 @@ def _guard_native_restatements(d: pd.DataFrame) -> pd.DataFrame:
     # This path already runs separately per native feed. The temporary
     # partition ordinal describes physical order, not filing identity.
     order = [c for c in d if c.lstrip("_") == "financial_input_ordinal" or c == "candidate_ordinal"]
-    # History depth belongs to the batch. It is recomputed just below
-    # after resolving duplicates, never carried as statement evidence.
-    cols = [c for c in d if c not in key and c not in order
-            and c != "fund_history_quarters_available"]
+    # Strip batch products before comparing inputs. A one-quarter refresh
+    # and a five-quarter cache can agree on every filing while only one
+    # has YoY growth. Never select either cached growth by physical order.
+    # Preserve reported amounts and the full native source/context bundle.
+    if "financial_context_status" in d:
+        calculated = repeated & d["financial_context_status"].eq("NATIVE_TYPED_NOT_SOURCE_ADMISSION")
+        if calculated.any():
+            outputs = set(_fund_history_outputs()) | {
+                "op_margin_calc_ttm", "fund_ttm_cum_fallback_used", "fund_ttm_ready_raw",
+                "fund_ttm_ready", "fund_ttm_backfill_used", "fund_balance_backfill_used",
+            }
+            for field in ("revenues", "op_income", "net_income", "ocf", "capex",
+                          "cost_of_revenue", "gross_profit", "eps", "fcf"):
+                ttm = field + "_ttm"
+                # Only clear generated TTM fields. A direct TTM observation
+                # without its underlying quarterly inputs remains evidence.
+                parents = {"eps": ("net_income_ttm", "shares"),
+                           "fcf": ("ocf_ttm", "capex_ttm")}.get(field, (field,))
+                if not all(col in d for col in parents):
+                    outputs.discard(ttm)
+                    continue
+                outputs.add(ttm)
+                outputs.update(ttm + "_" + suffix for suffix in
+                               ("unit", "financial_context", "provenance", "cum_fallback_used"))
+            outputs.update(c + "_missing_reason" for c in tuple(outputs))
+            for col in d.columns.intersection(list(outputs)):
+                d[col] = d[col].mask(calculated)
+    cols = [c for c in d if c not in key and c not in order]
     payload = d.loc[repeated, cols].copy()
     for col in payload.select_dtypes(include="object"):
         payload[col] = payload[col].map(_monthly_cell_key)
@@ -3913,93 +4027,7 @@ def _derive_fund_history(d: pd.DataFrame, typed_native: bool,
         d["dilution_penalty"] = shares_yoy_col.clip(-0.05, 0.30)
 
     ttm_ready_cols = ["revenues_ttm", "net_income_ttm", "op_margin_ttm"]
-    carry_cols = [
-        "revenues_ttm",
-        "gross_profit_ttm",
-        "op_income_ttm",
-        "net_income_ttm",
-        "ocf_ttm",
-        "capex_ttm",
-        "asset_growth_yoy",
-        "shares_yoy",
-        "sales_growth_yoy",
-        "sales_cagr_1y",
-        "sales_cagr_2y",
-        "sales_cagr_3y",
-        "sales_cagr_5y",
-        "sales_cagr_best",
-        "op_income_growth_yoy",
-        "op_income_cagr_1y",
-        "op_income_cagr_2y",
-        "op_income_cagr_3y",
-        "op_income_cagr_5y",
-        "op_income_cagr_best",
-        "ocf_growth_yoy",
-        "ocf_cagr_1y",
-        "ocf_cagr_2y",
-        "ocf_cagr_3y",
-        "ocf_cagr_5y",
-        "ocf_cagr_best",
-        "gp_to_assets_ttm",
-        "op_margin_ttm",
-        "margin_stability_8q",
-        "accruals_to_assets",
-        "debt_to_equity",
-        "roe_proxy",
-        "net_income_growth_yoy",
-        "net_income_cagr_1y",
-        "net_income_cagr_2y",
-        "net_income_cagr_3y",
-        "net_income_cagr_5y",
-        "net_income_cagr_best",
-        "roe_trend_4q",
-        "debt_to_equity_delta_4q",
-        "eps_ttm",
-        "eps_growth_yoy",
-        "eps_cagr_1y",
-        "eps_cagr_2y",
-        "eps_cagr_3y",
-        "eps_cagr_5y",
-        "eps_cagr_best",
-        "fcf_ttm",
-        "fcf_growth_yoy",
-        "fcf_cagr_1y",
-        "fcf_cagr_2y",
-        "fcf_cagr_3y",
-        "fcf_cagr_5y",
-        "fcf_cagr_best",
-        "fund_history_quarters_available",
-        # Turnaround / loss-to-profit inflection panel features (Phase 1.1+1.2)
-        "op_income_sign_flip_pos",
-        "ocf_sign_flip_pos",
-        "fcf_sign_flip_pos",
-        "ni_sign_flip_pos",
-        "gp_sign_flip_pos",
-        "op_income_loss_narrowing_4q",
-        "ocf_loss_narrowing_4q",
-        "fcf_loss_narrowing_4q",
-        "ni_loss_narrowing_4q",
-        "ocf_under_loss_growth",
-        "fcf_under_loss_growth",
-        "op_income_under_loss_growth",
-        "any_profit_sign_flip_pos",
-        # Phase 9 C3: user-facing alias + ROE sign-flip (PHASE9_C3_TURNAROUND_COLUMNS)
-        "profit_turn_positive_4q",
-        "cashflow_turn_positive_4q",
-        "roe_turn_positive_4q",
-        "any_profitability_turn_positive_4q",
-        "roe_sign_flip_pos",
-        # SAGE derived metrics
-        "fcf_margin",
-        "net_margin",
-        "gross_margin_ttm",
-        "rule_of_40",
-        "sbc_to_revenue",
-        "rd_intensity",
-        "roic_approx",
-        "interest_coverage",
-        "dilution_penalty",
-    ]
+    carry_cols = _fund_history_outputs()
     for c in set(ttm_ready_cols + carry_cols):
         if c not in d.columns:
             d[c] = np.nan

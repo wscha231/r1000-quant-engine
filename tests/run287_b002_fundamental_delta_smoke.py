@@ -2333,6 +2333,48 @@ class NativeFinancialContextTests(unittest.TestCase):
             pd.testing.assert_frame_equal(*results)
         self.assertEqual(p.asof_join_fundamentals(ask, raw).op_income_ttm.tolist(), [12., 12., 16., 16.])
 
+    def test_same_companyfacts_release_after_shorter_refresh(self):
+        from tempfile import TemporaryDirectory
+        import r1000_pipeline as p
+        from r1000_config import EngineConfig
+        cfg = EngineConfig()
+        cik = "0000000001"
+        periods = pd.date_range("2024-03-31", periods=5, freq="QE-DEC")
+        facts = [dict(end=str(day.date()), filed=str((day + pd.Timedelta(days=10)).date()),
+                      val=100. + 10. * i, form="10-Q", fy=day.year, fp="Q1",
+                      accn=f"0000000001-25-{i+1:06d}") for i, day in enumerate(periods)]
+        def payload(rows):
+            return {"facts": {"us-gaap": {"Assets": {"units": {"USD": rows}}}}}
+        req = pd.DataFrame(dict(cik10=cik, rebalance_date=pd.to_datetime(["2025-04-09", "2025-04-10"])))
+        with TemporaryDirectory() as tmp, patch.object(p, "companyfacts_bulk_sources", return_value=[]), \
+             patch.object(p, "panel_latest_flow_coverage", return_value=1.), \
+             patch.object(p, "select_fund_panel_refresh_ciks", return_value=[cik]), \
+             patch.object(p, "build_fund_panel_for_ciks", return_value=pd.DataFrame()):
+            path = Path(tmp) / "fund_panel_latest.parquet"
+            for rows in (facts, facts[-1:], facts[-1:], facts):
+                with patch.object(p, "load_sec_companyfacts_json", return_value=payload(rows)):
+                    p.load_or_update_fund_panel(cfg, {"feature_store": path.parent}, [cik])
+                view = p.asof_join_fundamentals(req, pd.read_parquet(path))
+                self.assertEqual(view.assets.tolist(), [130., 140.])
+                self.assertAlmostEqual(view.asset_growth_yoy.iat[-1], .4)
+            # A later amendment to the first quarter changes the refresh's
+            # available lag. It cannot change the April decision in cache.
+            revised = dict(facts[0], filed="2025-07-15", val=80., accn="0000000001-25-000099")
+            with patch.object(p, "load_sec_companyfacts_json", return_value=payload([revised, *facts[1:]])):
+                p.load_or_update_fund_panel(cfg, {"feature_store": path.parent}, [cik])
+            readback = pd.read_parquet(path)
+            self.assertTrue(readback.accepted.eq(pd.Timestamp("2025-07-15")).any())
+            view = p.asof_join_fundamentals(req, readback)
+            self.assertEqual(view.assets.tolist(), [130., 140.])
+            self.assertAlmostEqual(view.asset_growth_yoy.iat[-1], .4)
+            other = dict(facts[-1], val=141.)
+            with patch.object(p, "load_sec_companyfacts_json", return_value=payload([other])):
+                p.load_or_update_fund_panel(cfg, {"feature_store": path.parent}, [cik])
+            view = p.asof_join_fundamentals(req, pd.read_parquet(path))
+            self.assertEqual(view.assets.iat[0], 130.)
+            self.assertTrue(pd.isna(view.assets.iat[1]))
+            self.assertEqual(view.audit_status.iat[1], "CONFLICT")
+
     def test_native_refresh_preserves_same_clock_conflict_and_prior_vintages(self):
         from tempfile import TemporaryDirectory
         import r1000_pipeline as p
