@@ -2374,6 +2374,31 @@ class NativeFinancialContextTests(unittest.TestCase):
                     result = p.recompute_fund_panel_derived_columns(pd.concat(frames))
                     self.assertEqual(result.audit_status.iat[0], "CONFLICT")
                     self.assertTrue(pd.isna(result.op_income.iat[0]))
+            # A shortened refresh must not validate a corrupted auxiliary
+            # sum just because the direct statement itself is unchanged.
+            corrupted = data.copy()
+            corrupted.loc[corrupted.period.eq(pd.Timestamp("2025-06-30")), "op_income_cum_value"] = 95.
+            bad = path.parent / "bad"
+            bad.mkdir()
+            corrupted.to_parquet(bad / path.name, index=False)
+            for _ in range(2):
+                payload = {"facts": {"us-gaap": {"OperatingIncomeLoss": {"units": {"USD": facts[-1:]}}}}}
+                with patch.object(p, "load_sec_companyfacts_json", return_value=payload):
+                    p.load_or_update_fund_panel(EngineConfig(), {"feature_store": bad}, [cik])
+                view = p.asof_join_fundamentals(req, pd.read_parquet(bad / path.name))
+                self.assertEqual(view.op_income.iat[0], 25.)
+                self.assertEqual(view.op_income_ttm.iat[0], 115.)
+            # A refused Q1 may not survive inside the Q2 cumulative proof.
+            for _ in range(2):
+                conflict = dict(facts[3], val=99.)
+                payload = {"facts": {"us-gaap": {"OperatingIncomeLoss": {"units": {"USD": [conflict]}}}}}
+                with patch.object(p, "load_sec_companyfacts_json", return_value=payload):
+                    p.load_or_update_fund_panel(EngineConfig(), {"feature_store": path.parent}, [cik])
+                data = pd.read_parquet(path)
+                view = p.asof_join_fundamentals(req, data)
+                self.assertEqual(view.op_income.iat[0], 25.)
+                self.assertTrue(pd.isna(view.op_income_cum_value.iat[0]))
+                self.assertTrue(pd.isna(view.op_income_ttm.iat[0]))
             # Mirror case: Q2 reports only a YTD amount. Its standalone
             # quarter is derived, and must survive Q2-only refreshes.
             separate = path.parent / "cumulative"
@@ -2386,6 +2411,24 @@ class NativeFinancialContextTests(unittest.TestCase):
                 row = pd.read_parquet(separate / path.name).iloc[-1]
                 self.assertEqual(row.op_income, 20.)
                 self.assertEqual(row.op_income_cum_value, 30.)
+            # July retains the original Q2 standalone value. Recompute its
+            # difference for later totals once amended Q1 becomes visible.
+            later = [
+                dict(facts[0], filed="2024-08-14", val=15., accn="0000000001-24-000098"),
+                dict(facts[1], start="2024-07-01", end="2024-09-30", filed="2024-10-15",
+                     fp="Q3", val=30., accn="0000000001-24-000099"),
+                dict(facts[1], start="2024-10-01", end="2024-12-31", filed="2025-01-15",
+                     fp="Q4", val=40., accn="0000000001-25-000101"),
+                dict(facts[3], val=50.),
+            ]
+            payload = {"facts": {"us-gaap": {"OperatingIncomeLoss": {"units": {"USD": later}}}}}
+            with patch.object(p, "load_sec_companyfacts_json", return_value=payload):
+                p.load_or_update_fund_panel(EngineConfig(), {"feature_store": separate}, [cik])
+            cut = pd.DataFrame(dict(cik10=cik, rebalance_date=pd.to_datetime(
+                ["2024-07-15", "2025-01-15", "2025-04-15"])))
+            view = p.asof_join_fundamentals(cut, pd.read_parquet(separate / path.name))
+            self.assertEqual(view.op_income.iat[0], 20.)
+            self.assertEqual(view.op_income_ttm.tolist()[1:], [100., 135.])
 
     def test_same_companyfacts_release_after_shorter_refresh(self):
         from tempfile import TemporaryDirectory
@@ -2408,7 +2451,8 @@ class NativeFinancialContextTests(unittest.TestCase):
                 "Assets": {"units": {"USD": stocks}},
                 "Liabilities": {"units": {"USD": [dict(r, val=40.) for r in stocks]}},
                 "OperatingIncomeLoss": {"units": {"USD": flows}},
-                "Revenues": {"units": {"USD": [dict(r, val=160.) for r in flows]}},
+                "Revenues": {"units": {"USD": [dict(r, val=100.) for r in flows]}},
+                "CostOfRevenue": {"units": {"USD": [dict(r, val=40.) for r in flows]}},
             }}}
         req = pd.DataFrame(dict(cik10=cik, rebalance_date=pd.to_datetime(["2025-04-09", "2025-04-10"])))
         with TemporaryDirectory() as tmp, patch.object(p, "companyfacts_bulk_sources", return_value=[]), \
@@ -2424,7 +2468,8 @@ class NativeFinancialContextTests(unittest.TestCase):
                 self.assertAlmostEqual(view.asset_growth_yoy.iat[-1], .4)
                 self.assertEqual(view.op_income_ttm.iat[-1], 80.)
                 self.assertAlmostEqual(view.roic_approx.iat[-1], 80. * .79 / 128.)
-                self.assertAlmostEqual(view.op_margin_ttm.iat[-1], .125)
+                self.assertAlmostEqual(view.op_margin_ttm.iat[-1], .2)
+                self.assertEqual(view.gross_profit_ttm.iat[-1], 240.)
             # A later amendment to the first quarter changes the refresh's
             # available lag. It cannot change the April decision in cache.
             revised = dict(facts[0], filed="2025-07-15", val=80., accn="0000000001-25-000099")

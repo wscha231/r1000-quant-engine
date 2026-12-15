@@ -3467,7 +3467,7 @@ def _guard_native_restatements(d: pd.DataFrame) -> pd.DataFrame:
             # Never discard raw *_fact_provenance, dimensions or accession.
             outputs.update(c + "_" + suffix for c in tuple(outputs) for suffix in (
                 "missing_reason", "unit", "financial_context", "provenance",
-                "cum_fallback_used", "derivation", "status"))
+                "cum_fallback_used", "derivation", "status", "fact_status"))
             for col in d.columns.intersection(list(outputs)):
                 d[col] = d[col].mask(calculated)
     cols = [c for c in d if c not in key and c not in order]
@@ -3502,9 +3502,12 @@ def _guard_native_restatements(d: pd.DataFrame) -> pd.DataFrame:
         ):
             prefix = field + "_" + side + "_"
             proof, reason = prefix + "provenance", prefix + "missing_reason"
-            if proof not in d or reason not in d or not counts[value].gt(1).any():
+            if proof not in d or reason not in d or not counts[[value, reason]].gt(1).any().any():
                 continue
-            complete = part[value].notna() & part[proof].map(kind).eq(derivation)
+            # Retain a specific prior refusal over a short refresh with no
+            # parent. Both are missing, so the direct fact is still usable.
+            denied = part[value].isna() & part[reason].eq("invalid_native_flow_parent")
+            complete = (part[value].notna() | denied) & part[proof].map(kind).eq(derivation)
             short = part[value].isna() & part[reason].isin((
                 "missing_previous_fiscal_quarter", "missing_previous_cumulative", "future_ytd_parent"))
             safe = (part[direct].notna() & ~part[raw].map(_native_optional_text_absent)
@@ -3569,7 +3572,7 @@ def _native_release_history(d: pd.DataFrame) -> Optional[pd.DataFrame]:
             prefix = history if upper is None else history[history["accepted"].lt(upper)]
             selected = prefix.drop_duplicates("period", keep="last")
             # Compute the segment from just the rows known at its start.
-            derived = _derive_fund_history(selected.copy(), True, 0, 0)
+            derived = _derive_fund_history(selected.copy(), True, 0, 0, lower)
             if lower is not None:
                 derived = derived[derived["accepted"].ge(lower)]
             parts.append(derived)
@@ -3616,8 +3619,77 @@ def recompute_fund_panel_derived_columns(
     return _derive_fund_history(d, typed_native, ffill_quarters, balance_ffill_quarters)
 
 
+def _rebuild_native_flows(d: pd.DataFrame, field: str, vintage_start) -> None:
+    """Rebuild derived quarters and YTD totals using this vintage's parents."""
+    cumulative = field + "_cum_value"
+    if not {field + "_flow_provenance", field + "_cum_provenance",
+            field + "_fact_provenance", "quarter_index", cumulative}.issubset(d):
+        return
+
+    def document(value):
+        try:
+            return json.loads(value) if isinstance(value, str) else value
+        except ValueError:
+            return None
+
+    # Sorted within a single feed. Never carry a sum across a refused
+    # parent, or reuse a quarterly difference computed before an amendment.
+    one_day = pd.Timedelta(days=1)
+    missing = {"missing_previous_fiscal_quarter", "missing_previous_cumulative",
+               "invalid_native_flow_parent", "future_ytd_parent"}
+    for side, target, direct, rule in (
+        ("cum", cumulative, field, "native_quarter_plus_prior_ytd"),
+        ("flow", field, cumulative, "native_ytd_minus_prior_ytd"),
+    ):
+        tag = field + "_" + side + "_"
+        derived = d[tag + "provenance"].map(document).map(
+            lambda doc: isinstance(doc, dict) and doc.get("derivation") == rule)
+        if tag + "missing_reason" in d:
+            derived |= d[tag + "missing_reason"].isin(missing) & d[target].isna()
+        for idx in d.index[derived]:
+            row = d.loc[idx]
+            original = document(row.get(field + ("_flow_provenance" if side == "cum" else "_cum_provenance")))
+            raw = document(row.get(field + "_fact_provenance"))
+            prior = d.loc[idx - 1] if idx else None
+            amount = safe_float(row[direct])
+            cutoff = row["accepted"] if vintage_start is None else max(row["accepted"], vintage_start)
+            ok = (prior is not None and pd.notna(row["cik"]) and pd.notna(prior["cik"])
+                  and row["cik"] == prior["cik"] and str(prior.get("audit_status")) != "CONFLICT"
+                  and prior["accepted"] <= cutoff
+                  and 70 <= (row["period"] - prior["period"]).days <= 120
+                  and safe_float(prior["quarter_index"]) + 1 == safe_float(row["quarter_index"])
+                  and isinstance(original, dict) and original.get("derivation") == "native_period_selection"
+                  and isinstance(raw, list) and raw and original.get("parents") == [raw]
+                  and all(isinstance(x, dict) and safe_float(x.get("value")) == amount for x in raw)
+                  and isinstance(row.get(field + "_unit"), str)
+                  and row[field + "_unit"] == prior.get(field + "_unit")
+                  and isinstance(row.get(field + "_context_parent"), str)
+                  and row[field + "_context_parent"] == prior.get(field + "_context_parent")
+                  and native_financial_contexts_match(
+                      [native_financial_context(x, field) for x in (prior, row)], period_mode="scope"))
+            if ok:
+                prior_proof = document(prior.get(field + "_cum_provenance"))
+                previous = safe_float(prior[cumulative])
+                value = previous + amount if side == "cum" else amount - previous
+                start = prior.get(field + "_cum_start") if side == "cum" else prior["period"] + one_day
+                expected = prior["period"] + one_day if side == "cum" else prior.get(field + "_cum_start")
+                ok = (isinstance(prior_proof, dict) and pd.notna(start) and pd.notna(expected)
+                      and row.get(field + "_start") == expected and np.isfinite(value))
+            if not ok and pd.isna(row[target]):
+                continue  # retain why a short input had no parent
+            d.at[idx, target] = value if ok else np.nan
+            for prefix in (field, cumulative):
+                name = prefix + "_" + side + "_"
+                d.at[idx, name + "missing_reason"] = "" if ok else "invalid_native_flow_parent"
+                d.at[idx, name + "status"] = "OBSERVED_OR_COMPATIBLE_DERIVED" if ok else "UNKNOWN"
+                if ok:
+                    d.at[idx, name + "start"] = start
+                    d.at[idx, name + "provenance"] = json.dumps(
+                        {"derivation": rule, "parents": [original, prior_proof]}, sort_keys=True)
+
+
 def _derive_fund_history(d: pd.DataFrame, typed_native: bool,
-                         ffill_quarters: int, balance_ffill_quarters: int) -> pd.DataFrame:
+                         ffill_quarters: int, balance_ffill_quarters: int, vintage_start=None) -> pd.DataFrame:
     def same_units(*fields: str) -> pd.Series:
         units = pd.concat([d.get(f"{f}_unit", pd.Series(None, index=d.index, dtype=object)) for f in fields], axis=1)
         compatible = pd.Series([native_financial_contexts_match([native_financial_context(row, field) for field in fields])
@@ -3669,6 +3741,8 @@ def _derive_fund_history(d: pd.DataFrame, typed_native: bool,
     flow_ttm_fallback_cols = []
     for c in ["revenues", "cost_of_revenue", "gross_profit", "op_income", "net_income", "ocf", "capex"]:
         if c in d.columns:
+            if typed_native:
+                _rebuild_native_flows(d, c, vintage_start)
             ttm_parts = []
             fallback_parts = []
             for _, g in d.groupby("cik", sort=False):

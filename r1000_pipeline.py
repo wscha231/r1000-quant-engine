@@ -1625,7 +1625,7 @@ def reuse_fingerprint(cfg: EngineConfig, scope: str) -> str:
         "engine_version": ENGINE_REUSE_VERSION,
         "macro_feature_policy": MACRO_FEATURE_PREFIX_POLICY,
         "snapshot_policy": "separate-coverage-before-factors-v1",
-        "monthly_ttm_policy": "native-release-pre-dedup-v5",
+        "monthly_ttm_policy": "native-release-pre-dedup-v8",
         "scope": str(scope),
         "config": cfg_dict,
     }
