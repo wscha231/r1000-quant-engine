@@ -1625,7 +1625,7 @@ def reuse_fingerprint(cfg: EngineConfig, scope: str) -> str:
         "engine_version": ENGINE_REUSE_VERSION,
         "macro_feature_policy": MACRO_FEATURE_PREFIX_POLICY,
         "snapshot_policy": "separate-coverage-before-factors-v1",
-        "monthly_ttm_policy": "native-release-pre-dedup-v10",
+        "monthly_ttm_policy": "native-release-pre-dedup-v11",
         "scope": str(scope),
         "config": cfg_dict,
     }
@@ -2923,7 +2923,8 @@ def combine_fund_panels(primary: pd.DataFrame, secondary: pd.DataFrame) -> pd.Da
             chosen &= (label.eq(selected).fillna(False) | (label.isna() & selected.isna()))
             named |= label.notna()
     same_rank = combo["_source_rank"].eq(first.map(combo["_source_rank"]))
-    retain = chosen & (named | same_rank) & combo["accepted"].notna() & combo["period"].notna()
+    retain = chosen & (named | same_rank) & combo["accepted"].notna()
+    retain |= native & combo["accepted"].notna() & combo["period"].isna()
     # Select an entire source row, including its nulls and evidence. groupby.first
     # silently spliced a secondary value onto primary unit/accession metadata.
     grouped = combo.loc[winner | retain].copy()

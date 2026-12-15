@@ -2563,6 +2563,56 @@ class NativeFinancialContextTests(unittest.TestCase):
                         self.assertEqual(view.assets.iat[1], 100.)
                 self.assertEqual(after.assets.iat[2], 130.)
 
+    def test_partial_ytd_refresh_rebuilds_generated_gross_and_skips_instant_dates(self):
+        from r1000_config import EngineConfig
+        import r1000_pipeline as p
+        cik = "0000000001"
+        def fact(q, value):
+            return dict(start="2025-01-01", end=("2025-03-31" if q == 1 else "2025-06-30"),
+                        val=value, fy=2025, fp="Q" + str(q), form="10-Q",
+                        filed=("2025-04-10" if q == 1 else "2025-07-15"),
+                        accn=f"0000000001-25-00000{q}")
+        def build(index, instant):
+            facts = {name: {"units": {"USD": [fact(i, v[i - 1]) for i in index]}} for name, v in (
+                ("Revenues", (100., 250.)), ("CostOfRevenue", (40., 100.)),
+                ("OperatingIncomeLoss", (10., 30.)))}
+            doc = {"us-gaap": facts}
+            if instant:
+                shares = dict(fact(1, 123.), end="2025-04-30", filed="2025-05-01")
+                shares.pop("start")
+                doc["dei"] = {"EntityCommonStockSharesOutstanding": {"units": {"shares": [shares]}}}
+            with patch.object(p, "companyfacts_bulk_sources", return_value=[]), \
+                    patch.object(p, "load_sec_companyfacts_json", return_value={"facts": doc}):
+                return p.build_companyfacts_panel_for_ciks(EngineConfig(), {}, [cik])
+        complete, recent = build((1, 2), False), build((2,), False)
+        self.assertEqual(complete.gross_profit.iat[-1], 90.)
+        self.assertTrue(pd.isna(recent.gross_profit.iat[-1]))
+        for one, two in ((complete, recent), (recent, complete)):
+            result = p.recompute_fund_panel_derived_columns(p.combine_fund_panels(one, two))
+            self.assertEqual(result.revenues_cum_value.iat[-1], 250.)
+            self.assertEqual(result.gross_profit.iat[-1], 90.)
+        extra = build((1, 2), True)
+        self.assertEqual(len(extra), 3)
+        self.assertEqual(extra.shares.iat[1], 123.)
+        self.assertEqual(extra.op_income.iat[-1], 20.)
+        self.assertEqual(extra.gross_profit.iat[-1], 90.)
+
+    def test_undated_audit_survives_later_amendment(self):
+        import r1000_pipeline as p
+        base = dict(cik="0000000001", period="2024-12-31", accepted="2025-01-15", assets=75.,
+                    financial_metadata_version="native-unit-fiscal-v1", source="companyfacts")
+        inputs = [base, dict(base, period=None, accepted="2025-04-15", audit_status="CONFLICT"),
+                  dict(base, accepted="2025-07-15", assets=95.)]
+        request = pd.DataFrame(dict(cik10=[base["cik"]] * 3, rebalance_date=pd.to_datetime(
+            ["2025-02-01", "2025-05-01", "2025-08-01"])))
+        for seq in (inputs, inputs[::-1]):
+            hist = p.recompute_fund_panel_derived_columns(pd.DataFrame(seq))
+            view = p.asof_join_fundamentals(request, hist)
+            self.assertEqual(view.assets.iat[0], 75.)
+            self.assertEqual(view.audit_status.iat[1], "CONFLICT")
+            self.assertTrue(pd.isna(view.assets.iat[1]))
+            self.assertEqual(view.assets.iat[2], 95.)
+
     def test_native_release_context_conflict_survives_recompute_and_readback(self):
         import io
         import r1000_pipeline as p
@@ -3134,6 +3184,19 @@ class NativeFinancialContextTests(unittest.TestCase):
                     rows.append(self.row(**common, start=fy_start, value=cumulative,
                         duration_days=(period-fy_start).days+1, semantic_rank=0 if quarter == 4 else 1))
         panel = build_exact_fundamental_panel(select_accession_field_records(pd.DataFrame(rows)))
+        # Changing just the selected start must not promote an alternate
+        # YTD fact into the quarter or its descendants.
+        altered = panel.copy()
+        chosen = altered.index[altered.period.eq(pd.Timestamp("2026-06-30"))][0]
+        doc = json.loads(altered.at[chosen, "revenues_flow_provenance"])
+        doc["period_start"] = "2026-01-01"
+        altered.at[chosen, "revenues_flow_provenance"] = json.dumps(doc, sort_keys=True)
+        rejected = f.recompute_fund_panel_derived_columns(altered)
+        affected = rejected.loc[rejected.period.between("2026-06-30", "2026-09-30")]
+        self.assertTrue(pd.isna(affected.revenues.iat[0]))
+        self.assertTrue(affected.revenues_ttm.isna().all())
+        self.assertEqual(affected.revenues.iat[1], 240.)
+        self.assertEqual(panel.revenues_ttm.iloc[-3:-1].tolist(), [750., 790.])
         latest = panel.iloc[-1]
         self.assertAlmostEqual(latest["revenues_ttm"], 840.0)
         self.assertIsNotNone(f.native_financial_context(latest, "revenues_ttm"))

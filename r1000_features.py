@@ -1068,6 +1068,18 @@ def _native_margin_stability(frame: pd.DataFrame) -> pd.Series:
     return result
 
 
+def _native_flow_positions(frame: pd.DataFrame, field: str) -> pd.Series:
+    """Only this flow's reporting dates and explicit barriers are fiscal inputs."""
+    status = frame.get("audit_status", pd.Series(None, index=frame.index, dtype=object))
+    keep = status.notna() & ~status.isin(["RECONCILED"])
+    for suffix in ("", "_cum_value", "_start", "_fact_provenance", "_flow_provenance",
+                   "_cum_provenance", "_flow_missing_reason", "_cum_missing_reason"):
+        col = field + suffix
+        if col in frame:
+            keep |= frame[col].notna()
+    return keep
+
+
 def native_flow_ttm_context(group: pd.DataFrame, field_name: str) -> pd.DataFrame:
     """Return compatible native TTM values and persistent, field-bound lineage."""
     flow = pd.to_numeric(group[field_name], errors="coerce")
@@ -1118,7 +1130,7 @@ def native_flow_ttm_context(group: pd.DataFrame, field_name: str) -> pd.DataFram
                 "cumulative_proof": column("_cum_value_cum_provenance", "[]").loc[source]})
         result.loc[idx, "provenance"] = json.dumps(proofs, sort_keys=True, default=str)
         return True
-    indices = list(group.index)
+    indices = list(group.index[_native_flow_positions(group, field_name)])
     for pos, idx in enumerate(indices):
         window = indices[max(0, pos - 3):pos + 1]
         if len(window) == 4 and flow.loc[window].notna().all() and compatible(window):
@@ -3432,7 +3444,8 @@ def _quarantine_native_parents(d: pd.DataFrame) -> pd.DataFrame:
     """Withhold refused statements before they can feed any descendant."""
     status = d.get("audit_status", pd.Series(None, index=d.index, dtype=object))
     denied = status.notna() & ~status.isin(["RECONCILED"])
-    refused = denied | d["period"].dt.tz_localize(None).gt(d["accepted"].dt.tz_localize(None))
+    refused = (denied | (d["period"].isna() & d["accepted"].notna())
+               | d["period"].dt.tz_localize(None).gt(d["accepted"].dt.tz_localize(None)))
     tied = d.duplicated(["cik", "accepted"], keep=False)
     if tied.any():
         # As in the monthly reader, comparative periods sharing a clock
@@ -3472,6 +3485,20 @@ def _guard_native_restatements(d: pd.DataFrame) -> pd.DataFrame:
     if "financial_context_status" in d:
         calculated = repeated & d["financial_context_status"].eq("NATIVE_TYPED_NOT_SOURCE_ADMISSION")
         if calculated.any():
+            # A calculated quarter's gross profit is another batch
+            # product. Preserve any directly reported gross-profit fact.
+            if "gross_profit" in d and "gross_profit_derivation" in d:
+                empty = pd.Series(None, index=d.index, dtype=object)
+                reported = ~d.get("gross_profit_fact_provenance", empty).map(_native_optional_text_absent)
+                generated = d["gross_profit_derivation"].eq("revenues_minus_cost_of_revenue")
+                absent = d["gross_profit"].isna() & d.get("gross_profit_missing_reason", empty).map(
+                    _native_optional_text_absent)
+                rebuild = calculated & ~reported & (generated | absent)
+                for suffix in ("", "_unit", "_financial_context", "_provenance",
+                               "_derivation", "_fact_status", "_missing_reason"):
+                    col = "gross_profit" + suffix
+                    if col in d:
+                        d[col] = d[col].mask(rebuild)
             outputs = set(_fund_history_outputs()) | {
                 "op_margin_calc_ttm", "fund_ttm_cum_fallback_used", "fund_ttm_ready_raw",
                 "fund_ttm_ready", "fund_ttm_backfill_used", "fund_balance_backfill_used",
@@ -3638,6 +3665,15 @@ def recompute_fund_panel_derived_columns(
     d["accepted"] = pd.to_datetime(d["accepted"], errors="coerce")
     if typed_native:
         d = _quarantine_native_parents(_guard_native_restatements(d))
+        # A clock-only rejection must remain observable at every later
+        # cutoff, but it has no fiscal position in a restatement replay.
+        barrier = d["accepted"].notna() & d["period"].isna()
+        if barrier.any():
+            if barrier.all():
+                return d.reset_index(drop=True)
+            dated = recompute_fund_panel_derived_columns(d.loc[~barrier], 0, 0)
+            return pd.concat([dated, d.loc[barrier]], ignore_index=True).sort_values(
+                ["cik", "accepted", "period"], kind="stable").reset_index(drop=True)
         history = _native_release_history(d)
         if history is not None:
             return history
@@ -3657,22 +3693,56 @@ def _rebuild_native_flows(d: pd.DataFrame, field: str, vintage_start) -> None:
         except ValueError:
             return None
 
-    def selected_values(idx, proof, raw):
+    def selected_values(idx, proof, raw, side):
         if (not isinstance(raw, list) or not isinstance(proof, dict)
                 or proof.get("derivation") != "native_period_selection"
                 or proof.get("parents") != [raw]
                 or str(d.at[idx, "period"])[:10] != proof.get("period_end")):
             return []
+        # Derive the role from the selected filing interval, never from
+        # the nested proof alone. A valid alternative in the same document
+        # is not permission to turn a quarterly amount into a YTD amount.
+        def cell(suffix):
+            col = field + "_" + suffix
+            return d.at[idx, col] if col in d else None
+
+        start = pd.to_datetime(cell("start"), errors="coerce")
+        end = d.at[idx, "period"]
+        if (pd.isna(start) or pd.isna(end) or str(start)[:10] != proof.get("period_start")
+                or pd.to_datetime(cell(side + "_start"), errors="coerce") != start):
+            return []
+        days = (end.date() - start.date()).days + 1
+        quarter = safe_float(d.at[idx, "quarter_index"])
+        if side == "flow" and not (70 <= days <= 120):
+            return []
+        if side == "cum" and ((quarter == 1 and not 70 <= days <= 120)
+                              or (quarter in (2, 3) and days <= 120)):
+            return []
+        if quarter not in (1, 2, 3, 4):
+            return []
+        # The panel can carry two copies of the same selection. Refuse
+        # disagreement rather than choosing an arbitrary copy.
+        for suffix in ("start", side + "_start", side + "_provenance", "fact_provenance"):
+            mirror = "cum_value_" + suffix
+            if field + "_" + mirror in d and not _native_optional_text_absent(cell(mirror)):
+                left, right = cell(suffix), cell(mirror)
+                if suffix.endswith("provenance"):
+                    left, right = document(left), document(right)
+                if _monthly_cell_key(left) != _monthly_cell_key(right):
+                    return []
         # A disclosure can carry competing durations, tags or units.
         # Keep all alternatives in the original audit document.
-        unit = d.at[idx, field + "_unit"] if field + "_unit" in d else None
-        tag = d.at[idx, field + "_source_tag"] if field + "_source_tag" in d else None
+        unit = cell("unit")
+        tag = cell("source_tag")
         if not isinstance(unit, str) or not isinstance(tag, str):
             return []
         return [safe_float(x.get("value")) for x in raw if isinstance(x, dict)
                 and str(x.get("start"))[:10] == proof.get("period_start")
                 and str(x.get("period"))[:10] == proof.get("period_end")
-                and x.get("unit") == unit and x.get("source_tag") == tag]
+                and x.get("unit") == unit and x.get("source_tag") == tag
+                and all(_native_optional_text_absent(cell(k)) or str(x.get(k)) == str(cell(k))
+                        for k in ("accession_number", "source_namespace"))
+                and ("cik" not in x or str(x["cik"]).zfill(10) == str(d.at[idx, "cik"]).zfill(10))]
 
     # Even a Q1 or annual cumulative amount can come from a cache.
     # Re-read each reported operand from its selected source interval
@@ -3684,12 +3754,15 @@ def _rebuild_native_flows(d: pd.DataFrame, field: str, vintage_start) -> None:
         for idx in d.index[direct & d[target].notna()]:
             proof = proofs.at[idx]
             raw = document(d.at[idx, field + "_fact_provenance"])
-            amounts = selected_values(idx, proof, raw)
+            amounts = selected_values(idx, proof, raw, side)
             if amounts and np.isfinite(amounts[0]) and all(n == amounts[0] for n in amounts):
                 d.at[idx, target] = amounts[0]
             else:
                 d.at[idx, target] = np.nan
 
+    # The outer join can insert a shares-only date between filings.
+    positions = d.index[_native_flow_positions(d, field)]
+    previous_position = dict(zip(positions[1:], positions[:-1]))
     # Sorted within a single feed. Never carry a sum across a refused
     # parent, or reuse a quarterly difference computed before an amendment.
     one_day = pd.Timedelta(days=1)
@@ -3708,9 +3781,9 @@ def _rebuild_native_flows(d: pd.DataFrame, field: str, vintage_start) -> None:
             row = d.loc[idx]
             original = document(row.get(field + ("_flow_provenance" if side == "cum" else "_cum_provenance")))
             raw = document(row.get(field + "_fact_provenance"))
-            prior = d.loc[idx - 1] if idx else None
+            prior = d.loc[previous_position[idx]] if idx in previous_position else None
             amount = safe_float(row[direct])
-            selected = selected_values(idx, original, raw)
+            selected = selected_values(idx, original, raw, "flow" if side == "cum" else "cum")
             cutoff = row["accepted"] if vintage_start is None else max(row["accepted"], vintage_start)
             ok = (prior is not None and pd.notna(row["cik"]) and pd.notna(prior["cik"])
                   and row["cik"] == prior["cik"] and (pd.isna(prior.get("audit_status")) or prior.get("audit_status") == "RECONCILED")
