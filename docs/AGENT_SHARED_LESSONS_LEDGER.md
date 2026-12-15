@@ -13237,3 +13237,4 @@ round-trip precision for the as-traded path.
 - A6 proof inventory. Register new PR smoke programs in the fixed proof set along with their imported implementation. Test the exact count and membership against the candidate Git tree, including both normal and optimized smoke runs.
 
 - Monthly legacy TTM fallback. Replaying isolated refused rows misses resurrection by a previous complete panel. Test donor and recipient source continuity, refusal, same-time ties, intervening gaps, verified direct recovery and cache round trips. Do not infer historical model use from this diagnostic.
+- Same-clock collisions must be resolved before both monthly selection and fallback source segmentation. Test reversed cached rows, impossible period clocks, contradictory audited amounts and source sentinels.

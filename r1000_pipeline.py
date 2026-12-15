@@ -1624,7 +1624,7 @@ def reuse_fingerprint(cfg: EngineConfig, scope: str) -> str:
         "engine_version": ENGINE_REUSE_VERSION,
         "macro_feature_policy": MACRO_FEATURE_PREFIX_POLICY,
         "snapshot_policy": "separate-coverage-before-factors-v1",
-        "monthly_ttm_policy": "audit-and-source-bound-v1",
+        "monthly_ttm_policy": "audit-and-source-bound-v2",
         "scope": str(scope),
         "config": cfg_dict,
     }
@@ -7718,41 +7718,59 @@ def load_or_update_fund_panel(
     return panel
 
 
-def _monthly_ttm_history(panel: pd.DataFrame) -> pd.DataFrame:
-    """Segment monthly fallback at audit decisions and explicit source changes.
+def _monthly_source_label(values: pd.Series) -> pd.Series:
+    # Sentinel text, including a missing value round-tripped through CSV,
+    # is not evidence that two feeds are the same.
+    text = values.astype("string").str.strip()
+    unknown = text.str.lower().isin({"", "na", "n/a", "null", "none", "nan", "<na>",
+                                     "nat", "unknown", "missing", "unverified", "unspecified", "-"})
+    return text.mask(unknown | ~values.map(lambda x: isinstance(x, str)))
 
-    Fiscal audit records are direct research observations only. A refusal
-    also invalidates values already copied into a legacy panel. Unknown
-    source labels in old numeric caches cannot attest source continuity.
-    """
-    panel = panel.sort_values(["cik", "accepted"], kind="stable").reset_index(drop=True)
+
+def _monthly_ttm_history(panel: pd.DataFrame) -> pd.DataFrame:
+    """Resolve issuer/acceptance collisions before choosing rows or donors."""
+    panel = panel.sort_values(["cik", "accepted", "period"], kind="stable",
+                              na_position="first").reset_index(drop=True)
     issuer = panel["cik"]
-    blocked = financial_native_mask(panel)
-    if "audit_status" in panel:
-        status = panel["audit_status"]
-        audited = status.notna()
-        refused = audited & ~status.isin(["RECONCILED"])
-        # A tie cannot resolve a refusal by row order.
-        if panel.duplicated(["cik", "accepted"]).any():
-            keys = [issuer, panel["accepted"]]
-            audited = audited.groupby(keys, dropna=False).transform("any")
-            refused = refused.groupby(keys, dropna=False).transform("any")
-        if refused.any():
-            affected = [c for c in FUND_TTM_FALLBACK_COLUMNS if c in panel]
-            panel.loc[refused, affected] = np.nan
-        for col in ("fund_ttm_numerically_complete", "fund_ttm_ready", "fund_ttm_ready_raw"):
-            if col in panel:
-                panel.loc[audited, col] = 0.0
-        blocked |= audited
+    keys = [issuer, panel["accepted"]]
+    feeds = [c for c in ("source", "financial_source", "fundamental_source") if c in panel]
+    labels = {c: _monthly_source_label(panel[c]) for c in feeds}
+    native = financial_native_mask(panel)
+    status = panel.get("audit_status", pd.Series(None, index=panel.index, dtype=object))
+    audited = status.notna()
+    refused = (audited & ~status.isin(["RECONCILED"])) | panel["period"].gt(panel["accepted"])
+    tied = panel.duplicated(["cik", "accepted"], keep=False)
+    if tied.any():
+        # Multiple comparative periods can legitimately arrive together.
+        # Different sources or conflicting versions of a single period cannot
+        # be ranked by physical row order. Quarantine the whole release.
+        for field in [*labels.values(), native, status]:
+            refused |= field.groupby(keys, dropna=False).transform("nunique", dropna=False).gt(1)
+        same = ["cik", "accepted", "period"]
+        repeated = panel.duplicated(same, keep=False)
+        if repeated.any():
+            fields = [c for c in [*FUND_TTM_FALLBACK_COLUMNS, "fund_ttm_numerically_complete",
+                                  "fund_ttm_ready"] if c in panel]
+            if fields:
+                counts = panel.loc[repeated].groupby(same, dropna=False)[fields].transform(
+                    "nunique", dropna=False)
+                refused.loc[repeated] |= counts.gt(1).any(axis=1)
+        refused = refused.groupby(keys, dropna=False).transform("any")
+    if refused.any():
+        affected = [c for c in FUND_TTM_FALLBACK_COLUMNS if c in panel]
+        panel.loc[refused, affected] = np.nan
+        panel["audit_status"] = status.astype(object).where(~refused | (audited & ~status.isin(["RECONCILED"])), "CONFLICT")
+    for col in ("fund_ttm_numerically_complete", "fund_ttm_ready", "fund_ttm_ready_raw"):
+        if col in panel:
+            panel.loc[audited | refused, col] = 0.0
+    blocked = native | audited | refused
 
     # An intervening audit or known feed change breaks the chain, including
     # A -> B -> A. Missing legacy labels remain unverified, never a new grant.
     boundary = issuer.ne(issuer.shift()).fillna(True)
-    for col in ("source", "financial_source", "fundamental_source"):
-        if col in panel:
-            values = panel[col].astype("string").str.strip().replace("", pd.NA)
-            prev = values.groupby(issuer).ffill().shift()
-            boundary |= values.ne(prev).fillna(False)
+    for values in labels.values():
+        prev = values.groupby(issuer).ffill().shift()
+        boundary |= values.ne(prev).fillna(False)
     boundary |= blocked | blocked.shift(fill_value=True)
     panel["_ttm_segment"] = boundary.cumsum().where(~blocked, 0).astype("int64")
     return panel
@@ -7818,7 +7836,7 @@ def asof_join_fundamentals(
         left = gg.reset_index().rename(columns={"index": "_base_idx"})
         m = pd.merge_asof(
             left,
-            p.sort_values("accepted"),
+            p,
             left_on="rebalance_date",
             right_on="accepted",
             direction="backward",
@@ -7836,7 +7854,7 @@ def asof_join_fundamentals(
         if not p_ttm.empty and ttm_fallback_cols:
             fb = pd.merge_asof(
                 left[["_base_idx", "rebalance_date"]],
-                p_ttm[ttm_meta_cols + ttm_fallback_cols].sort_values("accepted"),
+                p_ttm[ttm_meta_cols + ttm_fallback_cols],
                 left_on="rebalance_date",
                 right_on="accepted",
                 direction="backward",
@@ -7876,7 +7894,7 @@ def asof_join_fundamentals(
                 if col not in m:
                     bound &= False
                 else:
-                    bound &= m[col].map(lambda x: isinstance(x, str) and bool(x.strip()))
+                    bound &= _monthly_source_label(m[col]).notna()
             m["fund_ttm_fallback_source_status"] = np.where(
                 fallback_used, np.where(bound, "SAME_LABEL", "UNVERIFIED"), None)
             for flag in ("fund_ttm_ready", "fund_ttm_ready_raw", "fund_ttm_numerically_complete"):

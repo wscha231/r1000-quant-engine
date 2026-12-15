@@ -2253,6 +2253,53 @@ class NativeFinancialContextTests(unittest.TestCase):
         late.loc[1:, "period"] = pd.Timestamp("2024-09-30")
         self.assertTrue(p.asof_join_fundamentals(request, late).op_income_ttm.iloc[1:].isna().all())
 
+    def test_simultaneous_fiscal_sources_and_amounts_are_order_independent(self):
+        import io
+        import r1000_pipeline as p
+        days = pd.to_datetime(["2025-04-10", "2025-04-10", "2025-04-16", "2025-05-01"])
+        ask = pd.DataFrame(dict(cik10="0000000001", rebalance_date=days[1:]))
+        for sources, audits in [
+            (["a", "b"], [None, None]), (["a", "a"], ["RECONCILED"] * 2),
+            (["a", "a"], [None, None]), (["a", None], [None, None]),
+        ]:
+            history = pd.DataFrame(dict(cik="0000000001", accepted=days,
+                period=pd.Timestamp("2025-03-31"), source=sources + ["a", "a"],
+                op_income_ttm=[12., 99., np.nan, 16.], op_margin_ttm=[0.1, 0.2, np.nan, 0.3],
+                fund_ttm_ready=[1., 1., 0., 1.], audit_status=audits + [None, None]))
+            for rows in (history, history.iloc[::-1]):
+                stream = io.BytesIO()
+                rows.to_parquet(stream, index=False)
+                stream.seek(0)
+                joined = p.asof_join_fundamentals(ask, pd.read_parquet(stream))
+                self.assertTrue(joined[["op_income_ttm", "op_margin_ttm"]].iloc[:2].isna().all().all())
+                self.assertTrue(joined.fund_ttm_fallback_used.eq(0.).all())
+                self.assertEqual(joined.op_income_ttm.iloc[2], 16.)
+        history.loc[0, "period"] = pd.Timestamp("2024-12-31")
+        for rows in (history, history.iloc[::-1]):
+            self.assertTrue(pd.isna(p.asof_join_fundamentals(ask, rows).op_income_ttm.iloc[0]))
+        history.loc[1, "source"] = "a"
+        for rows in (history, history.iloc[::-1]):
+            self.assertEqual(p.asof_join_fundamentals(ask, rows).op_income_ttm.iloc[0], 99.)
+
+    def test_impossible_fiscal_clock_and_unverified_source_sentinels(self):
+        import r1000_pipeline as p
+        days = pd.to_datetime(["2025-04-10", "2025-07-10"])
+        ask = pd.DataFrame(dict(cik10="0000000001", rebalance_date=days))
+        panel = pd.DataFrame(dict(cik="0000000001", accepted=days, source="a",
+            period=pd.to_datetime(["2025-04-30", "2025-06-30"]),
+            op_income_ttm=[12., np.nan], fund_ttm_ready=[1., 0.]))
+        result = p.asof_join_fundamentals(ask, panel)
+        self.assertTrue(result.op_income_ttm.isna().all())
+        self.assertTrue(result.fund_ttm_fallback_used.eq(0.).all())
+        panel.loc[0, "period"] = pd.Timestamp("2025-03-31")
+        panel["fund_ttm_ready"] = 1.
+        panel["fund_ttm_numerically_complete"] = [1., 0.]
+        for label in ("unknown", " UnKnown ", "N/A", "none", "Unverified", "<NA>"):
+            row = p.asof_join_fundamentals(ask, panel.assign(source=label)).iloc[1]
+            self.assertEqual(row.op_income_ttm, 12.)
+            self.assertEqual(row.fund_ttm_fallback_source_status, "UNVERIFIED")
+            self.assertEqual(row.fund_ttm_ready, 0.)
+
     def test_legacy_ttm_numerical_completeness_keeps_age_bounded_fallback_unverified(self):
         import r1000_features as f
         import r1000_pipeline as p
