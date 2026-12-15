@@ -55,6 +55,7 @@ UNMETERED_DEBIT_ORIGINS = {
         parent_reservation_sha256="5ee5e7869fe3a97984f0718431b8ec46a433a38a25e36f655fac3427ef4af700",
         parent_checkpoint_sha256="afc20d7cc72a68777d90b71b28581efdd3e2ba5c2c209f9fc548fb0350cd7dfa",
         head_sha="97e5ec9b0af31c7005e234eac0b18676b55a3a08",
+        history_sha256="ef8039a726da3352c82bd64ac791f2dacf02b369b001a9be51f466ec44baafff",
         refusals=(
             ("97e5ec9b0af31c7005e234eac0b18676b55a3a08", dict(
                 run_id=48814093482, job_id=150084997337, artifact_id=16538046189,
@@ -63,6 +64,10 @@ UNMETERED_DEBIT_ORIGINS = {
             ("cb33f32d19db93a18b45e81a28924c4c8a0b42d9", dict(
                 run_id=48988412679, job_id=150677132627, artifact_id=16622024746,
                 artifact_sha256="c793be2268fc1692efd0a5425f0ffd83e4e34e1aa6e23d3316d5e19165476193",
+            )),
+            ("cbf174cd954c056f40a229e27da6a06dcd8e4bc2", dict(
+                run_id=49630566741, job_id=152850207845, artifact_id=16922279961,
+                artifact_sha256="a1069e23b69e2825e3a945291ea79e72037571dbfd57b3925a8f94b23ce28acc",
             )),
         ),
     ),
@@ -507,6 +512,12 @@ def validate_unmetered_debit(renewal, spec):
     return debit if isinstance(debit, list) else [debit]
 
 
+def renewal_history_sha256(runs):
+    rows = [{key: run.get(key) for key in RUN_ACCOUNTING_FIELDS}
+            for run in sorted(runs, key=lambda run: run["id"])]
+    return managed.sha(rows)
+
+
 def verify_unmetered_debit_history(chronological, original, parent_run_id, origin):
     reason = "MANAGED_BUDGET_RENEWAL_ACCOUNTING"
     refusals = origin["refusals"]
@@ -528,6 +539,8 @@ def verify_unmetered_debit_history(chronological, original, parent_run_id, origi
                 and previous_end <= utc(run["created_at"]) <= utc(run["updated_at"]), reason)
         previous_end = utc(run["updated_at"])
         verified.append((run, proof))
+    if "history_sha256" in origin:
+        require(renewal_history_sha256(chronological) == origin["history_sha256"], reason)
     return verified
 
 
@@ -594,14 +607,13 @@ def continuation_accounting(control, original, gh, parent_run_id, *, now=None, r
                     <= utc(lifecycle["created_at"]) <= utc(lifecycle["updated_at"]),
                     "MANAGED_BUDGET_RENEWAL_ACCOUNTING")
         reserved_count = 1
-    proof = [{key: run.get(key) for key in RUN_ACCOUNTING_FIELDS} for run in sorted(prior, key=lambda run: run["id"])]
     parent_carried = {key: original["opening_usage"][key] + reserved_count * reserve[key]
                       for key in managed.TOTAL_KEYS}
     carried = {key: amount + len(unmetered_runs) * reserve[key] for key, amount in parent_carried.items()}
     parent_sha = managed.sha({key: value for key, value in original.items() if key != "approval_reference"})
     require(now is not None and reserved_count == original["max_runs"]
             and renewal["parent_control_sha256"] == parent_sha
-            and renewal["parent_reservations_sha256"] == managed.sha(proof)
+            and renewal["parent_reservations_sha256"] == renewal_history_sha256(prior)
             and parent_carried == original["cumulative_ceiling"] and carried == control["opening_usage"]
             and control["per_run_allowance"] == allowance
             and control["max_active_seconds_per_run"] <= original["max_active_seconds_per_run"]

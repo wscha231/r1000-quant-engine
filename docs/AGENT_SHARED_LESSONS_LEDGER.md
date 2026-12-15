@@ -13240,3 +13240,9 @@ round-trip precision for the as-traded path.
 - Same-clock collisions must be resolved before both monthly selection and fallback source segmentation. Test reversed cached rows, impossible period clocks, contradictory audited amounts and source sentinels.
 - A fallback allowlist is insufficient for filing identity. Test cost-only, assets-only and newly added field conflicts after persistence. Quarantine the complete release before it reaches factors or subsequent gap filling. Treat a date-only filing clock as unverified until delivery and cutoff are bound.
 - Parquet native filing metadata may contain a nested struct or list. Compare structured content after readback, including identical and contradictory duplicates, before any deduplication can hide them. Include mixed millisecond and nanosecond join clocks.
+
+- A1 renewal after a delayed scheduled refusal. Keep the original
+  reservation and append one full debit for the newly verified run. Pin the
+  complete history digest so a replacement approval cannot authorize
+  changed hosted timestamps. Refuse overlapping, missing or repeated
+  runs. [Hosted refusal](https://github.com/wscha231/r1000-quant-engine/actions/runs/49630566741)
