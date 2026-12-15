@@ -2333,6 +2333,60 @@ class NativeFinancialContextTests(unittest.TestCase):
             pd.testing.assert_frame_equal(*results)
         self.assertEqual(p.asof_join_fundamentals(ask, raw).op_income_ttm.tolist(), [12., 12., 16., 16.])
 
+    def test_annual_ttm_survives_repeated_direct_quarter(self):
+        from tempfile import TemporaryDirectory
+        import r1000_pipeline as p
+        from r1000_config import EngineConfig
+        cik = "0000000001"
+        facts = []
+        for i, (year, quarter, value) in enumerate([
+            (2024, 1, 10.), (2024, 2, 20.), (2024, 4, 100.), (2025, 1, 20.), (2025, 2, 25.)
+        ]):
+            annual = quarter == 4
+            q = pd.Period(f"{year}Q{quarter}", freq="Q")
+            facts.append(dict(start=f"{year}-01-01" if annual else str(q.start_time.date()),
+                              end=str(q.end_time.date()), val=value, fy=year,
+                              filed=str((q.end_time + pd.Timedelta(days=45 if annual else 15)).date()),
+                              form="10-K" if annual else "10-Q", fp="FY" if annual else f"Q{quarter}",
+                              accn=f"0000000001-25-{i+1:06d}"))
+        req = pd.DataFrame(dict(cik10=[cik], rebalance_date=[pd.Timestamp("2025-07-15")]))
+        with TemporaryDirectory() as tmp, patch.object(p, "companyfacts_bulk_sources", return_value=[]), \
+             patch.object(p, "panel_latest_flow_coverage", return_value=1.), \
+             patch.object(p, "select_fund_panel_refresh_ciks", return_value=[cik]), \
+             patch.object(p, "build_fund_panel_for_ciks", return_value=pd.DataFrame()):
+            path = Path(tmp) / "fund_panel_latest.parquet"
+            for batch in (facts, facts[-1:], facts[-1:], facts):
+                payload = {"facts": {"us-gaap": {"OperatingIncomeLoss": {"units": {"USD": batch}}}}}
+                with patch.object(p, "load_sec_companyfacts_json", return_value=payload):
+                    p.load_or_update_fund_panel(EngineConfig(), {"feature_store": path.parent}, [cik])
+                data = pd.read_parquet(path)
+                view = p.asof_join_fundamentals(req, data)
+                self.assertEqual(view.op_income.iat[0], 25.)
+                self.assertEqual(view.op_income_cum_value.iat[0], 45.)
+                self.assertEqual(view.op_income_ttm.iat[0], 115.)
+                self.assertEqual(view.op_income_ttm_cum_fallback_used.iat[0], 1.)
+            # Competing observed sums and changed raw proof still fail closed.
+            last = data.iloc[[-1]].copy()
+            for field, value in [("op_income_cum_value", 47.), ("op_income_fact_provenance", "[]")]:
+                changed = last.copy()
+                changed[field] = value
+                for frames in ((last, changed), (changed, last)):
+                    result = p.recompute_fund_panel_derived_columns(pd.concat(frames))
+                    self.assertEqual(result.audit_status.iat[0], "CONFLICT")
+                    self.assertTrue(pd.isna(result.op_income.iat[0]))
+            # Mirror case: Q2 reports only a YTD amount. Its standalone
+            # quarter is derived, and must survive Q2-only refreshes.
+            separate = path.parent / "cumulative"
+            separate.mkdir()
+            ytd = dict(facts[1], start="2024-01-01", val=30.)
+            for batch in ([facts[0], ytd], [ytd], [ytd]):
+                payload = {"facts": {"us-gaap": {"OperatingIncomeLoss": {"units": {"USD": batch}}}}}
+                with patch.object(p, "load_sec_companyfacts_json", return_value=payload):
+                    p.load_or_update_fund_panel(EngineConfig(), {"feature_store": separate}, [cik])
+                row = pd.read_parquet(separate / path.name).iloc[-1]
+                self.assertEqual(row.op_income, 20.)
+                self.assertEqual(row.op_income_cum_value, 30.)
+
     def test_same_companyfacts_release_after_shorter_refresh(self):
         from tempfile import TemporaryDirectory
         import r1000_pipeline as p

@@ -3436,6 +3436,9 @@ def _guard_native_restatements(d: pd.DataFrame) -> pd.DataFrame:
         return d
     # This path already runs separately per native feed. The temporary
     # partition ordinal describes physical order, not filing identity.
+    if not d.index.is_unique:
+        d = d.reset_index(drop=True)
+        repeated = repeated.reset_index(drop=True)
     order = [c for c in d if c.lstrip("_") == "financial_input_ordinal" or c == "candidate_ordinal"]
     # Strip batch products before comparing inputs. A one-quarter refresh
     # and a five-quarter cache can agree on every filing while only one
@@ -3473,43 +3476,63 @@ def _guard_native_restatements(d: pd.DataFrame) -> pd.DataFrame:
         payload[col] = payload[col].map(_monthly_cell_key)
     counts = payload.groupby([d.loc[repeated, k] for k in key],
                              dropna=False).transform("nunique", dropna=False)
-    # Direct quarters can carry a secondary YTD sum built from earlier
-    # filings. With a shorter input those parents can be absent. If the
-    # direct statements agree, discard only the inconsistent computed
-    # sum, never a reported cumulative amount or its original proof.
+    # Direct quarters can carry a secondary YTD sum, and a filed YTD
+    # amount can carry a derived quarter. A short refresh can lack the
+    # prior inputs for one side. Keep an entire, fully evidenced row only
+    # when the reported side, scope and original proof match. Never splice
+    # complementary rows or resolve competing non-null derivations.
+    part = d.loc[repeated]
+    by = [part[k] for k in key]
+    prefer = pd.Series(True, index=part.index)
+    alternatives = pd.Series(False, index=part.index)
+    def kind(value):
+        try:
+            doc = json.loads(value) if isinstance(value, str) else value
+            return doc.get("derivation") if isinstance(doc, dict) else None
+        except ValueError:
+            return None
     for col in [c for c in counts if c.endswith("_cum_value")]:
         field = col[:-len("_cum_value")]
-        proof, raw = field + "_cum_provenance", field + "_fact_provenance"
-        if proof not in d or raw not in d or field not in d:
+        raw = field + "_fact_provenance"
+        if raw not in d or field not in d:
             continue
-        def ytd_product(value):
-            try:
-                doc = json.loads(value) if isinstance(value, str) else value
-                return isinstance(doc, dict) and doc.get("derivation") == "native_quarter_plus_prior_ytd"
-            except ValueError:
-                return False
-        bundle = [field + "_" + name for name in (
-            "cum_value", "cum_start", "cum_provenance", "cum_status", "cum_missing_reason",
-            "cum_value_cum_start", "cum_value_cum_provenance", "cum_value_cum_status",
-            "cum_value_cum_missing_reason") if field + "_" + name in counts]
-        varied = counts[bundle].gt(1).any(axis=1)
-        if not varied.any():
-            continue
-        part = d.loc[repeated]
-        auxiliary = part[proof].map(ytd_product)
-        safe = (part[field].notna() & ~part[raw].map(_native_optional_text_absent)
-                & (auxiliary | part[col].isna()))
-        by = [part[k] for k in key]
-        reset = (varied & auxiliary.groupby(by, dropna=False).transform("any")
-                 & safe.groupby(by, dropna=False).transform("all"))
-        if reset.any():
-            counts.loc[reset, bundle] = 1
-            mask = repeated.copy()
-            mask.loc[repeated] = reset.to_numpy()
-            for column in bundle:
-                d[column] = d[column].mask(mask)
+        for side, value, direct, derivation in (
+            ("cum", col, field, "native_quarter_plus_prior_ytd"),
+            ("flow", field, col, "native_ytd_minus_prior_ytd"),
+        ):
+            prefix = field + "_" + side + "_"
+            proof, reason = prefix + "provenance", prefix + "missing_reason"
+            if proof not in d or reason not in d or not counts[value].gt(1).any():
+                continue
+            complete = part[value].notna() & part[proof].map(kind).eq(derivation)
+            short = part[value].isna() & part[reason].isin((
+                "missing_previous_fiscal_quarter", "missing_previous_cumulative", "future_ytd_parent"))
+            safe = (part[direct].notna() & ~part[raw].map(_native_optional_text_absent)
+                    & (complete | short))
+            select = (safe.groupby(by, dropna=False).transform("all")
+                      & complete.groupby(by, dropna=False).transform("any")
+                      & short.groupby(by, dropna=False).transform("any"))
+            if not select.any():
+                continue
+            bundle = [value] + [base + "_" + side + "_" + suffix
+                                for base in (field, col)
+                                for suffix in ("start", "provenance", "missing_reason", "status")
+                                if base + "_" + side + "_" + suffix in counts]
+            observed = payload.loc[complete, bundle].groupby(
+                [k.loc[complete] for k in by], dropna=False).transform("nunique", dropna=False)
+            contested = observed.gt(1).any(axis=1).reindex(part.index, fill_value=False)
+            select &= ~contested.groupby(by, dropna=False).transform("any")
+            counts.loc[select, bundle] = 1
+            prefer &= ~select | complete
+            alternatives |= select
     reject = repeated.copy()
-    reject.loc[repeated] = counts.gt(1).any(axis=1).to_numpy()
+    rejected = counts.gt(1).any(axis=1) | ~prefer.groupby(by, dropna=False).transform("any")
+    reject.loc[repeated] = rejected.to_numpy()
+    if alternatives.any():
+        drop = repeated.copy()
+        drop.loc[repeated] = (alternatives & ~prefer & ~rejected).to_numpy()
+        d = d.loc[~drop].copy()
+        reject = reject.loc[~drop]
     if reject.any():
         hold = {*key, *order, "financial_metadata_version", "source", "financial_source",
                 "fundamental_source"}
