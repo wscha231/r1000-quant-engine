@@ -2333,6 +2333,50 @@ class NativeFinancialContextTests(unittest.TestCase):
             pd.testing.assert_frame_equal(*results)
         self.assertEqual(p.asof_join_fundamentals(ask, raw).op_income_ttm.tolist(), [12., 12., 16., 16.])
 
+    def test_native_refresh_preserves_same_clock_conflict_and_prior_vintages(self):
+        from tempfile import TemporaryDirectory
+        import r1000_pipeline as p
+        from r1000_config import EngineConfig
+        cik = "0000000001"
+        days = pd.to_datetime(["2025-01-15", "2025-04-10", "2025-07-15"])
+        ask = pd.DataFrame(dict(cik10=cik, rebalance_date=days))
+        def record(i, value, axis="Consolidated"):
+            raw = pd.DataFrame([dict(cik=cik, accepted=days[i], field_name="assets",
+                period=pd.Timestamp("2025-03-31" if i else "2024-12-31"), value=value,
+                context_dimensions={"BusinessSegmentsAxis": axis})])
+            return p.pivot_companyfacts_fields(raw, "value").assign(
+                accepted=days[i], source="companyfacts", financial_metadata_version="native-unit-fiscal-v1")
+        prior, original, correction = record(0, 75.), record(1, 100.), record(2, 130.)
+        for variant, rejected in [(original, False), (record(1, 120.), True),
+                                  (record(1, 100., "Other"), True)]:
+            for cached, refreshed in [(original, variant), (variant, original)]:
+                with TemporaryDirectory() as tmp:
+                    path = Path(tmp) / "fund_panel_latest.parquet"
+                    pd.concat([prior, cached], ignore_index=True).to_parquet(path, index=False)
+                    with patch.object(p, "panel_latest_flow_coverage", return_value=1.), \
+                         patch.object(p, "select_fund_panel_refresh_ciks", return_value=[cik]), \
+                         patch.object(p, "build_companyfacts_panel_for_ciks", return_value=refreshed), \
+                         patch.object(p, "build_fund_panel_for_ciks", return_value=pd.DataFrame()):
+                        p.load_or_update_fund_panel(EngineConfig(), {"feature_store": path.parent}, [cik])
+                        before = p.asof_join_fundamentals(ask, pd.read_parquet(path))
+                        # Repeating a refresh now compares raw and derived
+                        # statements and can change the batch-local ordinal.
+                        with patch.object(p, "build_companyfacts_panel_for_ciks",
+                                          return_value=refreshed.assign(candidate_ordinal=7)):
+                            p.load_or_update_fund_panel(EngineConfig(), {"feature_store": path.parent}, [cik])
+                        again = p.asof_join_fundamentals(ask, pd.read_parquet(path))
+                        with patch.object(p, "build_companyfacts_panel_for_ciks", return_value=correction):
+                            p.load_or_update_fund_panel(EngineConfig(), {"feature_store": path.parent}, [cik])
+                        after = p.asof_join_fundamentals(ask, pd.read_parquet(path))
+                for view in (before, again, after):
+                    self.assertEqual(view.assets.iat[0], 75.)
+                    if rejected:
+                        self.assertTrue(pd.isna(view.assets.iat[1]))
+                        self.assertEqual(view.audit_status.iat[1], "CONFLICT")
+                    else:
+                        self.assertEqual(view.assets.iat[1], 100.)
+                self.assertEqual(after.assets.iat[2], 130.)
+
     def test_native_release_context_conflict_survives_recompute_and_readback(self):
         import io
         import r1000_pipeline as p

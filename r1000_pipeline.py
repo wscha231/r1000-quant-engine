@@ -1625,7 +1625,7 @@ def reuse_fingerprint(cfg: EngineConfig, scope: str) -> str:
         "engine_version": ENGINE_REUSE_VERSION,
         "macro_feature_policy": MACRO_FEATURE_PREFIX_POLICY,
         "snapshot_policy": "separate-coverage-before-factors-v1",
-        "monthly_ttm_policy": "native-release-pre-dedup-v1",
+        "monthly_ttm_policy": "native-release-pre-dedup-v2",
         "scope": str(scope),
         "config": cfg_dict,
     }
@@ -2906,9 +2906,27 @@ def combine_fund_panels(primary: pd.DataFrame, secondary: pd.DataFrame) -> pd.Da
     combo["period"] = pd.to_datetime(combo["period"], errors="coerce")
     combo["accepted"] = datetime_series_or_default(combo, "accepted")
     combo = combo.sort_values(["cik", "period", "_source_rank", "accepted"], ascending=[True, True, True, False])
+    # Source precedence is a choice of feed, not a choice of vintage.
+    # Retain all statements of the selected native feed, including a
+    # cache/refresh collision, until recomputation compares the payload.
+    keys = ["cik", "period"]
+    native = financial_native_mask(combo)
+    winner = ~combo.duplicated(keys)
+    first = combo.index.to_series().groupby(
+        [combo[c] for c in keys], dropna=False, sort=False).transform("first")
+    chosen = native & first.map(native)
+    named = pd.Series(False, index=combo.index)
+    for col in ("source", "financial_source", "fundamental_source"):
+        if col in combo:
+            label = _monthly_source_label(combo[col])
+            selected = first.map(label)
+            chosen &= (label.eq(selected).fillna(False) | (label.isna() & selected.isna()))
+            named |= label.notna()
+    same_rank = combo["_source_rank"].eq(first.map(combo["_source_rank"]))
+    retain = chosen & (named | same_rank) & combo["accepted"].notna() & combo["period"].notna()
     # Select an entire source row, including its nulls and evidence. groupby.first
     # silently spliced a secondary value onto primary unit/accession metadata.
-    grouped = combo.drop_duplicates(["cik", "period"], keep="first").copy()
+    grouped = combo.loc[winner | retain].copy()
     if "_source_rank" in grouped.columns:
         grouped = grouped.drop(columns=["_source_rank"])
     return grouped
@@ -7702,6 +7720,16 @@ def load_or_update_fund_panel(
     elif new_panel.empty:
         panel = base.copy()
     else:
+        # A raw native refresh and an already-derived cache have different
+        # output columns even when the disclosure is unchanged. Bring both
+        # sides to the same stage before comparing them, never coalescing
+        # amounts or context columns from the other side.
+        if ("financial_context_status" in base and "financial_context_status" not in new_panel
+                and financial_native_mask(new_panel).all()):
+            new_panel = recompute_fund_panel_derived_columns(new_panel, 0, 0)
+        if ("financial_context_status" in new_panel and "financial_context_status" not in base
+                and financial_native_mask(base).all()):
+            base = recompute_fund_panel_derived_columns(base, 0, 0)
         panel = combine_fund_panels(new_panel, base)
     # yfinance quarterly supplement: fills gaps where SEC data is missing
     if ticker_cik_map:

@@ -3345,8 +3345,11 @@ def _guard_native_restatements(d: pd.DataFrame) -> pd.DataFrame:
         return d
     # This path already runs separately per native feed. The temporary
     # partition ordinal describes physical order, not filing identity.
-    order = [c for c in d if c.lstrip("_") == "financial_input_ordinal"]
-    cols = [c for c in d if c not in key and c not in order]
+    order = [c for c in d if c.lstrip("_") == "financial_input_ordinal" or c == "candidate_ordinal"]
+    # History depth belongs to the batch. It is recomputed just below
+    # after resolving duplicates, never carried as statement evidence.
+    cols = [c for c in d if c not in key and c not in order
+            and c != "fund_history_quarters_available"]
     payload = d.loc[repeated, cols].copy()
     for col in payload.select_dtypes(include="object"):
         payload[col] = payload[col].map(_monthly_cell_key)
@@ -3362,6 +3365,41 @@ def _guard_native_restatements(d: pd.DataFrame) -> pd.DataFrame:
         d.loc[reject, "audit_status"] = "CONFLICT"
         d.loc[reject, "fundamental_missing_reason"] = "conflicting_native_release"
     return d
+
+
+def _native_release_history(d: pd.DataFrame) -> Optional[pd.DataFrame]:
+    """Derive each native vintage from its own available prefixes.
+
+    Replay an issuer only for an amendment or out-of-order release.
+    Each calculation sees just one version per available period.
+    """
+    dated = d.dropna(subset=["cik", "period", "accepted"]).reset_index(drop=True)
+    events = dated.sort_values(["cik", "accepted", "period"], kind="stable").drop_duplicates(
+        ["cik", "period", "accepted"], keep="last")
+    # A late first filing for an older period is also a boundary.
+    amendments = events.duplicated(["cik", "period"]) | events["period"].lt(
+        events.groupby("cik", sort=False)["period"].cummax())
+    if not amendments.any():
+        return None
+    changing = events.loc[amendments, "cik"].unique()
+    stable = d.loc[~d["cik"].isin(changing)]
+    parts = []
+    if not stable.empty:
+        parts.append(recompute_fund_panel_derived_columns(stable, 0, 0))
+    for _, history in events[events["cik"].isin(changing)].groupby("cik", sort=False):
+        clocks = history.loc[amendments.loc[history.index], "accepted"].unique()
+        lower = None
+        for upper in [*clocks, None]:
+            prefix = history if upper is None else history[history["accepted"].lt(upper)]
+            selected = prefix.drop_duplicates("period", keep="last")
+            # Compute the segment from just the rows known at its start.
+            derived = _derive_fund_history(selected.copy(), True, 0, 0)
+            if lower is not None:
+                derived = derived[derived["accepted"].ge(lower)]
+            parts.append(derived)
+            lower = upper
+    return pd.concat(parts, ignore_index=True).sort_values(
+        ["cik", "accepted", "period"], kind="stable").reset_index(drop=True)
 
 
 def recompute_fund_panel_derived_columns(
@@ -3396,6 +3434,14 @@ def recompute_fund_panel_derived_columns(
     d["accepted"] = pd.to_datetime(d["accepted"], errors="coerce")
     if typed_native:
         d = _guard_native_restatements(d)
+        history = _native_release_history(d)
+        if history is not None:
+            return history
+    return _derive_fund_history(d, typed_native, ffill_quarters, balance_ffill_quarters)
+
+
+def _derive_fund_history(d: pd.DataFrame, typed_native: bool,
+                         ffill_quarters: int, balance_ffill_quarters: int) -> pd.DataFrame:
     def same_units(*fields: str) -> pd.Series:
         units = pd.concat([d.get(f"{f}_unit", pd.Series(None, index=d.index, dtype=object)) for f in fields], axis=1)
         compatible = pd.Series([native_financial_contexts_match([native_financial_context(row, field) for field in fields])
