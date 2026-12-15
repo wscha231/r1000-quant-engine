@@ -2365,6 +2365,19 @@ class NativeFinancialContextTests(unittest.TestCase):
                 self.assertEqual(view.op_income_cum_value.iat[0], 45.)
                 self.assertEqual(view.op_income_ttm.iat[0], 115.)
                 self.assertEqual(view.op_income_ttm_cum_fallback_used.iat[0], 1.)
+            # A second, valid YTD observation for the same release must
+            # not veto the selected standalone quarter in the bridge.
+            mixed = path.parent / "mixed"
+            mixed.mkdir()
+            extra = [dict(facts[1], start="2024-01-01", val=30.),
+                     dict(facts[-1], start="2025-01-01", val=45.)]
+            payload = {"facts": {"us-gaap": {"OperatingIncomeLoss": {"units": {"USD": facts + extra}}}}}
+            with patch.object(p, "load_sec_companyfacts_json", return_value=payload):
+                p.load_or_update_fund_panel(EngineConfig(), {"feature_store": mixed}, [cik])
+            view = p.asof_join_fundamentals(req, pd.read_parquet(mixed / path.name))
+            self.assertEqual(view.op_income.iat[0], 25.)
+            self.assertEqual(view.op_income_cum_value.iat[0], 45.)
+            self.assertEqual(view.op_income_ttm.iat[0], 115.)
             # Competing observed sums and changed raw proof still fail closed.
             last = data.iloc[[-1]].copy()
             for field, value in [("op_income_cum_value", 47.), ("op_income_fact_provenance", "[]")]:
@@ -2388,6 +2401,24 @@ class NativeFinancialContextTests(unittest.TestCase):
                 view = p.asof_join_fundamentals(req, pd.read_parquet(bad / path.name))
                 self.assertEqual(view.op_income.iat[0], 25.)
                 self.assertEqual(view.op_income_ttm.iat[0], 115.)
+            changed = data.copy()
+            changed.loc[changed.period.eq(pd.Timestamp("2025-03-31")), "op_income_cum_value"] = 95.
+            repaired = p.recompute_fund_panel_derived_columns(changed)
+            view = p.asof_join_fundamentals(req, repaired)
+            self.assertEqual(view.op_income.iat[0], 25.)
+            self.assertEqual(view.op_income_cum_value.iat[0], 45.)
+            self.assertEqual(view.op_income_ttm.iat[0], 115.)
+            # Pre-audited parents are unavailable to later filings even
+            # when the cached raw statement still carries their amounts.
+            for status in ("NO_COMPONENT", "CONFLICT"):
+                audited = data.copy()
+                audited["audit_status"] = pd.Series(None, index=audited.index, dtype=object)
+                audited.loc[audited.period.eq(pd.Timestamp("2025-03-31")), "audit_status"] = status
+                flagged = p.recompute_fund_panel_derived_columns(audited)
+                view = p.asof_join_fundamentals(req, flagged)
+                self.assertEqual(view.op_income.iat[0], 25.)
+                self.assertTrue(pd.isna(view.op_income_cum_value.iat[0]))
+                self.assertTrue(pd.isna(view.op_income_ttm.iat[0]))
             # A refused Q1 may not survive inside the Q2 cumulative proof.
             for _ in range(2):
                 conflict = dict(facts[3], val=99.)

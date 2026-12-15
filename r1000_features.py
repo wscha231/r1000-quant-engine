@@ -3428,6 +3428,31 @@ def _fund_history_outputs() -> list[str]:
     return carry_cols
 
 
+def _quarantine_native_parents(d: pd.DataFrame) -> pd.DataFrame:
+    """Withhold refused statements before they can feed any descendant."""
+    status = d.get("audit_status", pd.Series(None, index=d.index, dtype=object))
+    denied = status.notna() & ~status.isin(["RECONCILED"])
+    refused = denied | d["period"].dt.tz_localize(None).gt(d["accepted"].dt.tz_localize(None))
+    tied = d.duplicated(["cik", "accepted"], keep=False)
+    if tied.any():
+        # As in the monthly reader, comparative periods sharing a clock
+        # must agree on the audit disposition of the entire disclosure.
+        keys = [d["cik"], d["accepted"]]
+        refused |= status.map(_monthly_cell_key).groupby(
+            keys, dropna=False).transform("nunique", dropna=False).gt(1)
+        refused = refused.groupby(keys, dropna=False).transform("any")
+    if not refused.any():
+        return d
+    hold = {"cik", "accepted", "period", "financial_metadata_version", "source",
+            "financial_source", "fundamental_source", "audit_status", "candidate_ordinal",
+            "fundamental_missing_reason"}
+    for col in d.columns.difference(list(hold)):
+        if col.lstrip("_") != "financial_input_ordinal":
+            d[col] = d[col].mask(refused)
+    d["audit_status"] = status.astype(object).where(~refused | (denied & ~tied), "CONFLICT")
+    return d
+
+
 def _guard_native_restatements(d: pd.DataFrame) -> pd.DataFrame:
     """Preserve a rejection before same-clock duplicates can collapse."""
     key = ["cik", "period", "accepted"]
@@ -3612,7 +3637,7 @@ def recompute_fund_panel_derived_columns(
     d["period"] = pd.to_datetime(d["period"], errors="coerce")
     d["accepted"] = pd.to_datetime(d["accepted"], errors="coerce")
     if typed_native:
-        d = _guard_native_restatements(d)
+        d = _quarantine_native_parents(_guard_native_restatements(d))
         history = _native_release_history(d)
         if history is not None:
             return history
@@ -3631,6 +3656,39 @@ def _rebuild_native_flows(d: pd.DataFrame, field: str, vintage_start) -> None:
             return json.loads(value) if isinstance(value, str) else value
         except ValueError:
             return None
+
+    def selected_values(idx, proof, raw):
+        if (not isinstance(raw, list) or not isinstance(proof, dict)
+                or proof.get("derivation") != "native_period_selection"
+                or proof.get("parents") != [raw]
+                or str(d.at[idx, "period"])[:10] != proof.get("period_end")):
+            return []
+        # A disclosure can carry competing durations, tags or units.
+        # Keep all alternatives in the original audit document.
+        unit = d.at[idx, field + "_unit"] if field + "_unit" in d else None
+        tag = d.at[idx, field + "_source_tag"] if field + "_source_tag" in d else None
+        if not isinstance(unit, str) or not isinstance(tag, str):
+            return []
+        return [safe_float(x.get("value")) for x in raw if isinstance(x, dict)
+                and str(x.get("start"))[:10] == proof.get("period_start")
+                and str(x.get("period"))[:10] == proof.get("period_end")
+                and x.get("unit") == unit and x.get("source_tag") == tag]
+
+    # Even a Q1 or annual cumulative amount can come from a cache.
+    # Re-read each reported operand from its selected source interval
+    # before processing any generated chain. Do not fill refused values.
+    for side, target in (("cum", cumulative), ("flow", field)):
+        tag = field + "_" + side + "_"
+        proofs = d[tag + "provenance"].map(document)
+        direct = proofs.map(lambda doc: isinstance(doc, dict) and doc.get("derivation") == "native_period_selection")
+        for idx in d.index[direct & d[target].notna()]:
+            proof = proofs.at[idx]
+            raw = document(d.at[idx, field + "_fact_provenance"])
+            amounts = selected_values(idx, proof, raw)
+            if amounts and np.isfinite(amounts[0]) and all(n == amounts[0] for n in amounts):
+                d.at[idx, target] = amounts[0]
+            else:
+                d.at[idx, target] = np.nan
 
     # Sorted within a single feed. Never carry a sum across a refused
     # parent, or reuse a quarterly difference computed before an amendment.
@@ -3652,15 +3710,14 @@ def _rebuild_native_flows(d: pd.DataFrame, field: str, vintage_start) -> None:
             raw = document(row.get(field + "_fact_provenance"))
             prior = d.loc[idx - 1] if idx else None
             amount = safe_float(row[direct])
+            selected = selected_values(idx, original, raw)
             cutoff = row["accepted"] if vintage_start is None else max(row["accepted"], vintage_start)
             ok = (prior is not None and pd.notna(row["cik"]) and pd.notna(prior["cik"])
-                  and row["cik"] == prior["cik"] and str(prior.get("audit_status")) != "CONFLICT"
+                  and row["cik"] == prior["cik"] and (pd.isna(prior.get("audit_status")) or prior.get("audit_status") == "RECONCILED")
                   and prior["accepted"] <= cutoff
                   and 70 <= (row["period"] - prior["period"]).days <= 120
                   and safe_float(prior["quarter_index"]) + 1 == safe_float(row["quarter_index"])
-                  and isinstance(original, dict) and original.get("derivation") == "native_period_selection"
-                  and isinstance(raw, list) and raw and original.get("parents") == [raw]
-                  and all(isinstance(x, dict) and safe_float(x.get("value")) == amount for x in raw)
+                  and bool(selected) and all(x == amount for x in selected)
                   and isinstance(row.get(field + "_unit"), str)
                   and row[field + "_unit"] == prior.get(field + "_unit")
                   and isinstance(row.get(field + "_context_parent"), str)
