@@ -13235,3 +13235,5 @@ round-trip precision for the as-traded path.
 - A4 date-archive research. Schedule expected ALFRED periods independently of delivered rows, and freeze both operands at their own cutoffs. Reserve the 63-session lookback before enforcing contiguous Native reader coverage. Use the exchange calendar for holiday fixtures and a Git checkout for provenance tests. A verified partial lake receipt and component counts do not establish publication time, rights or a usable risk score.
 
 - A6 proof inventory. Register new PR smoke programs in the fixed proof set along with their imported implementation. Test the exact count and membership against the candidate Git tree, including both normal and optimized smoke runs.
+
+- Monthly legacy TTM fallback. Replaying isolated refused rows misses resurrection by a previous complete panel. Test donor and recipient source continuity, refusal, same-time ties, intervening gaps, verified direct recovery and cache round trips. Do not infer historical model use from this diagnostic.

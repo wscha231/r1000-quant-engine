@@ -2191,6 +2191,68 @@ class NativeFinancialContextTests(unittest.TestCase):
         self.assertEqual(from_null.iloc[-1]["revenues_ttm"],native_alone.iloc[-1]["revenues_ttm"])
 
 
+    def test_audited_ttm_never_resurrects_cached_values_or_donates(self):
+        import r1000_pipeline as p
+        days = pd.to_datetime(["2025-01-10", "2025-04-10", "2025-04-15", "2025-04-20", "2025-05-01"])
+        periods = pd.to_datetime(["2024-12-31"] + ["2025-03-31"] * 4)
+        request = pd.DataFrame(dict(cik10="0000000001", rebalance_date=days))
+        for refusal in ("NO_COMPONENT", "CONFLICT", "unknown"):
+            history = pd.DataFrame(dict(cik="0000000001", source="fsds", accepted=days,
+                period=periods, audit_status=[None, refusal, None, None, None],
+                op_income_ttm=[40., 99., np.nan, 42., np.nan],
+                op_margin_ttm=[0.1, 0.9, np.nan, 0.2, np.nan],
+                fund_ttm_ready=[1., 1., 0., 1., 0.]))
+            view = p.project_feature_store_frame(history, ["period", "accepted", "op_income_ttm",
+                                                         "op_margin_ttm", "fund_ttm_ready"])
+            joined = p.asof_join_fundamentals(request, view.iloc[::-1])
+            self.assertEqual(joined.op_income_ttm.iloc[0], 40.)
+            self.assertTrue(joined[["op_income_ttm", "op_margin_ttm"]].iloc[1:3].isna().all().all())
+            self.assertTrue(joined.fund_ttm_fallback_accepted.iloc[1:3].isna().all())
+            self.assertEqual(joined.fund_ttm_ready.iloc[1], 0.)
+            self.assertEqual(joined.op_income_ttm.iloc[-1], 42.)
+            self.assertEqual(joined.fund_ttm_fallback_used.iloc[-1], 1.)
+            self.assertNotIn("_ttm_segment", joined)
+
+        history.loc[1, "audit_status"] = "RECONCILED"
+        joined = p.asof_join_fundamentals(request, history)
+        self.assertEqual(joined.op_income_ttm.iloc[1], 99.)
+        self.assertTrue(pd.isna(joined.op_income_ttm.iloc[2]))
+        for rows in (history, history.iloc[::-1]):
+            tie = history.iloc[[1]].assign(audit_status="CONFLICT")
+            for data in (pd.concat([rows, tie]), pd.concat([tie, rows])):
+                result = p.asof_join_fundamentals(request, data)
+                self.assertTrue(result.op_income_ttm.iloc[1:3].isna().all())
+
+    def test_legacy_ttm_fallback_requires_continuous_source_and_period(self):
+        import r1000_pipeline as p
+        dates = pd.to_datetime(["2025-01-10", "2025-04-10", "2025-04-15"])
+        request = pd.DataFrame(dict(cik10="0000000001", rebalance_date=dates))
+        panel = pd.DataFrame(dict(cik="0000000001", accepted=dates, source="fsds",
+            period=pd.to_datetime(["2024-12-31", "2025-03-31", "2025-03-31"]),
+            op_income_ttm=[-10., np.nan, np.nan], fund_ttm_ready=[1., 0., 0.]))
+        self.assertTrue(p.asof_join_fundamentals(request, panel).op_income_ttm.eq(-10.).all())
+        for key, value in [("source", "yfinance"),
+                           ("financial_source", "other"), ("fundamental_source", "other"),
+                           ("financial_metadata_version", "native-unit-fiscal-v1")]:
+            different = panel.copy()
+            if key in ("financial_source", "fundamental_source"):
+                different[key] = "fsds"
+            different.loc[1, key] = value
+            out = p.asof_join_fundamentals(request, different)
+            self.assertTrue(out.op_income_ttm.iloc[1:].isna().all(), key)
+            self.assertTrue(out.fund_ttm_fallback_used.eq(0.).all())
+        for data in (panel.drop(columns="source"), panel.assign(source=None)):
+            unbound = p.asof_join_fundamentals(request, data)
+            self.assertTrue(unbound.fund_ttm_fallback_source_status.iloc[1:].eq("UNVERIFIED").all())
+            self.assertTrue(unbound.fund_ttm_ready.iloc[1:].eq(0.).all())
+        broken = panel.assign(source=["fsds", None, "yfinance"])
+        mixed = p.asof_join_fundamentals(request, broken)
+        self.assertEqual(mixed.fund_ttm_fallback_source_status.iloc[1], "UNVERIFIED")
+        self.assertTrue(pd.isna(mixed.op_income_ttm.iloc[2]))
+        late = panel.copy()
+        late.loc[1:, "period"] = pd.Timestamp("2024-09-30")
+        self.assertTrue(p.asof_join_fundamentals(request, late).op_income_ttm.iloc[1:].isna().all())
+
     def test_legacy_ttm_numerical_completeness_keeps_age_bounded_fallback_unverified(self):
         import r1000_features as f
         import r1000_pipeline as p
