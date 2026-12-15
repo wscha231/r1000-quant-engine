@@ -1372,7 +1372,7 @@ def normalize_latest_fundamental_snapshot(
         d = clear_latest_only_signal_columns(d)
     if apply_statement_repair:
         d = repair_latest_statement_fundamentals(cfg, paths, d)
-    d = compute_live_factor_columns(d, cfg)
+    d = compute_live_factor_columns(d, cfg, latest_view=not clear_latest_only_signals)
     if "mktcap" not in d.columns:
         d["mktcap"] = np.nan
     d["mktcap"] = pd.to_numeric(d["mktcap"], errors="coerce")
@@ -1622,6 +1622,7 @@ def reuse_fingerprint(cfg: EngineConfig, scope: str) -> str:
     payload = {
         "engine_version": ENGINE_REUSE_VERSION,
         "macro_feature_policy": MACRO_FEATURE_PREFIX_POLICY,
+        "snapshot_policy": "separate-coverage-before-factors-v1",
         "scope": str(scope),
         "config": cfg_dict,
     }
@@ -3364,20 +3365,33 @@ def sec_actual_root(cfg: EngineConfig, paths: dict[str, Path]) -> Path:
     return Path(explicit) if explicit else (paths["data_raw"] / "sec_actual")
 
 
+def _filing_available_at(d: pd.DataFrame) -> pd.Series:
+    # A period end or trade date does not establish disclosure. Do not allow
+    # a malformed later clock to silently fall back to an earlier date.
+    clocks = []
+    for key in ("filed_at", "filing_date", "accepted", "published_at", "received_at", "available_at"):
+        if key in d:
+            value = pd.to_datetime(d[key], errors="coerce", utc=True, format="mixed").dt.tz_localize(None)
+            # Date-only evidence cannot support an intraday decision that day.
+            date_only = d[key].astype(str).str.fullmatch(r"\d{4}-\d{2}-\d{2}", na=False)
+            clocks.append(value + pd.to_timedelta(date_only.astype(int), unit="D"))
+    return pd.concat(clocks, axis=1).max(axis=1, skipna=False)
+
+
 def normalize_sec_13f_snapshot(df: pd.DataFrame) -> pd.DataFrame:
     if df is None or df.empty:
         return pd.DataFrame(columns=["ticker", "filed_at"] + SEC_13F_COLUMNS)
 
     d = normalize_table_columns(df)
     ticker_col = next((c for c in ["ticker", "symbol"] if c in d.columns), None)
-    filed_col = next((c for c in ["filed_at", "filing_date", "accepted", "asof_date", "report_date"] if c in d.columns), None)
+    filed_col = next((c for c in ["filed_at", "filing_date", "accepted"] if c in d.columns), None)
     if ticker_col is None or filed_col is None:
         return pd.DataFrame(columns=["ticker", "filed_at"] + SEC_13F_COLUMNS)
 
     out = pd.DataFrame(
         {
             "ticker": d[ticker_col].map(normalize_ticker),
-            "filed_at": pd.to_datetime(d[filed_col], errors="coerce"),
+            "filed_at": _filing_available_at(d),
             "sec13f_holders_count": pd.to_numeric(d.get("holders_count", d.get("manager_count")), errors="coerce"),
             "sec13f_shares": pd.to_numeric(d.get("shares", d.get("shares_held")), errors="coerce"),
             "sec13f_value": pd.to_numeric(d.get("value", d.get("market_value")), errors="coerce"),
@@ -3403,14 +3417,14 @@ def normalize_sec_form345_snapshot(df: pd.DataFrame) -> pd.DataFrame:
 
     d = normalize_table_columns(df)
     ticker_col = next((c for c in ["ticker", "symbol"] if c in d.columns), None)
-    filed_col = next((c for c in ["filed_at", "filing_date", "accepted", "transaction_date", "date"] if c in d.columns), None)
+    filed_col = next((c for c in ["filed_at", "filing_date", "accepted"] if c in d.columns), None)
     if ticker_col is None or filed_col is None:
         return pd.DataFrame(columns=["ticker", "filed_at"] + SEC_FORM345_COLUMNS)
 
     out = pd.DataFrame(
         {
             "ticker": d[ticker_col].map(normalize_ticker),
-            "filed_at": pd.to_datetime(d[filed_col], errors="coerce"),
+            "filed_at": _filing_available_at(d),
             "sec_form345_txn_count": pd.to_numeric(d.get("txn_count", 1), errors="coerce"),
             "sec_form345_buy_shares": pd.to_numeric(d.get("buy_shares", d.get("shares_bought")), errors="coerce"),
             "sec_form345_sell_shares": pd.to_numeric(d.get("sell_shares", d.get("shares_sold")), errors="coerce"),
@@ -8196,7 +8210,7 @@ def build_universe_monthly(cfg: dict | EngineConfig, *, macro_lake=None,
         live_df = live_df[
             live_df["market_cap_live"].isna() | (live_df["market_cap_live"] >= cfg.live_min_marketcap_proxy)
         ].copy()
-    monthly = merge_live_fundamentals(monthly, live_df)
+    # Never append current ticker-only inputs to the monthly research frame.
     sec13f = load_local_sec_actual_snapshots(cfg, paths, "13f")
     form345 = load_local_sec_actual_snapshots(cfg, paths, "345")
     monthly = merge_sec_actual_snapshots(monthly, sec13f, form345)
@@ -8222,6 +8236,9 @@ def build_universe_monthly(cfg: dict | EngineConfig, *, macro_lake=None,
     )
     latest_dt = pd.to_datetime(monthly["rebalance_date"], errors="coerce").max()
     latest_view = monthly[monthly["rebalance_date"] == latest_dt].copy() if pd.notna(latest_dt) else monthly.copy()
+    # This copy is consumed by the current coverage report only. It is never
+    # concatenated with history or written to the reusable feature store.
+    latest_view = merge_live_fundamentals(latest_view, live_df, latest_view=True)
     latest_view_normalized = normalize_latest_fundamental_snapshot(
         cfg,
         paths,

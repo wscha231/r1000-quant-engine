@@ -1999,16 +1999,37 @@ def merge_trend_features_into_monthly(monthly: pd.DataFrame, panel: pd.DataFrame
     return pd.concat(chunks, ignore_index=True)
 
 
-def merge_live_fundamentals(monthly: pd.DataFrame, live_df: pd.DataFrame) -> pd.DataFrame:
-    if monthly.empty:
-        return monthly
-    d = monthly.copy()
-    if live_df is None or live_df.empty:
-        for c in LATEST_ONLY_SIGNAL_COLUMNS:
-            if c not in d.columns:
-                d[c] = np.nan
+def _history_without_snapshot(frame: pd.DataFrame) -> pd.DataFrame:
+    """An undated snapshot cannot be assigned to any backtest date, even max(date)."""
+    d = frame.copy()
+    for name in LATEST_ONLY_SIGNAL_COLUMNS:
+        d[name] = np.nan
+    # A cached repair or prior lookup must not refill the cleared inputs.
+    for name in d.columns:
+        if name.startswith(("av_stmt_", "_fh_lookup_")):
+            d[name] = np.nan
+    return d
+
+
+def merge_live_fundamentals(
+    monthly: pd.DataFrame, live_df: pd.DataFrame, *, latest_view: bool = False
+) -> pd.DataFrame:
+    """Only an explicitly separate current view may consume ticker-only data."""
+    if not latest_view:
+        return _history_without_snapshot(monthly)
+    d = _history_without_snapshot(monthly)
+    if d.empty:
         return d
-    return d.merge(live_df, on="ticker", how="left")
+    dates = pd.to_datetime(d["rebalance_date"], errors="coerce")
+    if dates.isna().any() or dates.nunique() != 1:
+        raise ValueError("latest_view_requires_single_session")
+    if live_df is None or live_df.empty:
+        return d
+    columns = [c for c in LATEST_ONLY_SIGNAL_COLUMNS if c in live_df]
+    payload = live_df.loc[:, ["ticker", *columns]]
+    return d.drop(columns=columns, errors="ignore").merge(
+        payload, on="ticker", how="left", validate="many_to_one"
+    )
 
 
 # Stage 2c (2026-04-20): cross_sectional_robust_z + _by_sector moved to r1000_helpers.py.
@@ -2535,8 +2556,14 @@ def enforce_native_valuation_context(frame: pd.DataFrame, *, _operation_cache: O
     return pd.concat([frame.drop(columns=outputs.columns, errors="ignore"), outputs], axis=1).reindex(columns=order)
 
 
-def compute_live_factor_columns(df: pd.DataFrame, cfg: Optional[EngineConfig] = None) -> pd.DataFrame:
-    d = df.copy()
+def compute_live_factor_columns(
+    df: pd.DataFrame, cfg: Optional[EngineConfig] = None, *, latest_view: bool = False
+) -> pd.DataFrame:
+    if latest_view and not df.empty and "rebalance_date" in df:
+        dates = pd.to_datetime(df["rebalance_date"], errors="coerce")
+        if dates.isna().any() or dates.nunique() != 1:
+            raise ValueError("latest_view_requires_single_session")
+    d = df.copy() if latest_view else _history_without_snapshot(df)
     valuation_cache: dict = {}
 
     def presence(col: str) -> pd.Series:
@@ -2593,13 +2620,13 @@ def compute_live_factor_columns(df: pd.DataFrame, cfg: Optional[EngineConfig] = 
     # 17% / forward_pe_final 74% / peg_final 49% on SHIPPED data because
     # SEC companyfacts + AlphaVantage free-tier (25 calls/day) leaves a wide
     # gap. Finnhub has near-100% R1000 coverage.
-    _fh_features = _load_finnhub_features_for_fallback()
+    _fh_features = _load_finnhub_features_for_fallback() if latest_view else pd.DataFrame()
     if not _fh_features.empty and "ticker" in d.columns:
         # Use prefix to avoid collision with existing fh_* columns already in df
         _fh_subset = _fh_features.rename(
             columns={c: f"_fh_lookup_{c}" for c in _fh_features.columns if c != "ticker"}
         )
-        d = d.merge(_fh_subset, on="ticker", how="left", suffixes=("", "_dup"))
+        d = d.merge(_fh_subset, on="ticker", how="left", suffixes=("", "_dup"), validate="many_to_one")
         # Drop any duplicate columns from suffix
         d = d.loc[:, ~d.columns.duplicated(keep="first")]
 

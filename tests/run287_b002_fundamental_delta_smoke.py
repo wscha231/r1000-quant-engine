@@ -1532,7 +1532,7 @@ class NativeFinancialContextTests(unittest.TestCase):
             return original(frame,column,*args,**kwargs)
         with patch.object(features,"_load_finnhub_features_for_fallback",return_value=pd.DataFrame()), \
             patch.object(features,"cross_sectional_robust_z",side_effect=capture):
-            result=features.compute_live_factor_columns(pd.DataFrame([row]))
+            result=features.compute_live_factor_columns(pd.DataFrame([row]), latest_view=True)
         self.assertEqual(result.loc[0,"sp_ttm"],1.0)
         self.assertEqual(result.loc[0,"forward_ps"],1.0)
         self.assertEqual(result.loc[0,"forward_ps_final"],1.0)
@@ -2557,7 +2557,7 @@ class NativeFinancialContextTests(unittest.TestCase):
                 row = {**self.financial(currency).to_dict(), **self.price_context(), **fx, "ticker": "SYN",
                     "px": 10.0, "current_price_live": 10.0, "mktcap": 1000.0, "revenue_growth_final": growth}
                 with patch.object(f, "_load_finnhub_features_for_fallback", return_value=pd.DataFrame()):
-                    result = p.compute_valuation_columns(f.compute_live_factor_columns(pd.DataFrame([row]))).iloc[0]
+                    result = p.compute_valuation_columns(f.compute_live_factor_columns(pd.DataFrame([row]), latest_view=True)).iloc[0]
                 for column in ("forward_ps", "forward_ps_final"):
                     self.assertAlmostEqual(result[column], expected / (2 if currency == "EUR" else 1))
 

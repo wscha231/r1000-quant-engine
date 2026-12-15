@@ -1,5 +1,9 @@
 # Agent Shared Lessons Ledger
 
+## 2026-12-15 — Isolate ticker-only snapshots before computing historical factors
+
+- Clearing selected columns after computing valuation left derived scores sensitive to a later quote. A maximum date, including a one-month replay, is not evidence of current availability. Keep the latest coverage view separate, block undated fallback lookups in historical computations, and test both historical invariance and the current positive control.
+
 ### 2026-12-14 — Keep a benchmark warmup separate from a spent supplement
 
 - A complete 252-session benchmark archive can still omit the earlier warmup.

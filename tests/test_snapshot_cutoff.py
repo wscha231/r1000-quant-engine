@@ -1,0 +1,107 @@
+"""Guard monthly factors against current-only inputs before any derived score."""
+from pathlib import Path
+import sys
+import unittest
+from unittest.mock import patch
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+import pandas as pd
+import r1000_features as ft
+import r1000_pipeline as pipe
+from r1000_config import EngineConfig, DEFAULT_FEATURES, LIVE_EVENT_ALERT_COLUMNS
+
+
+def historical(frame, payload):
+    cfg = EngineConfig()
+    data = pipe.merge_live_fundamentals(frame, payload)
+    data = pipe.compute_live_factor_columns(data, cfg)
+    data = pipe.compute_latest_flow_factor_columns(data)
+    data = pipe.apply_latest_only_signal_guard(data)
+    data = pipe.compute_valuation_columns(data, cfg)
+    return pipe.compute_strategy_blueprint_columns(data, cfg)
+
+
+class TestSnapshotCutoff(unittest.TestCase):
+    def setUp(self):
+        self.monthly = pd.DataFrame(dict(
+            ticker=list("ABCD") * 2, sector="Tech",
+            rebalance_date=pd.to_datetime(["2023-01-31"] * 4 + ["2026-01-30"] * 4),
+            close=[10., 18., 25., 36.] * 2, mktcap=[100., 180., 250., 360.] * 2,
+            revenues_ttm=[50., 70., 120., 110.] * 2,
+            sales_growth_yoy=[.05, .10, .15, .20] * 2,
+            net_income_ttm=[8., 9., 10., 11.] * 2, ocf_ttm=15., capex_ttm=3.))
+        self.live = pd.DataFrame(dict(
+            ticker=list("ABCD"), price_to_sales=[3., 8., 1., 2.],
+            revenue_growth=[.5, .4, .3, .2], forward_pe=[25., 29., 11., 12.],
+            institutional_holders_shares=12345., insider_net_shares=250.))
+
+    def test_historical_values_masks_dtypes_and_ranks(self):
+        with patch.object(ft, "_load_finnhub_features_for_fallback") as fallback:
+            for frame in (self.monthly, self.monthly.head(4)):
+                control = historical(frame, pd.DataFrame())
+                self.assertTrue(control.forward_ps_final.notna().any())
+                for payload in (self.live, self.live.assign(price_to_sales=[1., 2., 8., 3.])):
+                    actual = historical(frame, payload)
+                    pd.testing.assert_frame_equal(control, actual, check_exact=True)
+                    features = [f for f in DEFAULT_FEATURES if f in actual]
+                    self.assertIn("forward_ps_final", features)
+                    pd.testing.assert_frame_equal(control[features].rank(), actual[features].rank())
+            fallback.assert_not_called()
+
+    def test_cached_raw_and_repaired_values(self):
+        dirty = self.monthly.assign(price_to_sales=125., revenue_growth_final=10.,
+                                    av_stmt_revenue_growth_yoy_actual=7., _fh_lookup_pe=500.)
+        with patch.object(ft, "_load_finnhub_features_for_fallback") as fallback:
+            clean = ft.compute_live_factor_columns(self.monthly)
+            tested = ft.compute_live_factor_columns(dirty)
+            pd.testing.assert_frame_equal(clean, tested[clean.columns], check_exact=True)
+            self.assertTrue(tested.av_stmt_revenue_growth_yoy_actual.isna().all())
+            fallback.assert_not_called()
+
+    def test_current_view_reacts_without_mutating_history(self):
+        history = historical(self.monthly, self.live)
+        view = history.tail(4)
+        original = history.copy()
+        with patch.object(ft, "_load_finnhub_features_for_fallback", return_value=pd.DataFrame()):
+            for price_sales in (3., 1.):
+                live = self.live.assign(price_to_sales=price_sales)
+                current = ft.merge_live_fundamentals(view, live, latest_view=True)
+                scored = ft.compute_live_factor_columns(current, latest_view=True)
+                self.assertAlmostEqual(scored.forward_ps_final.iloc[0], price_sales / 1.5)
+        pd.testing.assert_frame_equal(history, original, check_exact=True)
+
+    def test_no_date_promotion_or_ticker_fanout(self):
+        with self.assertRaisesRegex(ValueError, "single_session"):
+            ft.merge_live_fundamentals(self.monthly, self.live, latest_view=True)
+        with self.assertRaisesRegex(ValueError, "single_session"):
+            ft.compute_live_factor_columns(self.monthly, latest_view=True)
+        with self.assertRaises(pd.errors.MergeError):
+            ft.merge_live_fundamentals(self.monthly.tail(4), pd.concat([self.live] * 2), latest_view=True)
+
+    def test_period_and_trade_date_are_not_filing_evidence(self):
+        for normalize in (pipe.normalize_sec_13f_snapshot, pipe.normalize_sec_form345_snapshot):
+            raw = pd.DataFrame(dict(ticker=["XYZ"], report_date=["2022-12-31"],
+                                    transaction_date=["2023-01-02"], net_shares=1., shares=1.))
+            self.assertTrue(normalize(raw).empty)
+            raw["filed_at"] = "2023-01-31"
+            self.assertEqual(normalize(raw).filed_at.iloc[0], pd.Timestamp("2023-02-01"))
+            raw["received_at"] = "2023-02-15T19:00:00Z"
+            self.assertEqual(normalize(raw).filed_at.iloc[0], pd.Timestamp("2023-02-15 19:00"))
+            self.assertTrue(normalize(raw.assign(received_at="broken")).empty)
+
+    def test_disclosures_and_events_after_cutoff(self):
+        base = self.monthly[self.monthly.ticker.eq("A")].copy()
+        dated = pd.DataFrame(dict(ticker=["A"], filed_at=["2024-04-01"]))
+        rows = pipe.merge_sec_actual_snapshots(
+            base, dated.assign(sec13f_shares=10.), dated.assign(sec_form345_net_shares=15.))
+        event = pd.DataFrame([dict(event_date="2024-04-02", live_event_alert_label="test",
+                                   **dict.fromkeys(LIVE_EVENT_ALERT_COLUMNS, 2.))])
+        with patch.object(pipe, "build_live_event_alert_table", return_value=event):
+            rows = pipe.merge_live_event_alert_features(EngineConfig(), {}, rows)
+        for col in ["sec13f_shares", "sec_form345_net_shares", *LIVE_EVENT_ALERT_COLUMNS]:
+            self.assertTrue(pd.isna(rows[col].iloc[0]))
+            self.assertTrue(pd.notna(rows[col].iloc[1]))
+
+
+if __name__ == "__main__":
+    unittest.main()
