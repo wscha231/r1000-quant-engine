@@ -720,6 +720,7 @@ A6_FIXED_PROOF_PROGRAMS = (
     'tests/run287_exact_packet_producer_smoke.py',
     'tests/run287_exact_packet_source_bundle_smoke.py',
     'tests/run287_exact_packet_upstream_smoke.py',
+    'tests/test_snapshot_cutoff.py',
     'tests/run287_expected_return_challenger_smoke.py',
     'tests/run287_github_secret_scope_smoke.py',
     'tests/run287_hold_exit_evaluation_smoke.py',
