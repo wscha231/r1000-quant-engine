@@ -271,6 +271,7 @@ from r1000_features import (
     native_valuation_overrides,
     enforce_native_valuation_context,
     financial_native_mask,
+    _monthly_cell_key,
     native_fact_record_context,
     native_financial_contexts_match,
     _native_optional_text_absent,
@@ -1624,7 +1625,7 @@ def reuse_fingerprint(cfg: EngineConfig, scope: str) -> str:
         "engine_version": ENGINE_REUSE_VERSION,
         "macro_feature_policy": MACRO_FEATURE_PREFIX_POLICY,
         "snapshot_policy": "separate-coverage-before-factors-v1",
-        "monthly_ttm_policy": "audit-and-source-bound-v4",
+        "monthly_ttm_policy": "native-release-pre-dedup-v1",
         "scope": str(scope),
         "config": cfg_dict,
     }
@@ -7725,27 +7726,6 @@ def _monthly_source_label(values: pd.Series) -> pd.Series:
     unknown = text.str.lower().isin({"", "na", "n/a", "null", "none", "nan", "<na>",
                                      "nat", "unknown", "missing", "unverified", "unspecified", "-"})
     return text.mask(unknown | ~values.map(lambda x: isinstance(x, str)))
-
-
-def _monthly_cell_key(value: object) -> object:
-    """Compare cached Parquet structs and lists without stringifying evidence."""
-    if isinstance(value, Mapping):
-        return ("mapping", frozenset((_monthly_cell_key(k), _monthly_cell_key(v))
-                                     for k, v in value.items()))
-    if isinstance(value, np.ndarray):
-        value = value.tolist()
-    if isinstance(value, (tuple, list)):
-        return ("sequence", tuple(_monthly_cell_key(item) for item in value))
-    if isinstance(value, np.generic):
-        value = value.item()
-    if pd.api.types.is_scalar(value) and pd.isna(value):
-        return ("null",)
-    try:
-        hash(value)
-    except TypeError:
-        # An unsupported payload must not certify two filings as identical.
-        return object()
-    return (type(value), value)
 
 
 def _monthly_ttm_history(panel: pd.DataFrame) -> pd.DataFrame:

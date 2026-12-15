@@ -36,7 +36,7 @@ import re
 import time
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Iterable, Optional
+from typing import Any, Iterable, Mapping, Optional
 
 import numpy as np
 import pandas as pd
@@ -3316,6 +3316,54 @@ def _cagr_from_lag(current: pd.Series, lag: pd.Series, actual_q: pd.Series,
     return cagr
 
 
+def _monthly_cell_key(value: object) -> object:
+    """Compare cached Parquet structs and lists without stringifying evidence."""
+    if isinstance(value, Mapping):
+        return ("mapping", frozenset((_monthly_cell_key(k), _monthly_cell_key(v))
+                                     for k, v in value.items()))
+    if isinstance(value, np.ndarray):
+        value = value.tolist()
+    if isinstance(value, (tuple, list)):
+        return ("sequence", tuple(_monthly_cell_key(item) for item in value))
+    if isinstance(value, np.generic):
+        value = value.item()
+    if pd.api.types.is_scalar(value) and pd.isna(value):
+        return ("null",)
+    try:
+        hash(value)
+    except TypeError:
+        # An unsupported payload must not certify two filings as identical.
+        return object()
+    return (type(value), value)
+
+
+def _guard_native_restatements(d: pd.DataFrame) -> pd.DataFrame:
+    """Preserve a rejection before same-clock duplicates can collapse."""
+    key = ["cik", "period", "accepted"]
+    repeated = d.duplicated(key, keep=False)
+    if not repeated.any():
+        return d
+    # This path already runs separately per native feed. The temporary
+    # partition ordinal describes physical order, not filing identity.
+    order = [c for c in d if c.lstrip("_") == "financial_input_ordinal"]
+    cols = [c for c in d if c not in key and c not in order]
+    payload = d.loc[repeated, cols].copy()
+    for col in payload.select_dtypes(include="object"):
+        payload[col] = payload[col].map(_monthly_cell_key)
+    counts = payload.groupby([d.loc[repeated, k] for k in key],
+                             dropna=False).transform("nunique", dropna=False)
+    reject = repeated.copy()
+    reject.loc[repeated] = counts.gt(1).any(axis=1).to_numpy()
+    if reject.any():
+        hold = {*key, *order, "financial_metadata_version", "source", "financial_source",
+                "fundamental_source"}
+        for col in d.columns.difference(list(hold)):
+            d[col] = d[col].mask(reject)
+        d.loc[reject, "audit_status"] = "CONFLICT"
+        d.loc[reject, "fundamental_missing_reason"] = "conflicting_native_release"
+    return d
+
+
 def recompute_fund_panel_derived_columns(
     panel: pd.DataFrame,
     ffill_quarters: int = 2,
@@ -3346,6 +3394,8 @@ def recompute_fund_panel_derived_columns(
         d.loc[unknown_identity, "fundamental_missing_reason"] = "unknown_issuer_identity"
     d["period"] = pd.to_datetime(d["period"], errors="coerce")
     d["accepted"] = pd.to_datetime(d["accepted"], errors="coerce")
+    if typed_native:
+        d = _guard_native_restatements(d)
     def same_units(*fields: str) -> pd.Series:
         units = pd.concat([d.get(f"{f}_unit", pd.Series(None, index=d.index, dtype=object)) for f in fields], axis=1)
         compatible = pd.Series([native_financial_contexts_match([native_financial_context(row, field) for field in fields])

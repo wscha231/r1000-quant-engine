@@ -2333,6 +2333,37 @@ class NativeFinancialContextTests(unittest.TestCase):
             pd.testing.assert_frame_equal(*results)
         self.assertEqual(p.asof_join_fundamentals(ask, raw).op_income_ttm.tolist(), [12., 12., 16., 16.])
 
+    def test_native_release_context_conflict_survives_recompute_and_readback(self):
+        import io
+        import r1000_pipeline as p
+        from r1000_features import recompute_fund_panel_derived_columns
+        day = pd.Timestamp("2025-04-10")
+        ask = pd.DataFrame(dict(cik10=["0000000001"], rebalance_date=[day]))
+        def statement(segment):
+            raw = pd.DataFrame([dict(cik="0000000001", period=pd.Timestamp("2025-03-31"),
+                accepted=day, field_name="assets", value=100.,
+                context_dimensions={"BusinessSegmentsAxis": segment})])
+            return p.pivot_companyfacts_fields(raw, "value").assign(
+                accepted=day, source="companyfacts", financial_metadata_version="native-unit-fiscal-v1")
+        first = statement("Consolidated")
+        for other, conflict in [(first, False), (statement("Other"), True),
+                                (first.assign(assets=200.), True)]:
+            pair = pd.concat([first, other], ignore_index=True)
+            for rows in (pair, pair.iloc[::-1]):
+                rebuilt = recompute_fund_panel_derived_columns(rows)
+                self.assertEqual(len(rebuilt), 1)
+                saved = pd.read_parquet(io.BytesIO(rebuilt.to_parquet(index=False)))
+                got = p.asof_join_fundamentals(ask, saved)
+                if conflict:
+                    self.assertEqual(rebuilt.audit_status.iat[0], "CONFLICT")
+                    self.assertTrue(pd.isna(rebuilt.assets.iat[0]))
+                    self.assertEqual(got.audit_status.iat[0], "CONFLICT")
+                    self.assertTrue(pd.isna(got.assets.iat[0]))
+                    self.assertEqual(got.fund_ttm_ready.iat[0], 0.)
+                else:
+                    self.assertEqual(got.assets.iat[0], 100.)
+                    self.assertEqual(got.assets_context_dimensions.iat[0], {"BusinessSegmentsAxis": "Consolidated"})
+
     def test_monthly_native_parquet_struct_duplicates_compare_by_content(self):
         import io
         import r1000_pipeline as p
