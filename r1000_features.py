@@ -3338,7 +3338,7 @@ def _monthly_cell_key(value: object) -> object:
 
 
 def _fund_history_outputs() -> list[str]:
-    return [
+    carry_cols = [
         "revenues_ttm",
         "gross_profit_ttm",
         "op_income_ttm",
@@ -3425,6 +3425,7 @@ def _fund_history_outputs() -> list[str]:
         "interest_coverage",
         "dilution_penalty",
     ]
+    return carry_cols
 
 
 def _guard_native_restatements(d: pd.DataFrame) -> pd.DataFrame:
@@ -3458,9 +3459,12 @@ def _guard_native_restatements(d: pd.DataFrame) -> pd.DataFrame:
                     outputs.discard(ttm)
                     continue
                 outputs.add(ttm)
-                outputs.update(ttm + "_" + suffix for suffix in
-                               ("unit", "financial_context", "provenance", "cum_fallback_used"))
-            outputs.update(c + "_missing_reason" for c in tuple(outputs))
+            # A computed ratio is one bundle. Retaining its old lineage,
+            # units or refusal reason would recreate the same false conflict.
+            # Never discard raw *_fact_provenance, dimensions or accession.
+            outputs.update(c + "_" + suffix for c in tuple(outputs) for suffix in (
+                "missing_reason", "unit", "financial_context", "provenance",
+                "cum_fallback_used", "derivation", "status"))
             for col in d.columns.intersection(list(outputs)):
                 d[col] = d[col].mask(calculated)
     cols = [c for c in d if c not in key and c not in order]
@@ -3469,6 +3473,41 @@ def _guard_native_restatements(d: pd.DataFrame) -> pd.DataFrame:
         payload[col] = payload[col].map(_monthly_cell_key)
     counts = payload.groupby([d.loc[repeated, k] for k in key],
                              dropna=False).transform("nunique", dropna=False)
+    # Direct quarters can carry a secondary YTD sum built from earlier
+    # filings. With a shorter input those parents can be absent. If the
+    # direct statements agree, discard only the inconsistent computed
+    # sum, never a reported cumulative amount or its original proof.
+    for col in [c for c in counts if c.endswith("_cum_value")]:
+        field = col[:-len("_cum_value")]
+        proof, raw = field + "_cum_provenance", field + "_fact_provenance"
+        if proof not in d or raw not in d or field not in d:
+            continue
+        def ytd_product(value):
+            try:
+                doc = json.loads(value) if isinstance(value, str) else value
+                return isinstance(doc, dict) and doc.get("derivation") == "native_quarter_plus_prior_ytd"
+            except ValueError:
+                return False
+        bundle = [field + "_" + name for name in (
+            "cum_value", "cum_start", "cum_provenance", "cum_status", "cum_missing_reason",
+            "cum_value_cum_start", "cum_value_cum_provenance", "cum_value_cum_status",
+            "cum_value_cum_missing_reason") if field + "_" + name in counts]
+        varied = counts[bundle].gt(1).any(axis=1)
+        if not varied.any():
+            continue
+        part = d.loc[repeated]
+        auxiliary = part[proof].map(ytd_product)
+        safe = (part[field].notna() & ~part[raw].map(_native_optional_text_absent)
+                & (auxiliary | part[col].isna()))
+        by = [part[k] for k in key]
+        reset = (varied & auxiliary.groupby(by, dropna=False).transform("any")
+                 & safe.groupby(by, dropna=False).transform("all"))
+        if reset.any():
+            counts.loc[reset, bundle] = 1
+            mask = repeated.copy()
+            mask.loc[repeated] = reset.to_numpy()
+            for column in bundle:
+                d[column] = d[column].mask(mask)
     reject = repeated.copy()
     reject.loc[repeated] = counts.gt(1).any(axis=1).to_numpy()
     if reject.any():

@@ -2344,7 +2344,18 @@ class NativeFinancialContextTests(unittest.TestCase):
                       val=100. + 10. * i, form="10-Q", fy=day.year, fp="Q1",
                       accn=f"0000000001-25-{i+1:06d}") for i, day in enumerate(periods)]
         def payload(rows):
-            return {"facts": {"us-gaap": {"Assets": {"units": {"USD": rows}}}}}
+            stocks, flows = [], []
+            for row in rows:
+                end = pd.Timestamp(row["end"])
+                stocks.append(dict(row, fp=f"Q{end.quarter}"))
+                start = end.to_period("Q").start_time
+                flows.append(dict(stocks[-1], start=str(start.date()), val=20.))
+            return {"facts": {"us-gaap": {
+                "Assets": {"units": {"USD": stocks}},
+                "Liabilities": {"units": {"USD": [dict(r, val=40.) for r in stocks]}},
+                "OperatingIncomeLoss": {"units": {"USD": flows}},
+                "Revenues": {"units": {"USD": [dict(r, val=160.) for r in flows]}},
+            }}}
         req = pd.DataFrame(dict(cik10=cik, rebalance_date=pd.to_datetime(["2025-04-09", "2025-04-10"])))
         with TemporaryDirectory() as tmp, patch.object(p, "companyfacts_bulk_sources", return_value=[]), \
              patch.object(p, "panel_latest_flow_coverage", return_value=1.), \
@@ -2357,6 +2368,9 @@ class NativeFinancialContextTests(unittest.TestCase):
                 view = p.asof_join_fundamentals(req, pd.read_parquet(path))
                 self.assertEqual(view.assets.tolist(), [130., 140.])
                 self.assertAlmostEqual(view.asset_growth_yoy.iat[-1], .4)
+                self.assertEqual(view.op_income_ttm.iat[-1], 80.)
+                self.assertAlmostEqual(view.roic_approx.iat[-1], 80. * .79 / 128.)
+                self.assertAlmostEqual(view.op_margin_ttm.iat[-1], .125)
             # A later amendment to the first quarter changes the refresh's
             # available lag. It cannot change the April decision in cache.
             revised = dict(facts[0], filed="2025-07-15", val=80., accn="0000000001-25-000099")
