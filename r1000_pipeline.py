@@ -1624,6 +1624,7 @@ def reuse_fingerprint(cfg: EngineConfig, scope: str) -> str:
         "engine_version": ENGINE_REUSE_VERSION,
         "macro_feature_policy": MACRO_FEATURE_PREFIX_POLICY,
         "snapshot_policy": "separate-coverage-before-factors-v1",
+        "monthly_ttm_policy": "audit-and-source-bound-v4",
         "scope": str(scope),
         "config": cfg_dict,
     }
@@ -7717,6 +7718,92 @@ def load_or_update_fund_panel(
     return panel
 
 
+def _monthly_source_label(values: pd.Series) -> pd.Series:
+    # Sentinel text, including a missing value round-tripped through CSV,
+    # is not evidence that two feeds are the same.
+    text = values.astype("string").str.strip()
+    unknown = text.str.lower().isin({"", "na", "n/a", "null", "none", "nan", "<na>",
+                                     "nat", "unknown", "missing", "unverified", "unspecified", "-"})
+    return text.mask(unknown | ~values.map(lambda x: isinstance(x, str)))
+
+
+def _monthly_cell_key(value: object) -> object:
+    """Compare cached Parquet structs and lists without stringifying evidence."""
+    if isinstance(value, Mapping):
+        return ("mapping", frozenset((_monthly_cell_key(k), _monthly_cell_key(v))
+                                     for k, v in value.items()))
+    if isinstance(value, np.ndarray):
+        value = value.tolist()
+    if isinstance(value, (tuple, list)):
+        return ("sequence", tuple(_monthly_cell_key(item) for item in value))
+    if isinstance(value, np.generic):
+        value = value.item()
+    if pd.api.types.is_scalar(value) and pd.isna(value):
+        return ("null",)
+    try:
+        hash(value)
+    except TypeError:
+        # An unsupported payload must not certify two filings as identical.
+        return object()
+    return (type(value), value)
+
+
+def _monthly_ttm_history(panel: pd.DataFrame) -> pd.DataFrame:
+    """Resolve issuer/acceptance collisions before choosing rows or donors."""
+    panel = panel.sort_values(["cik", "accepted", "period"], kind="stable",
+                              na_position="first").reset_index(drop=True)
+    issuer = panel["cik"]
+    keys = [issuer, panel["accepted"]]
+    feeds = [c for c in ("source", "financial_source", "fundamental_source") if c in panel]
+    labels = {c: _monthly_source_label(panel[c]) for c in feeds}
+    native = financial_native_mask(panel)
+    status = panel.get("audit_status", pd.Series(None, index=panel.index, dtype=object))
+    audited = status.notna()
+    refused = (audited & ~status.isin(["RECONCILED"])) | panel["period"].gt(panel["accepted"])
+    tied = panel.duplicated(["cik", "accepted"], keep=False)
+    if tied.any():
+        # Multiple comparative periods can legitimately arrive together.
+        # Different sources or conflicting versions of a single period cannot
+        # be ranked by physical row order. Quarantine the whole release.
+        for field in [*labels.values(), native, status.map(_monthly_cell_key)]:
+            refused |= field.groupby(keys, dropna=False).transform("nunique", dropna=False).gt(1)
+        same = ["cik", "accepted", "period"]
+        repeated = panel.duplicated(same, keep=False)
+        if repeated.any():
+            # A donor represents the entire statement. Balance-sheet fields,
+            # costs and new derived columns can contradict an identical TTM.
+            fields = [c for c in panel if c not in same]
+            if fields:
+                payload = panel.loc[repeated, fields].copy()
+                for col in payload.select_dtypes(include="object"):
+                    payload[col] = payload[col].map(_monthly_cell_key)
+                counts = payload.groupby([panel.loc[repeated, c] for c in same],
+                                         dropna=False).transform("nunique", dropna=False)
+                refused.loc[repeated] |= counts.gt(1).any(axis=1)
+        refused = refused.groupby(keys, dropna=False).transform("any")
+    if refused.any():
+        # Preserve the release key as a barrier. Never expose arbitrary
+        # winning amounts, metadata or source labels from the rejected rows.
+        for col in panel.columns.difference(["cik", "accepted", "period", "audit_status"]):
+            panel[col] = panel[col].mask(refused)
+        keep_reason = audited & ~status.isin(["RECONCILED"]) & ~tied
+        panel["audit_status"] = status.astype(object).where(~refused | keep_reason, "CONFLICT")
+    for col in ("fund_ttm_numerically_complete", "fund_ttm_ready", "fund_ttm_ready_raw"):
+        if col in panel:
+            panel.loc[audited | refused, col] = 0.0
+    blocked = native | audited | refused
+
+    # An intervening audit or known feed change breaks the chain, including
+    # A -> B -> A. Missing legacy labels remain unverified, never a new grant.
+    boundary = issuer.ne(issuer.shift()).fillna(True)
+    for values in labels.values():
+        prev = values.groupby(issuer).ffill().shift()
+        boundary |= values.ne(prev).fillna(False)
+    boundary |= blocked | blocked.shift(fill_value=True)
+    panel["_ttm_segment"] = boundary.cumsum().where(~blocked, 0).astype("int64")
+    return panel
+
+
 def asof_join_fundamentals(
     base_df: pd.DataFrame,
     panel: pd.DataFrame,
@@ -7745,11 +7832,16 @@ def asof_join_fundamentals(
     panel["cik"] = normalize_cik_series(panel["cik"], index=panel.index)
     panel["accepted"] = pd.to_datetime(panel["accepted"], errors="coerce")
     panel["period"] = datetime_series_or_default(panel, "period")
-    panel = panel.sort_values(["cik", "accepted"])
+    # Parquet may read the filing clock at millisecond resolution while
+    # the request uses nanoseconds. Widen without rounding either cutoff.
+    if d["rebalance_date"].dtype != panel["accepted"].dtype:
+        d["rebalance_date"] = d["rebalance_date"].dt.as_unit("ns")
+        panel["accepted"] = panel["accepted"].dt.as_unit("ns")
+    panel = _monthly_ttm_history(panel)
     ttm_fallback_cols = [c for c in FUND_TTM_FALLBACK_COLUMNS if c in panel.columns]
     ttm_meta_cols = [
         c
-        for c in ["accepted", "period", "source", "asof_quarter", "fund_ttm_ready", "fund_ttm_backfill_used"]
+        for c in ["accepted", "period", "source", "asof_quarter", "fund_ttm_ready", "fund_ttm_backfill_used", "_ttm_segment"]
         if c in panel.columns
     ]
     max_age_days = max(int(ttm_fallback_max_age_days), 1)
@@ -7777,7 +7869,7 @@ def asof_join_fundamentals(
         left = gg.reset_index().rename(columns={"index": "_base_idx"})
         m = pd.merge_asof(
             left,
-            p.sort_values("accepted"),
+            p,
             left_on="rebalance_date",
             right_on="accepted",
             direction="backward",
@@ -7791,11 +7883,11 @@ def asof_join_fundamentals(
         # only genuinely missing cells; explicit zero/invalid values refuse.
         complete = complete.where(raw_complete.notna(), numeric_series_or_default(p, "fund_ttm_ready", 0.0).gt(0))
         p_ttm = p[complete].copy()
-        p_ttm = p_ttm.loc[~financial_native_mask(p_ttm)]
+        p_ttm = p_ttm.loc[p_ttm["_ttm_segment"].gt(0)]
         if not p_ttm.empty and ttm_fallback_cols:
             fb = pd.merge_asof(
                 left[["_base_idx", "rebalance_date"]],
-                p_ttm[ttm_meta_cols + ttm_fallback_cols].sort_values("accepted"),
+                p_ttm[ttm_meta_cols + ttm_fallback_cols],
                 left_on="rebalance_date",
                 right_on="accepted",
                 direction="backward",
@@ -7806,7 +7898,10 @@ def asof_join_fundamentals(
 
             fb_accepted = datetime_series_or_default(m, "ttm_fb_accepted")
             fb_age = (pd.to_datetime(m["rebalance_date"], errors="coerce") - fb_accepted).dt.days
-            valid_fb = fb_accepted.notna() & fb_age.ge(0) & fb_age.le(max_age_days) & ~financial_native_mask(m)
+            valid_fb = (fb_accepted.notna() & fb_age.ge(0) & fb_age.le(max_age_days)
+                        & m["_ttm_segment"].gt(0) & m["_ttm_segment"].eq(m["ttm_fb__ttm_segment"])
+                        & (m["period"].isna() | m["ttm_fb_period"].isna()
+                           | m["ttm_fb_period"].le(m["period"])))
             fallback_used = pd.Series(False, index=m.index, dtype=bool)
             for c in ttm_fallback_cols:
                 if c not in m.columns:
@@ -7825,6 +7920,19 @@ def asof_join_fundamentals(
             m["fund_ttm_fallback_period"] = datetime_series_or_default(m, "ttm_fb_period").where(valid_fb, pd.NaT)
             m["fund_ttm_fallback_age_days"] = fb_age.where(valid_fb, np.nan)
             m["fund_ttm_fallback_used"] = fallback_used.astype(float)
+            # Keep legacy numeric coverage distinct from source verification.
+            # The historical cache can have missing labels and epoch dates.
+            bound = m["period"].notna() & m["ttm_fb_period"].notna()
+            for col in ("source", "ttm_fb_source"):
+                if col not in m:
+                    bound &= False
+                else:
+                    bound &= _monthly_source_label(m[col]).notna()
+            m["fund_ttm_fallback_source_status"] = np.where(
+                fallback_used, np.where(bound, "SAME_LABEL", "UNVERIFIED"), None)
+            for flag in ("fund_ttm_ready", "fund_ttm_ready_raw", "fund_ttm_numerically_complete"):
+                if flag in m:
+                    m.loc[fallback_used & ~bound, flag] = 0.0
             m["fund_effective_accepted"] = datetime_series_or_default(m, "accepted")
             m["fund_effective_period"] = datetime_series_or_default(m, "period")
             m["fund_effective_age_days"] = (
@@ -7858,6 +7966,7 @@ def asof_join_fundamentals(
         chunks.append(m)
     out = pd.concat(chunks, ignore_index=True)
     out = out.sort_values("_fund_request_ordinal").drop(columns=["_fund_request_ordinal"]).reset_index(drop=True)
+    out = out.drop(columns=["_ttm_segment"], errors="ignore")
     if "accepted" in out.columns and "fund_accepted" not in out.columns:
         # Phase 15-C fix: mask 1970-01-01 epoch placeholders as NaT.
         out["fund_accepted"] = pd.to_datetime(out["accepted"], errors="coerce").where(
@@ -8774,7 +8883,7 @@ def project_feature_store_frame(universe: pd.DataFrame, keep_cols: list[str]) ->
     evidence = [column for column in universe.columns if column in {
         "cik", "issuer_id", "entity_id", "entity", "security_id", "financial_metadata_version", "financial_context_status",
         "shares_basis", "ordinary_shares_per_ads", "dividends_share_basis", "fundamental_missing_reason", "candidate_ordinal", "current_liabilities",
-        "fund_ttm_numerically_complete",
+        "fund_ttm_numerically_complete", "audit_status", "source", "financial_source", "fundamental_source", "fund_ttm_fallback_source_status",
     } or column.startswith(("price_", "share_basis_", "ads_ratio_", "fx_", "valuation_"))
         or (column.startswith(tuple(field + "_" for field in fields)) and column.endswith(suffixes))]
     columns = list(dict.fromkeys(keep_cols + evidence))

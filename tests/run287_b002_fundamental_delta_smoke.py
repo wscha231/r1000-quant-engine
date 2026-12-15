@@ -2191,6 +2191,175 @@ class NativeFinancialContextTests(unittest.TestCase):
         self.assertEqual(from_null.iloc[-1]["revenues_ttm"],native_alone.iloc[-1]["revenues_ttm"])
 
 
+    def test_audited_ttm_never_resurrects_cached_values_or_donates(self):
+        import r1000_pipeline as p
+        days = pd.to_datetime(["2025-01-10", "2025-04-10", "2025-04-15", "2025-04-20", "2025-05-01"])
+        periods = pd.to_datetime(["2024-12-31"] + ["2025-03-31"] * 4)
+        request = pd.DataFrame(dict(cik10="0000000001", rebalance_date=days))
+        for refusal in ("NO_COMPONENT", "CONFLICT", "unknown"):
+            history = pd.DataFrame(dict(cik="0000000001", source="fsds", accepted=days,
+                period=periods, audit_status=[None, refusal, None, None, None],
+                op_income_ttm=[40., 99., np.nan, 42., np.nan],
+                op_margin_ttm=[0.1, 0.9, np.nan, 0.2, np.nan],
+                fund_ttm_ready=[1., 1., 0., 1., 0.]))
+            view = p.project_feature_store_frame(history, ["period", "accepted", "op_income_ttm",
+                                                         "op_margin_ttm", "fund_ttm_ready"])
+            joined = p.asof_join_fundamentals(request, view.iloc[::-1])
+            self.assertEqual(joined.op_income_ttm.iloc[0], 40.)
+            self.assertTrue(joined[["op_income_ttm", "op_margin_ttm"]].iloc[1:3].isna().all().all())
+            self.assertTrue(joined.fund_ttm_fallback_accepted.iloc[1:3].isna().all())
+            self.assertEqual(joined.fund_ttm_ready.iloc[1], 0.)
+            self.assertEqual(joined.op_income_ttm.iloc[-1], 42.)
+            self.assertEqual(joined.fund_ttm_fallback_used.iloc[-1], 1.)
+            self.assertNotIn("_ttm_segment", joined)
+
+        history.loc[1, "audit_status"] = "RECONCILED"
+        joined = p.asof_join_fundamentals(request, history)
+        self.assertEqual(joined.op_income_ttm.iloc[1], 99.)
+        self.assertTrue(pd.isna(joined.op_income_ttm.iloc[2]))
+        for rows in (history, history.iloc[::-1]):
+            tie = history.iloc[[1]].assign(audit_status="CONFLICT")
+            for data in (pd.concat([rows, tie]), pd.concat([tie, rows])):
+                result = p.asof_join_fundamentals(request, data)
+                self.assertTrue(result.op_income_ttm.iloc[1:3].isna().all())
+
+    def test_legacy_ttm_fallback_requires_continuous_source_and_period(self):
+        import r1000_pipeline as p
+        dates = pd.to_datetime(["2025-01-10", "2025-04-10", "2025-04-15"])
+        request = pd.DataFrame(dict(cik10="0000000001", rebalance_date=dates))
+        panel = pd.DataFrame(dict(cik="0000000001", accepted=dates, source="fsds",
+            period=pd.to_datetime(["2024-12-31", "2025-03-31", "2025-03-31"]),
+            op_income_ttm=[-10., np.nan, np.nan], fund_ttm_ready=[1., 0., 0.]))
+        self.assertTrue(p.asof_join_fundamentals(request, panel).op_income_ttm.eq(-10.).all())
+        for key, value in [("source", "yfinance"),
+                           ("financial_source", "other"), ("fundamental_source", "other"),
+                           ("financial_metadata_version", "native-unit-fiscal-v1")]:
+            different = panel.copy()
+            if key in ("financial_source", "fundamental_source"):
+                different[key] = "fsds"
+            different.loc[1, key] = value
+            out = p.asof_join_fundamentals(request, different)
+            self.assertTrue(out.op_income_ttm.iloc[1:].isna().all(), key)
+            self.assertTrue(out.fund_ttm_fallback_used.eq(0.).all())
+        for data in (panel.drop(columns="source"), panel.assign(source=None)):
+            unbound = p.asof_join_fundamentals(request, data)
+            self.assertTrue(unbound.fund_ttm_fallback_source_status.iloc[1:].eq("UNVERIFIED").all())
+            self.assertTrue(unbound.fund_ttm_ready.iloc[1:].eq(0.).all())
+        broken = panel.assign(source=["fsds", None, "yfinance"])
+        mixed = p.asof_join_fundamentals(request, broken)
+        self.assertEqual(mixed.fund_ttm_fallback_source_status.iloc[1], "UNVERIFIED")
+        self.assertTrue(pd.isna(mixed.op_income_ttm.iloc[2]))
+        late = panel.copy()
+        late.loc[1:, "period"] = pd.Timestamp("2024-09-30")
+        joined = p.asof_join_fundamentals(request, late).iloc[1:]
+        self.assertTrue(joined.fund_ttm_fallback_used.eq(0.).all())
+        older = joined.period.eq(pd.Timestamp("2024-09-30"))
+        self.assertTrue(joined.loc[older, "op_income_ttm"].isna().all())
+        self.assertTrue(joined.loc[~older, "accepted"].eq(dates[0]).all())
+
+    def test_simultaneous_fiscal_sources_and_amounts_are_order_independent(self):
+        import io
+        import r1000_pipeline as p
+        days = pd.to_datetime(["2025-04-10", "2025-04-10", "2025-04-16", "2025-05-01"])
+        ask = pd.DataFrame(dict(cik10="0000000001", rebalance_date=days[1:]))
+        for sources, audits in [
+            (["a", "b"], [None, None]), (["a", "a"], ["RECONCILED"] * 2),
+            (["a", "a"], [None, None]), (["a", None], [None, None]),
+        ]:
+            history = pd.DataFrame(dict(cik="0000000001", accepted=days,
+                period=pd.Timestamp("2025-03-31"), source=sources + ["a", "a"],
+                op_income_ttm=[12., 99., np.nan, 16.], op_margin_ttm=[0.1, 0.2, np.nan, 0.3],
+                fund_ttm_ready=[1., 1., 0., 1.], audit_status=audits + [None, None]))
+            for rows in (history, history.iloc[::-1]):
+                stream = io.BytesIO()
+                rows.to_parquet(stream, index=False)
+                stream.seek(0)
+                joined = p.asof_join_fundamentals(ask, pd.read_parquet(stream))
+                self.assertTrue(joined[["op_income_ttm", "op_margin_ttm"]].iloc[:2].isna().all().all())
+                self.assertTrue(joined.fund_ttm_fallback_used.eq(0.).all())
+                self.assertEqual(joined.op_income_ttm.iloc[2], 16.)
+        history.loc[0, "period"] = pd.Timestamp("2024-12-31")
+        for rows in (history, history.iloc[::-1]):
+            self.assertTrue(pd.isna(p.asof_join_fundamentals(ask, rows).op_income_ttm.iloc[0]))
+        history.loc[1, "source"] = "a"
+        for rows in (history, history.iloc[::-1]):
+            self.assertEqual(p.asof_join_fundamentals(ask, rows).op_income_ttm.iloc[0], 99.)
+
+    def test_impossible_fiscal_clock_and_unverified_source_sentinels(self):
+        import r1000_pipeline as p
+        days = pd.to_datetime(["2025-04-10", "2025-07-10"])
+        ask = pd.DataFrame(dict(cik10="0000000001", rebalance_date=days))
+        panel = pd.DataFrame(dict(cik="0000000001", accepted=days, source="a",
+            period=pd.to_datetime(["2025-04-30", "2025-06-30"]),
+            op_income_ttm=[12., np.nan], fund_ttm_ready=[1., 0.]))
+        result = p.asof_join_fundamentals(ask, panel)
+        self.assertTrue(result.op_income_ttm.isna().all())
+        self.assertTrue(result.fund_ttm_fallback_used.eq(0.).all())
+        panel.loc[0, "period"] = pd.Timestamp("2025-03-31")
+        panel["fund_ttm_ready"] = 1.
+        panel["fund_ttm_numerically_complete"] = [1., 0.]
+        for label in ("unknown", " UnKnown ", "N/A", "none", "Unverified", "<NA>"):
+            row = p.asof_join_fundamentals(ask, panel.assign(source=label)).iloc[1]
+            self.assertEqual(row.op_income_ttm, 12.)
+            self.assertEqual(row.fund_ttm_fallback_source_status, "UNVERIFIED")
+            self.assertEqual(row.fund_ttm_ready, 0.)
+
+    def test_monthly_release_conflict_extends_beyond_fallback_fields(self):
+        import io
+        import r1000_pipeline as p
+        days = pd.to_datetime(["2025-04-10", "2025-04-10", "2025-04-16", "2025-04-21", "2025-04-30"])
+        ask = pd.DataFrame(dict(cik10="0000000001", rebalance_date=days[1:]))
+        raw = pd.DataFrame(dict(cik="0000000001", accepted=days, source="fsds",
+            period=pd.Timestamp("2025-03-31"), op_income_ttm=[12., 12., np.nan, 16., np.nan],
+            cost_of_revenue_ttm=[60., 60., np.nan, 55., np.nan],
+            assets=[100., 100., np.nan, 150., np.nan], fund_ttm_ready=[1., 1., 0., 1., 0.],
+            fund_ttm_ready_raw=[1., 1., 0., 1., 0.], new_ratio=[0.2, 0.2, np.nan, 0.3, np.nan]))
+        for field, other in [("cost_of_revenue_ttm", 70.), ("assets", 200.),
+                             ("new_ratio", np.nan), ("source", "other"), ("fund_ttm_ready_raw", 0.)]:
+            panel = raw.copy()
+            panel.loc[1, field] = other
+            results = []
+            for rows in (panel, panel.iloc[::-1]):
+                view = p.project_feature_store_frame(rows, list(rows))
+                restored = pd.read_parquet(io.BytesIO(view.to_parquet(index=False)))
+                got = p.asof_join_fundamentals(ask, restored)
+                self.assertEqual(got.audit_status.iloc[0], "CONFLICT")
+                for key in ("op_income_ttm", "cost_of_revenue_ttm", "assets", "new_ratio"):
+                    self.assertTrue(got[key].iloc[:2].isna().all(), (field, key))
+                self.assertEqual(got.fund_ttm_ready_raw.iloc[0], 0.)
+                self.assertEqual(got.fund_ttm_fallback_used.tolist(), [0., 0., 0., 1.])
+                self.assertEqual(got.op_income_ttm.iloc[2:].tolist(), [16., 16.])
+                results.append(got)
+            pd.testing.assert_frame_equal(*results)
+        self.assertEqual(p.asof_join_fundamentals(ask, raw).op_income_ttm.tolist(), [12., 12., 16., 16.])
+
+    def test_monthly_native_parquet_struct_duplicates_compare_by_content(self):
+        import io
+        import r1000_pipeline as p
+        day = pd.Timestamp("2025-04-10")
+        ask = pd.DataFrame(dict(cik10=["0000000001"], rebalance_date=[day]))
+        def filing(segment):
+            raw = pd.DataFrame([dict(cik="0000000001", period=pd.Timestamp("2025-03-31"),
+                accepted=day, field_name="assets", value=100.,
+                context_dimensions={"BusinessSegmentsAxis": segment})])
+            return p.pivot_companyfacts_fields(raw, "value").assign(
+                accepted=day, source="companyfacts", financial_metadata_version="native-unit-fiscal-v1")
+        first = filing("Consolidated")
+        for other, conflict in [(first, False), (filing("Other"), True)]:
+            pair = pd.concat([first, other], ignore_index=True)
+            pair["evidence"] = [{"tags": ["X", "Y"], "unit": "USD"},
+                                {"unit": "USD", "tags": ["X", "Y"]}]
+            frame = pd.read_parquet(io.BytesIO(pair.to_parquet(index=False)))
+            for rows in (frame, frame.iloc[::-1]):
+                got = p.asof_join_fundamentals(ask, rows)
+                if conflict:
+                    self.assertTrue(pd.isna(got.assets.iat[0]))
+                    self.assertEqual(got.audit_status.iat[0], "CONFLICT")
+                else:
+                    self.assertEqual(got.assets.iat[0], 100.)
+                    self.assertEqual(got.assets_context_dimensions.iat[0], {"BusinessSegmentsAxis": "Consolidated"})
+        self.assertNotEqual(p._monthly_cell_key({"a": [1, 2]}), p._monthly_cell_key({"a": [2, 1]}))
+
     def test_legacy_ttm_numerical_completeness_keeps_age_bounded_fallback_unverified(self):
         import r1000_features as f
         import r1000_pipeline as p
