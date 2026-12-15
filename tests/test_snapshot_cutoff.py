@@ -111,8 +111,35 @@ class TestSnapshotCutoff(unittest.TestCase):
                                            "unknown_derived_factor"]].isna().all())
             self.assertEqual(scored.revenues_ttm.iat[1], 70.)
             history.append(scored)
+            cfg.alpha_vantage_api_key = ""
+            with patch.object(pipe, "repair_latest_history_depth_from_diagnostics",
+                              side_effect=lambda paths, frame: frame), \
+                 patch.object(ft, "load_or_fetch_alpha_vantage_statement_snapshot") as provider, \
+                 patch.object(ft, "_load_finnhub_features_for_fallback", return_value=pd.DataFrame()):
+                for _ in range(2):
+                    restored = pipe.normalize_latest_fundamental_snapshot(
+                        cfg, {}, restored, apply_statement_repair=True, add_fundamental_flags=False)
+                    restored = pd.read_parquet(io.BytesIO(restored.to_parquet(index=False)))
+                    self.assertTrue(restored.latest_statement_repair_used.iat[0])
+                    after = historical(restored, pd.DataFrame())
+                    self.assertTrue(after.loc[0, ["revenues_ttm", "op_margin_ttm",
+                                                  "forward_ps_final"]].isna().all())
+                provider.assert_not_called()
         self.assertEqual(margins, [.10, .04])
         pd.testing.assert_frame_equal(*history, check_exact=True)
+
+    def test_new_repairs_cannot_clear_older_markers(self):
+        cfg = EngineConfig()
+        cfg.alpha_vantage_api_key = "offline-test-placeholder"
+        source = self.monthly.head(2).assign(latest_statement_repair_used=[True, False])
+        source.loc[1, "revenues_ttm"] = float("nan")
+        with patch.object(ft, "effective_latest_statement_repair_tickers", return_value=2), \
+             patch.object(ft, "load_or_fetch_alpha_vantage_statement_snapshot",
+                          return_value={"ticker": "B", "av_stmt_revenues_ttm": 90.,
+                                        "latest_statement_repair_used": False}):
+            repaired = ft.repair_latest_statement_fundamentals(cfg, {}, source)
+        self.assertEqual(repaired.latest_statement_repair_used.tolist(), [True, True])
+        self.assertTrue(historical(repaired, pd.DataFrame()).revenues_ttm.isna().all())
 
     def test_current_view_reacts_without_mutating_history(self):
         history = historical(self.monthly, self.live)

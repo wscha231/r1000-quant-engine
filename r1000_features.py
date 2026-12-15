@@ -1625,6 +1625,12 @@ def load_or_fetch_alpha_vantage_statement_snapshot(
     return data
 
 
+def _statement_repair_mask(frame: pd.DataFrame) -> pd.Series:
+    """Provenance persists until the repaired values have been quarantined."""
+    marker = frame.get("latest_statement_repair_used", pd.Series(False, index=frame.index))
+    return ~marker.isin([False, 0, "False", "false", "0"])
+
+
 def repair_latest_statement_fundamentals(
     cfg: EngineConfig,
     paths: dict[str, Path],
@@ -1634,7 +1640,9 @@ def repair_latest_statement_fundamentals(
     existing_stmt_cols = [c for c in d.columns if str(c).startswith("av_stmt_")]
     if existing_stmt_cols:
         d = d.drop(columns=existing_stmt_cols, errors="ignore")
-    d["latest_statement_repair_used"] = False
+    # Retain prior provenance on every early return, including no provider
+    # access, no remaining missing inputs and empty vendor responses.
+    d["latest_statement_repair_used"] = _statement_repair_mask(d)
     if (
         d.empty
         or not bool(getattr(cfg, "latest_statement_repair_enabled", True))
@@ -1699,7 +1707,9 @@ def repair_latest_statement_fundamentals(
     if repair_df.empty:
         return d
 
-    d = d.merge(repair_df, on="ticker", how="left")
+    # Never trust a vendor-supplied repair marker or allow ticker fanout.
+    columns = ["ticker"] + [c for c in repair_df if c.startswith("av_stmt_")]
+    d = d.merge(repair_df[columns], on="ticker", how="left", validate="many_to_one")
     fill_pairs = [
         ("assets", "av_stmt_assets"),
         ("liabilities", "av_stmt_liabilities"),
@@ -1722,7 +1732,7 @@ def repair_latest_statement_fundamentals(
         ("revenue_growth_final", "av_stmt_revenue_growth_yoy_actual"),
         ("earnings_growth_final", "av_stmt_earnings_growth_yoy_actual"),
     ]
-    repair_used = pd.Series(False, index=d.index, dtype=bool)
+    repair_used = _statement_repair_mask(d)
     for base_col, repair_col in fill_pairs:
         if repair_col not in d.columns:
             continue
@@ -2008,8 +2018,7 @@ def _history_without_snapshot(frame: pd.DataFrame) -> pd.DataFrame:
     # margins, growth rates, valuation inputs and model scores. A denylist
     # cannot reconstruct their sources. Keep only identity and time keys
     # for the affected rows. Rebuild facts from the original PIT panel.
-    used = d.get("latest_statement_repair_used", pd.Series(False, index=d.index))
-    repaired = ~used.isin([False, 0, "False", "false", "0"])
+    repaired = _statement_repair_mask(d)
     if repaired.any():
         identity = {"ticker", "cik", "cik10", "security_id", "stable_security_id",
                     "rebalance_date", "feature_date"}
