@@ -3,6 +3,7 @@
 ## 2026-12-15 — Isolate ticker-only snapshots before computing historical factors
 
 - Clearing selected columns after computing valuation left derived scores sensitive to a later quote. A maximum date, including a one-month replay, is not evidence of current availability. Keep the latest coverage view separate, block undated fallback lookups in historical computations, and test both historical invariance and the current positive control.
+- A6 also reproduced strict-view statement repairs copied into base TTM values and date-only SEC evidence parsed differently across formats. Block the lookup before normalization, quarantine legacy repaired inputs, and keep the proof inventory and registered smoke count aligned.
 
 ### 2026-12-14 — Keep a benchmark warmup separate from a spent supplement
 

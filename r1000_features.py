@@ -2004,6 +2004,22 @@ def _history_without_snapshot(frame: pd.DataFrame) -> pd.DataFrame:
     d = frame.copy()
     for name in LATEST_ONLY_SIGNAL_COLUMNS:
         d[name] = np.nan
+    # Older caches copied AV values into SEC-shaped fields, with a single
+    # repair flag for the whole row. Quarantine the possible destinations
+    # rather than inferring which cells are original from their values.
+    used = d.get("latest_statement_repair_used", pd.Series(False, index=d.index))
+    repaired = ~used.isin([False, 0, "False", "false", "0"])
+    if repaired.any():
+        for name in (
+            "assets", "liabilities", "shares", "revenues", "cost_of_revenue",
+            "gross_profit", "op_income", "net_income", "ocf", "capex",
+            "revenues_ttm", "cost_of_revenue_ttm", "gross_profit_ttm",
+            "op_income_ttm", "net_income_ttm", "ocf_ttm", "capex_ttm",
+            "fund_history_quarters_available",
+        ):
+            if name in d:
+                d.loc[repaired, name] = np.nan
+    d["latest_statement_repair_used"] = False
     # A cached repair or prior lookup must not refill the cleared inputs.
     for name in d.columns:
         if name.startswith(("av_stmt_", "_fh_lookup_")):

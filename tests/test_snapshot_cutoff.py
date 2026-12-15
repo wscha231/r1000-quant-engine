@@ -58,6 +58,31 @@ class TestSnapshotCutoff(unittest.TestCase):
             self.assertTrue(tested.av_stmt_revenue_growth_yoy_actual.isna().all())
             fallback.assert_not_called()
 
+    def test_strict_snapshot_bypasses_statement_and_diagnostic_repairs(self):
+        source = self.monthly.head(4).copy()
+        source.loc[source.ticker.eq("A"), "revenues_ttm"] = float("nan")
+        with patch.object(pipe, "repair_latest_history_depth_from_diagnostics") as depth, \
+             patch.object(pipe, "repair_latest_statement_fundamentals") as repair:
+            result = pipe.normalize_latest_fundamental_snapshot(
+                EngineConfig(), {}, source, clear_latest_only_signals=True,
+                apply_statement_repair=True, add_fundamental_flags=False)
+            depth.assert_not_called()
+            repair.assert_not_called()
+            self.assertTrue(pd.isna(result.forward_ps_final.iloc[0]))
+
+    def test_cached_copied_repair_cannot_survive_raw_clear(self):
+        outputs = []
+        for amount in (200., 500.):
+            dirty = self.monthly.head(4).copy()
+            dirty["latest_statement_repair_used"] = dirty.ticker.eq("A")
+            dirty.loc[dirty.ticker.eq("A"), ["revenues_ttm", "av_stmt_revenues_ttm"]] = amount
+            result = historical(dirty, pd.DataFrame())
+            self.assertTrue(pd.isna(result.revenues_ttm.iloc[0]))
+            self.assertTrue(pd.isna(result.forward_ps_final.iloc[0]))
+            self.assertEqual(result.revenues_ttm.iloc[1], 70.)
+            outputs.append(result)
+        pd.testing.assert_frame_equal(*outputs, check_exact=True)
+
     def test_current_view_reacts_without_mutating_history(self):
         history = historical(self.monthly, self.live)
         view = history.tail(4)
@@ -84,7 +109,10 @@ class TestSnapshotCutoff(unittest.TestCase):
                                     transaction_date=["2023-01-02"], net_shares=1., shares=1.))
             self.assertTrue(normalize(raw).empty)
             raw["filed_at"] = "2023-01-31"
-            self.assertEqual(normalize(raw).filed_at.iloc[0], pd.Timestamp("2023-02-01"))
+            for value in ("2023-01-31", "2023/01/31", "20230131", 20230131,
+                          pd.Timestamp("2023-01-31")):
+                self.assertEqual(normalize(raw.assign(filed_at=value)).filed_at.iloc[0],
+                                 pd.Timestamp("2023-02-01"))
             raw["received_at"] = "2023-02-15T19:00:00Z"
             self.assertEqual(normalize(raw).filed_at.iloc[0], pd.Timestamp("2023-02-15 19:00"))
             self.assertTrue(normalize(raw.assign(received_at="broken")).empty)

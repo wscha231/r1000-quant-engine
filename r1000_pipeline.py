@@ -1367,11 +1367,12 @@ def normalize_latest_fundamental_snapshot(
     d = latest_df.copy()
     if d.empty:
         return d
-    d = repair_latest_history_depth_from_diagnostics(paths, d)
     if clear_latest_only_signals:
         d = clear_latest_only_signal_columns(d)
-    if apply_statement_repair:
-        d = repair_latest_statement_fundamentals(cfg, paths, d)
+    else:
+        d = repair_latest_history_depth_from_diagnostics(paths, d)
+        if apply_statement_repair:
+            d = repair_latest_statement_fundamentals(cfg, paths, d)
     d = compute_live_factor_columns(d, cfg, latest_view=not clear_latest_only_signals)
     if "mktcap" not in d.columns:
         d["mktcap"] = np.nan
@@ -3371,9 +3372,11 @@ def _filing_available_at(d: pd.DataFrame) -> pd.Series:
     clocks = []
     for key in ("filed_at", "filing_date", "accepted", "published_at", "received_at", "available_at"):
         if key in d:
-            value = pd.to_datetime(d[key], errors="coerce", utc=True, format="mixed").dt.tz_localize(None)
-            # Date-only evidence cannot support an intraday decision that day.
-            date_only = d[key].astype(str).str.fullmatch(r"\d{4}-\d{2}-\d{2}", na=False)
+            raw = d[key].astype("string").str.strip().str.replace(r"^(\d{8})\.0$", r"\1", regex=True)
+            value = pd.to_datetime(raw, errors="coerce", utc=True, format="mixed").dt.tz_localize(None)
+            # Parsed dates may already be midnight timestamps. Treat every
+            # representation without a proven intraday time conservatively.
+            date_only = value.eq(value.dt.normalize())
             clocks.append(value + pd.to_timedelta(date_only.astype(int), unit="D"))
     return pd.concat(clocks, axis=1).max(axis=1, skipna=False)
 
@@ -11883,7 +11886,7 @@ def run_acceptance_checks(
         cfg,
         paths,
         latest_view,
-        clear_latest_only_signals=False,
+        clear_latest_only_signals=bool(cfg.strict_live_backtest_alignment),
         apply_statement_repair=True,
         add_fundamental_flags=True,
     )
@@ -14036,7 +14039,7 @@ def fallback_latest_recommendations_from_scored(
         cfg,
         paths,
         scored_latest,
-        clear_latest_only_signals=False,
+        clear_latest_only_signals=bool(cfg.strict_live_backtest_alignment),
         apply_statement_repair=False,
         add_fundamental_flags=True,
     )
@@ -17805,7 +17808,7 @@ def export_outputs(cfg: dict | EngineConfig, artifacts: dict[str, Any]) -> dict[
         cfg,
         paths,
         scored_latest,
-        clear_latest_only_signals=False,
+        clear_latest_only_signals=bool(cfg.strict_live_backtest_alignment),
         apply_statement_repair=True,
         add_fundamental_flags=True,
     )
