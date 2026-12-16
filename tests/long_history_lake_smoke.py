@@ -291,11 +291,11 @@ class HistoryTest(unittest.TestCase):
         def collect(lake,*unused):
             lake.dataset('current/SYNTHETIC',[b'local fixture'],
                 [dict(observation_date='2026-10-27',value=1,series='SYNTHETIC')],
-                dict(evidence='SYNTHETIC_RESEARCH_NOT_PIT',rows=1))
+                dict(evidence='SYNTHETIC_RESEARCH_NOT_PIT',rows=1,retrieved_at=history.utc_now()))
         def study(*unused):
             if study_failure is not None:
                 raise study_failure
-            return dict(tests_declared=1),dict(eligible_for_selector=False)
+            return dict(tests_declared=1,as_of=history.utc_now()),dict(eligible_for_selector=False)
         output=io.StringIO()
         real_print=print
         triggered=[]
@@ -329,7 +329,7 @@ class HistoryTest(unittest.TestCase):
                  patch.object(history,'registry',return_value={'series':[]}), \
                  patch.object(history,'analyze_restored',side_effect=study), \
                  patch.object(history,'utc_now',return_value='2026-10-28T20:00:00+00:00'), \
-                 patch.object(history,'date',FixedDate), \
+                 patch.object(history,'date',FixedDate),patch.object(history,'legacy_history_through',return_value='2026-10-28'), \
                  patch.dict('os.environ',{'GITHUB_SHA':'1'*40}),patch.object(sys,'argv',argv):
                 try:
                     result=history.main()
@@ -378,7 +378,8 @@ class HistoryTest(unittest.TestCase):
                 result=self.phase_main_probe(study_failure=kind('synthetic_study_blocked'))
                 self.assertIsNone(result['error'])
                 self.assertEqual(result['result'],2)
-                self.assertEqual(result['report_writes'],1)
+                self.assertEqual(result['report_writes'],2)
+                self.assertEqual(set(result['receipt']['reports']),{'quality.json','materialization-clock.json'})
                 self.assertEqual(result['execution_writes'],1)
                 self.assertFalse(result['receipt']['study_recomputed_from_drive'])
                 self.assertFalse(result['receipt']['eligible_for_selector'])
@@ -502,7 +503,7 @@ class HistoryTest(unittest.TestCase):
               '--finalize-catalog-sha256',pins[1],'--source-head-sha',pins[2]]
         quality=dict(schema='long-history-quality-v1',status='COLLECTED_NOT_PIT_CERTIFIED',
                      eligible_for_selector=False,financial_issuers=0,financial_fact_rows=0)
-        study=study or (lambda *a: (dict(tests_declared=1),dict(eligible_for_selector=False)))
+        study=study or (lambda *a: (dict(tests_declared=1,as_of=history.utc_now()),dict(eligible_for_selector=False)))
         output=io.StringIO()
         with redirect_stdout(output),patch.object(sys,'argv',argv), \
              patch.object(history,'RcloneTransport',return_value=self.t), \
@@ -663,7 +664,7 @@ class HistoryTest(unittest.TestCase):
             other=history.Lake(self.t,self.root/'other-writer')
             other.dataset('current/OTHER',[b'other'],[dict(value=1)],dict(evidence='current_only',rows=1))
             publish(other,'history-300-1',dict(macro_start='1996-01-01',through='2026-11-07'))
-            return dict(tests_declared=1),dict(eligible_for_selector=False)
+            return dict(tests_declared=1,as_of=history.utc_now()),dict(eligible_for_selector=False)
         with self.assertRaisesRegex(ValueError,'finalization_head_changed'):
             self.run_finalization(source_result,study=study)
         self.assertEqual(self.t.names(PREFIX+'/executions'),[])
@@ -3193,6 +3194,85 @@ class MaterializationClockTest(unittest.TestCase):
             consumer,[key],self.through,self.now)
         (reports/'quality.json').write_bytes(encoded(report))
         return result,consumer,reports,report,dict(summary=summary,checked_keys={key})
+
+    def run_legacy_sql(self,retrieved='2026-11-10T06:38:00Z',through=None,study_at=None):
+        self.put(retrieved=retrieved)
+        result=self.lake.publish('legacy-sql',dict(through=self.through))
+        reader=Lake(self.transport,self.root/'reader')
+        reports=self.root/'reports';reports.mkdir()
+        report=self.h.diagnostics(reader);report['status']='PARTIAL'
+        (reports/'quality.json').write_bytes(encoded(report))
+        with patch.object(self.h,'analyze_restored',return_value=(
+                dict(tests_declared=[],as_of=study_at or self.now),{})):
+            status=self.h.complete_consumer(reader,result,reports,self.root,
+                run_id='legacy-sql',macro_start='1996-01-01',through=through or self.through,report=report)
+        self.assertEqual(status,2)
+        return reader
+
+    def test_legacy_after_midnight_can_consume_without_changing_observations_or_promoting_partial(self):
+        reader=self.run_legacy_sql()
+        receipt=reader.verified_execution()
+        self.assertEqual(receipt['quality_status'],'PARTIAL')
+        self.assertFalse(receipt['eligible_for_selector'])
+        self.assertNotIn('cycle_scope',receipt)
+        clock=receipt['materialization_clock']
+        self.assertFalse(clock['historical_pit_certified'])
+        self.assertEqual(clock['observation_through'],self.through)
+        self.assertEqual(clock['consumption_cutoff_utc'],receipt['study_consumption_cutoff_utc'])
+        self.assertEqual(clock['selected_keys_sha256'],digest(encoded(['current/UNRATE'])))
+        self.assertEqual(receipt['consumer_rows'],2)
+        with closing(sqlite3.connect(self.root/'macro.sqlite')) as db:
+            self.assertEqual(db.execute('select value from records order by value').fetchall(),[(1.0,),(3.0,)])
+
+    def test_same_day_legacy_date_only_receipt_still_readable(self):
+        reader=self.run_legacy_sql(retrieved='2026-11-09T16:30:00Z')
+        prefix=PREFIX+'/executions/'
+        name=self.transport.names(PREFIX+'/executions')[0]
+        receipt=json.loads(self.transport.read(prefix+name))
+        del receipt['reports']['materialization-clock.json']
+        del receipt['materialization_clock'],receipt['study_consumption_cutoff_utc']
+        (self.transport.root/prefix/name).unlink()
+        raw=encoded(receipt);self.transport.write(prefix+digest(raw),raw)
+        self.assertEqual(reader.verified_execution()['execution_receipt_sha256'],digest(raw))
+
+    def test_legacy_wrong_window_stops_before_sql(self):
+        with self.assertRaisesRegex(ValueError,'materialization_observation_catalog_mismatch'):
+            self.run_legacy_sql(through='2026-11-10')
+        self.assertFalse((self.root/'macro.sqlite').exists())
+
+    def test_legacy_future_retrieval_stops_before_sql(self):
+        with self.assertRaisesRegex(ValueError,'current_vintage_historical_cutoff_forbidden'):
+            self.run_legacy_sql(retrieved='2026-11-10T06:40:00.000001Z')
+        self.assertFalse((self.root/'macro.sqlite').exists())
+
+    def test_legacy_early_study_never_publishes_execution(self):
+        with self.assertRaisesRegex(ValueError,'materialization_study_clock_order'):
+            self.run_legacy_sql(study_at='2026-11-10T06:39:59Z')
+        self.assertEqual(self.transport.names(PREFIX+'/reports'),[])
+        self.assertEqual(self.transport.names(PREFIX+'/executions'),[])
+
+    def test_legacy_rehashed_clocks_cannot_move_consumption_before_publication_or_disappear(self):
+        reader=self.run_legacy_sql()
+        prefix=PREFIX+'/executions/'
+        original=json.loads(self.transport.read(prefix+self.transport.names(PREFIX+'/executions')[0]))
+        for mode,reason in [('delete','legacy_materialization_clock_missing'),
+                            ('early','legacy_sql_before_retrieval_or_publication'),
+                            ('scope','materialization_execution_clock_mismatch')]:
+            receipt=copy.deepcopy(original)
+            if mode=='delete':
+                for k in ('materialization_clock','study_consumption_cutoff_utc'):del receipt[k]
+                del receipt['reports']['materialization-clock.json']
+            else:
+                clock=receipt['materialization_clock']
+                if mode=='early':clock['consumption_cutoff_utc']='2026-11-10T06:39:59+00:00'
+                else:clock['selected_keys_sha256']='0'*64
+                raw=encoded(clock);self.transport.write(PREFIX+'/reports/'+digest(raw),raw)
+                receipt['reports']['materialization-clock.json']=digest(raw)
+            for name in self.transport.names(PREFIX+'/executions'):
+                (self.transport.root/prefix/name).unlink()
+            raw=encoded(receipt);self.transport.write(prefix+digest(raw),raw)
+            with self.subTest(mode=mode),self.assertRaisesRegex(ValueError,reason):
+                reader.verified_execution()
 
     def test_explicit_next_day_clock_keeps_observation_bound_and_full_availability_clock(self):
         key=self.put();self.lake.publish('synthetic-clock',dict(through=self.through))

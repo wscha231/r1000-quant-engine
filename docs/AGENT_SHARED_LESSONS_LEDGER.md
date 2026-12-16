@@ -13047,6 +13047,12 @@ price grid and cannot establish future suspensions.
   one common Central date. This association needs live verification in a new
   generation. Do not relabel stale observations or retry the old finalizer.
 
+- G53 stored a Central observation day while 38 current series arrived the
+  next UTC day. Bind restored SQL and study consumption clocks to that
+  unchanged window and the selected keys. Keep delayed reads research-only
+  and require a verified execution receipt before claiming durable completion.
+  A partial study still needs the clock report alongside its quality report.
+
 - SEC FSDS quarterly archives can include prior-quarter acceptance times
   and missing periods outside domestic 10-K/Q forms. Preserve both clocks,
   partition by acceptance for offline reader audits and report exclusions.
