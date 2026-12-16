@@ -7,6 +7,7 @@ import gzip
 import io
 from pathlib import Path
 import sys
+import tempfile
 from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
@@ -716,6 +717,112 @@ class ManagedCloseTests(unittest.TestCase):
                     f.comment["body"] = close.managed.TAG + close.encoded(f.record).decode()
                     with self.assertRaisesRegex(close.Refused, "^MANAGED_OWNER_SCOPE$"):
                         f.account()
+
+    def test_dec10_worker_checks_event_and_start_before_credentials(self):
+        runtime = close.managed
+        cases = (
+            ("2026-12-10", "schedule", -1, False, False, "MANAGED_RENEWAL_MANUAL_ONLY"),
+            ("2026-12-10", "workflow_dispatch", 0, False, False, "MANAGED_RENEWAL_START_WINDOW"),
+            ("2026-12-10", "workflow_dispatch", 1, False, False, "MANAGED_RENEWAL_START_WINDOW"),
+            ("2026-12-10", "workflow_dispatch", 5399, False, False, "MANAGED_RENEWAL_START_WINDOW"),
+            ("2026-12-10", "workflow_dispatch", 5400, False, False, "MANAGED_WINDOW"),
+            ("2026-12-10", "workflow_dispatch", -1, True, False, "MANAGED_RENEWAL_START_WINDOW"),
+            ("2026-12-10", "workflow_dispatch", -1, False, True, "MANAGED_HISTORY_INCOMPLETE_OR_BUDGET"),
+            ("2026-12-10", "workflow_dispatch", -1, False, False, None),
+            ("2026-12-08", "schedule", 1, False, False, None),
+        )
+        for session, event, offset, delayed, extra_run, reason in cases:
+            with self.subTest(session=session, event=event, offset=offset, delayed=delayed, extra_run=extra_run):
+                f = self.unmetered_debit_fixture(session)
+                cutoff = close.utc(f.child["expires_at"]) - timedelta(seconds=runtime.JOB_RESERVATION_SECONDS)
+                now = cutoff + timedelta(seconds=offset)
+                f.child["credential_binding"] = runtime.digest(b"test-key\0test-secret")
+                f.sign_fixture()
+                context = dict(run_id=980, head=HEAD, event=event, attempt=1)
+                child_run = dict(id=context["run_id"], event=event, run_attempt=1, head_branch="master",
+                                 status="in_progress", created_at=now.isoformat())
+                runs = [child_run, dict(child_run, id=979, event="schedule")] if extra_run else [child_run]
+                drive = SimpleNamespace(owner="fixture-owner", free=2 * 1024**3, root_id="fixture-root",
+                                        check=lambda *args: None)
+                clock = lambda: now
+
+                def finish_metadata(*_):
+                    nonlocal now
+                    if delayed:
+                        now = cutoff
+
+                def hosted(path):
+                    if path.startswith(f"{close.REPO}/actions/workflows/{runtime.WORKFLOW}/runs?"):
+                        return dict(total_count=len(runs), workflow_runs=runs)
+                    return f.objects[path]
+
+                with (tempfile.TemporaryDirectory() as directory,
+                      patch.dict(close.UNMETERED_DEBIT_ORIGINS, f.debit_origins),
+                      patch.dict("os.environ", {"A1_MANAGED_OHLCV_CONTROL": close.encoded(f.child).decode(),
+                                                "ALPACA_API_KEY": "test-key", "ALPACA_API_SECRET": "test-secret"},
+                                 clear=True),
+                      patch.object(runtime.os, "getenv", wraps=runtime.os.getenv) as getenv,
+                      patch.object(runtime.managed, "load", side_effect=[
+                          ({"automatic_capture_enabled": True}, "f" * 64), ({}, INVENTORY)]),
+                      patch.object(runtime.managed, "inventory_rows"),
+                      patch.object(runtime.managed, "policy_rows"),
+                      patch.object(runtime.managed, "transition"),
+                      patch.object(runtime, "context_from_env", return_value=context),
+                      patch.object(runtime, "deployed_source", return_value=close.utc(f.child["not_before"])),
+                      patch.object(runtime, "source_history_fence", side_effect=finish_metadata),
+                      patch.object(runtime.campaign, "RuntimeMeter") as meter,
+                      patch.object(runtime, "rights_and_bootstrap"),
+                      patch.object(runtime, "execute", return_value={"status": "COMPLETE"}) as execute):
+                    root = Path(directory)
+                    args = SimpleNamespace(policy=root / "policy.json", inventory=root / "inventory.json",
+                                           output=root / "result.json", meter=root / "meter.json")
+                    if reason is not None:
+                        with self.assertRaisesRegex(close.Refused, f"^{reason}$"):
+                            runtime.run(args, gh=hosted, drive_factory=lambda *a, **kw: self.fail("Drive access"),
+                                        clock=clock)
+                        self.assertFalse(getenv.called)
+                        meter.assert_not_called()
+                        execute.assert_not_called()
+                    else:
+                        self.assertEqual(runtime.run(args, gh=hosted, drive_factory=lambda *a, **kw: drive,
+                                                     clock=clock)["status"], "COMPLETE")
+                        execute.assert_called_once()
+
+    def test_dec10_worker_rechecks_after_parent_read_before_reservation(self):
+        runtime = close.managed
+        f = self.unmetered_debit_fixture("2026-12-10")
+        child = f.child
+        cutoff = close.utc(child["expires_at"]) - timedelta(seconds=runtime.JOB_RESERVATION_SECONDS)
+        early = cutoff - timedelta(seconds=1)
+        gate = dict(ready=True, session_date="2026-12-10", checked_at_utc=early.isoformat())
+        context = dict(run_id=980, head=HEAD, event="workflow_dispatch")
+        policy = dict(active_tickers=set(child["execution_tickers"]) - {"QQQ"}, watch_tickers=[])
+
+        class ReservationReached(Exception):
+            pass
+
+        for reservation_time in (early, cutoff, cutoff + timedelta(seconds=1)):
+            with self.subTest(reservation_time=reservation_time):
+                now = early
+
+                def verify_parent(*args, **kwargs):
+                    nonlocal now
+                    now = reservation_time
+                    return {"nontrading": {"AES": {}, "TECH": {}}}
+
+                with (patch.object(runtime, "journal_rows", return_value=[]),
+                      patch.object(close, "reviewed_continuation", side_effect=verify_parent),
+                      patch.object(runtime.capture, "persist_object", side_effect=ReservationReached) as persist):
+                    args = (child, "a" * 64, policy, {}, [{"id": context["run_id"]}],
+                            object(), object(), context, "test-key", "test-secret")
+                    if reservation_time < cutoff:
+                        with self.assertRaises(ReservationReached):
+                            runtime.execute(*args, clock=lambda: now, market_preflight=gate)
+                        self.assertEqual(close.decode(persist.call_args.args[2])["created_at"], early.isoformat())
+                    else:
+                        with self.assertRaisesRegex(close.Refused, "^MANAGED_RENEWAL_START_WINDOW$"):
+                            runtime.execute(*args, clock=lambda: now, market_preflight=gate)
+                        persist.assert_not_called()
 
     def test_unmetered_three_refusals_cannot_be_omitted_reordered_or_mixed(self):
         f = self.unmetered_debit_fixture("2026-12-10")

@@ -504,6 +504,16 @@ def benchmark_gap_history(control, gh, context):
     return matches
 
 
+def require_dec10_renewal_start(control, context, clock):
+    continuation = control.get("reviewed_close_continuation", {})
+    renewal = control.get("budget_renewal", {})
+    if (continuation.get("target_session") == "2026-12-10"
+            and "post_parent_unmetered_debit" in renewal):
+        require(context.get("event") == "workflow_dispatch", "MANAGED_RENEWAL_MANUAL_ONLY")
+        latest_start = campaign.utc(control["expires_at"]) - timedelta(seconds=JOB_RESERVATION_SECONDS)
+        require(clock() < latest_start, "MANAGED_RENEWAL_START_WINDOW")
+
+
 def provider_endpoint_gate(session, now):
     """Gate the collector's actual inclusive UTC-day end, not the NYSE close.
 
@@ -1137,9 +1147,11 @@ def execute(control, control_sha, policy, bootstrap, history, drive, meter, cont
                 run_id=context["run_id"], slot=slot, source_sha=context["head"])
     if cadence is not None:
         base["cadence_binding_sha256"] = binding
+    reserved_at = clock()
+    require_dec10_renewal_start(control, context, lambda: reserved_at)
     reserve = dict(base, state="RESERVED", parent_sha256=parent,
                    reserved_allowance=control["per_run_allowance"],
-                   created_at=clock().isoformat())
+                   created_at=reserved_at.isoformat())
     reserved = capture.persist_object(drive, control["journal_folder_id"], encoded(reserve), ".json")
     # No provider request occurs until this durable reservation has read back.
     terminal = dict(base, parent_sha256=reserved["sha256"], state="BLOCKED",
@@ -1287,6 +1299,7 @@ def run(args, *, gh=campaign.gh_json, drive_factory=OwnerDrive, clock=campaign.u
                    now + timedelta(seconds=control["max_active_seconds_per_run"]))
     gh = MetadataReader(gh, deadline, clock)
     ctx = context_from_env()
+    require_dec10_renewal_start(control, ctx, lambda: now)
     require(not gap or ctx["event"] == "workflow_dispatch", "MANAGED_BENCHMARK_GAP_ROUTE")
     require("same_session_recovery" not in control or ctx["event"] == "workflow_dispatch",
             "MANAGED_SAME_SESSION_NEW_SLOT")
@@ -1313,6 +1326,7 @@ def run(args, *, gh=campaign.gh_json, drive_factory=OwnerDrive, clock=campaign.u
             marker["provider_endpoint_gate"] = endpoint
         managed.write_report(args.meter, marker, [args.policy,args.inventory,args.output])
         return marker
+    require_dec10_renewal_start(control, ctx, clock)
     key, secret = os.getenv("ALPACA_API_KEY", ""), os.getenv("ALPACA_API_SECRET", "")
     require(key and secret and digest((key + "\0" + secret).encode()) == control["credential_binding"],
             "MANAGED_CREDENTIAL_BINDING")
