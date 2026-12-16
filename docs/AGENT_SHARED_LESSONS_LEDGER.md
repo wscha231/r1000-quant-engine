@@ -10726,6 +10726,9 @@ Actual POSIX signal delivery and product CI remain future deployment checks.
   Dropping a conflict too soon can revive the earlier superseded value.
   Preserve all raw concepts supporting the selected amount so equivalent
   disclosures cannot erase a valid same-concept quarterly comparison.
+  Reject an unusable parent only for subtraction. Test direct quarter
+  survival and monthly reads before, at and after a rejected amendment
+  across submission archives. Preserve the rejection until a valid release.
 
 ## 2026-11-06 — Batch one verified Form345 generation into the existing review store
 

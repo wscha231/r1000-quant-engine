@@ -6863,19 +6863,51 @@ def quarterly_flow_from_ytd(df: pd.DataFrame) -> pd.DataFrame:
             if (latest["_ambiguous"].any() or latest["value"].nunique() != 1
                     or any(tags.isdisjoint(row["_concepts"]) for tags in latest["_concepts"])
                     or not latest["uom"].eq(row["uom"]).all()):
-                d.at[i, "_ambiguous"] = True
+                # An unusable parent blocks only the subtraction. It says
+                # nothing about an independently reported current quarter.
                 continue
             d.at[i, "flow"] = row["value"] - latest["value"].iloc[0]
     return d
 
 
-def _fsds_latest_consistent(d: pd.DataFrame, amount: str) -> pd.DataFrame:
-    """Do not break conflicts between simultaneous facts by row position."""
-    key = ["cik", "period", "tag"]
-    latest = d.loc[d["accepted"].eq(d.groupby(key)["accepted"].transform("max"))]
-    grouped = latest.groupby(key, sort=False)
+def _fsds_consistent(d: pd.DataFrame, amount: str) -> pd.DataFrame:
+    """Keep one value per release or a null for a conflicting disclosure."""
+    key = ["cik", "period", "accepted", "tag"]
+    grouped = d.groupby(key, sort=False)
     agree = grouped[amount].transform("nunique").eq(1) & grouped["uom"].transform("nunique").eq(1)
-    return latest.loc[agree & ~grouped["_ambiguous"].transform("any")].drop_duplicates(key)
+    resolved = d.copy()
+    resolved[amount] = d[amount].where(agree & ~grouped["_ambiguous"].transform("any"))
+    return resolved.drop_duplicates(key)
+
+
+def _fsds_release_panel(panel: pd.DataFrame, cfg: EngineConfig) -> pd.DataFrame:
+    """Keep pre-amendment results and compute a revision only at its clock."""
+    panel = panel.sort_values(["cik", "accepted", "period"]).reset_index(drop=True)
+    amendments = panel.duplicated(["cik", "period"])
+    changing = panel.loc[amendments, "cik"].unique()
+
+    def derive(frame):
+        return recompute_fund_panel_derived_columns(
+            frame, ffill_quarters=cfg.fund_ttm_ffill_quarters,
+            balance_ffill_quarters=cfg.fund_balance_ffill_quarters,
+        )
+
+    if not len(changing):
+        return derive(panel)
+    changed = panel["cik"].isin(changing)
+    parts = [] if changed.all() else [derive(panel.loc[~changed])]
+    for _, group in panel.loc[changed].groupby("cik"):
+        lower = None
+        for upper in [*group.loc[amendments.loc[group.index], "accepted"].unique(), None]:
+            prefix = group if upper is None else group.loc[group["accepted"].lt(upper)]
+            if not prefix.empty:
+                result = derive(prefix.drop_duplicates("period", keep="last").copy())
+                if lower is not None:
+                    result = result.loc[result["accepted"].ge(lower)]
+                parts.append(result)
+            lower = upper
+    return pd.concat(parts, ignore_index=True).sort_values(
+        ["cik", "accepted", "period"]).reset_index(drop=True)
 
 
 # Stage 3d-i (2026-04-20): _flexible_lag + _cagr_from_lag +
@@ -7568,47 +7600,42 @@ def build_fund_panel_for_ciks(
         merged = _fsds_company_amounts(merged)
         if merged.empty:
             continue
-        bal = merged[merged["tag"].isin(BAL_TAGS)].copy()
-        flow = merged[merged["tag"].isin(FLOW_TAGS)].copy()
+        merged["asof_quarter"] = f"{y}Q{q}"
+        all_rows.append(merged)
 
-        bal = _fsds_latest_consistent(bal.loc[bal["qtrs"].eq(0)], "value")
-        flow = flow.loc[flow["qtrs"].isin([1, 2, 3, 4])]
-        if not flow.empty:
-            flow = quarterly_flow_from_ytd(flow)
-            flow = _fsds_latest_consistent(flow.loc[np.isfinite(flow["flow"]) | flow["_ambiguous"]], "flow")
-
-        def pivot_wide(d: pd.DataFrame, val_col: str) -> pd.DataFrame:
-            if d.empty:
-                return pd.DataFrame(columns=["cik", "period"])
-            p = d.pivot_table(index=["cik", "period"], columns="tag", values=val_col, aggfunc="last").reset_index()
-            p.columns = [c if isinstance(c, str) else str(c) for c in p.columns]
-            return p
-
-        # An amendment containing only comparatives must not retime a
-        # previously accepted value. Use the last contributing clock.
-        clock = ["cik", "period", "accepted"]
-        acc = bal[clock]
-        if not flow.empty:
-            acc = pd.concat([acc, flow[clock]], ignore_index=True)
-        if acc.empty:
-            continue
-        acc = acc.sort_values(["cik", "period", "accepted"]).drop_duplicates(["cik", "period"], keep="last")
-
-        wide = pivot_wide(bal, "value").merge(pivot_wide(flow, "flow"), on=["cik", "period"], how="outer")
-        wide = wide.merge(acc, on=["cik", "period"], how="left")
-        wide["asof_quarter"] = f"{y}Q{q}"
-        all_rows.append(wide)
-
-    panel = pd.concat(all_rows, ignore_index=True) if all_rows else pd.DataFrame()
-    if panel.empty:
-        return panel
-
-    panel = panel.rename(columns={v: k for k, v in FSDS_TAGS.items()})
-    return recompute_fund_panel_derived_columns(
-        panel,
-        ffill_quarters=cfg.fund_ttm_ffill_quarters,
-        balance_ffill_quarters=cfg.fund_balance_ffill_quarters,
-    )
+    if not all_rows:
+        return pd.DataFrame()
+    # Submission archives are not fiscal calendars. Resolve across files
+    # while preserving each acceptance, including a rejected amendment.
+    facts = pd.concat(all_rows, ignore_index=True)
+    bal = facts.loc[facts["tag"].isin(BAL_TAGS) & facts["qtrs"].eq(0)]
+    flow = facts.loc[facts["tag"].isin(FLOW_TAGS) & facts["qtrs"].isin([1, 2, 3, 4])]
+    bal = _fsds_consistent(bal, "value")
+    if not flow.empty:
+        flow = quarterly_flow_from_ytd(flow)
+        flow = _fsds_consistent(flow.loc[np.isfinite(flow["flow"]) | flow["_ambiguous"]], "flow")
+        flow = flow.assign(value=flow["flow"])
+    amounts = pd.concat([bal, flow], ignore_index=True)
+    if amounts.empty:
+        return pd.DataFrame()
+    clock = ["cik", "period", "accepted"]
+    amounts = amounts.sort_values(clock)
+    groups = amounts.groupby(clock, sort=False)
+    contributing = groups["value"].transform("count").gt(0)
+    # No usable amount from an initial filing is not a new observation.
+    # An explicit amendment with only rejected values must interrupt the
+    # monthly reader and its fallback chain at exactly this acceptance.
+    keep = contributing | amounts["form"].str.endswith("/A")
+    amounts = amounts.loc[keep].copy()
+    if amounts.empty:
+        return pd.DataFrame()
+    wide = amounts.pivot(index=clock, columns="tag", values="value").rename_axis(columns=None)
+    wide["asof_quarter"] = amounts.groupby(clock)["asof_quarter"].min()
+    empty = amounts.groupby(clock)["value"].count().eq(0)
+    if empty.any():
+        wide.loc[empty, "audit_status"] = "CONFLICT"
+    panel = wide.reset_index().rename(columns={v: k for k, v in FSDS_TAGS.items()})
+    return _fsds_release_panel(panel, cfg)
 
 
 def build_yfinance_quarterly_panel(

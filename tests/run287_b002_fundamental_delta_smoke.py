@@ -650,8 +650,8 @@ class NativeFinancialContextTests(unittest.TestCase):
         no_parent = dict(amendment, qtrs=4)
         pd.testing.assert_frame_equal(clean, build([20250331], [no_parent]))
         revised = build([20250331], [amendment])
-        self.assertEqual(revised.iloc[0]["revenues"], 77)
-        self.assertEqual(revised.iloc[0]["accepted"], pd.Timestamp(later))
+        self.assertEqual(revised.iloc[-1]["revenues"], 77)
+        self.assertEqual(revised.iloc[-1]["accepted"], pd.Timestamp(later))
         for invalid in ("", "2025-03-30 12:00:00"):
             filings.loc[1, "accepted"] = invalid
             pd.testing.assert_frame_equal(clean, build([20250331], [amendment]))
@@ -738,11 +738,43 @@ class NativeFinancialContextTests(unittest.TestCase):
             self.assertTrue(pd.isna(replay(None, reverse=reverse, alias_pair=31)))
             self.assertTrue(pd.isna(replay(None, unit="EUR", reverse=reverse)))
             self.assertTrue(pd.isna(replay(None, prior="2025-07-11", reverse=reverse)))
+            self.assertEqual(replay(21, unit="EUR", reverse=reverse), 21)
             conflict = [(12, "USD"), (13, "USD")]
+            self.assertEqual(replay(20, revision=("2025-06-01", conflict), reverse=reverse), 20)
             for values in (conflict, [(12, "EUR")], [(12, "USD"), (12, "EUR")]):
                 self.assertTrue(pd.isna(replay(None, revision=("2025-06-01", values), reverse=reverse)))
             self.assertEqual(replay(None, revision=("2025-06-01", [(12, "USD")]), reverse=reverse), 18)
             self.assertEqual(replay(None, revision=("2025-08-01", conflict), reverse=reverse), 20)
+
+    def test_fsds_rejected_amendment_stops_monthly_fallback_across_archives(self):
+        import r1000_pipeline as pipe
+        from types import SimpleNamespace
+
+        def archive(key, accepted, values):
+            sub = pd.DataFrame([dict(adsh=key, cik=1, period=20250331, fy=2025, fp="Q1",
+                                     accepted=accepted, form="10-Q" if key == "a" else "10-Q/A", name="Test")])
+            num = pd.DataFrame([dict(adsh=key, tag="Revenues", ddate=20250331,
+                                     qtrs=1, uom="USD", value=v) for v in values])
+            return sub, num
+
+        parts = {2: archive("a", "2025-04-05", [10]),
+                 3: archive("b", "2025-08-05", [13, 14]),
+                 4: archive("c", "2025-10-05", [16])}
+        cfg = SimpleNamespace(fund_ttm_ffill_quarters=2, fund_balance_ffill_quarters=4)
+        base = pd.DataFrame(dict(cik10="0000000001", rebalance_date=pd.to_datetime(
+            ["2025-07-31", "2025-08-05", "2025-08-29", "2025-10-05"])))
+        for order in [(2, 3, 4), (4, 3, 2)]:
+            with (
+                patch.object(pipe, "quarter_list_last_n", return_value=[(2025, q) for q in order]),
+                patch.object(pipe, "download_fsds_zip", side_effect=lambda cfg, paths, y, q: q),
+                patch.object(pipe, "read_fsds_tables", side_effect=parts.get),
+            ):
+                panel = pipe.build_fund_panel_for_ciks(cfg, {}, ["0000000001"], 3)
+            joined = pipe.asof_join_fundamentals(base, panel)
+            self.assertEqual(joined.iloc[0]["revenues"], 10)
+            self.assertTrue(joined.iloc[1:3]["revenues"].isna().all())
+            self.assertTrue(joined.iloc[1:3]["audit_status"].eq("CONFLICT").all())
+            self.assertEqual(joined.iloc[3]["revenues"], 16)
 
     def test_fsds_integer_report_dates_keep_filing_clock(self):
         import r1000_pipeline as pipe
