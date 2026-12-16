@@ -10722,6 +10722,10 @@ Actual POSIX signal delivery and product CI remain future deployment checks.
 - A filing may contain a direct quarter and a cumulative amount. Use
   chronological fiscal parents from the same concept and unit. Withhold
   conflicting simultaneous amounts even if one arrived first in the file.
+  Resolve the latest known revision before checking units and concepts.
+  Dropping a conflict too soon can revive the earlier superseded value.
+  Preserve all raw concepts supporting the selected amount so equivalent
+  disclosures cannot erase a valid same-concept quarterly comparison.
 
 ## 2026-11-06 — Batch one verified Form345 generation into the existing review store
 

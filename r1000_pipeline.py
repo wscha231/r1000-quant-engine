@@ -6845,7 +6845,7 @@ def quarterly_flow_from_ytd(df: pd.DataFrame) -> pd.DataFrame:
         return d
     # A same-period direct quarter is never a YTD parent. Do not mix
     # differently named concepts, units, or later restatements in a delta.
-    group = ["cik", "_concept", "fy", "uom"]
+    group = ["cik", "tag", "fy"]
     for _, facts in cumulative.groupby(group, sort=False):
         if len(facts) < 2:
             continue
@@ -6858,8 +6858,14 @@ def quarterly_flow_from_ytd(df: pd.DataFrame) -> pd.DataFrame:
             if parents["period"].nunique() != 1:
                 continue
             latest = parents.loc[parents["accepted"].eq(parents["accepted"].max())]
-            if latest["value"].nunique() == 1:
-                d.at[i, "flow"] = row["value"] - latest["value"].iloc[0]
+            # Select the latest revision *before* checking its evidence.
+            # A conflicting amendment invalidates the prior observation.
+            if (latest["_ambiguous"].any() or latest["value"].nunique() != 1
+                    or any(tags.isdisjoint(row["_concepts"]) for tags in latest["_concepts"])
+                    or not latest["uom"].eq(row["uom"]).all()):
+                d.at[i, "_ambiguous"] = True
+                continue
+            d.at[i, "flow"] = row["value"] - latest["value"].iloc[0]
     return d
 
 
@@ -6869,7 +6875,7 @@ def _fsds_latest_consistent(d: pd.DataFrame, amount: str) -> pd.DataFrame:
     latest = d.loc[d["accepted"].eq(d.groupby(key)["accepted"].transform("max"))]
     grouped = latest.groupby(key, sort=False)
     agree = grouped[amount].transform("nunique").eq(1) & grouped["uom"].transform("nunique").eq(1)
-    return latest.loc[agree].drop_duplicates(key)
+    return latest.loc[agree & ~grouped["_ambiguous"].transform("any")].drop_duplicates(key)
 
 
 # Stage 3d-i (2026-04-20): _flexible_lag + _cagr_from_lag +
@@ -7500,12 +7506,20 @@ def _fsds_company_amounts(facts: pd.DataFrame) -> pd.DataFrame:
     # A directly reported concept wins over differing aliases. Do not
     # choose between competing amounts for the direct concept itself.
     direct = d["_concept"].eq(d["tag"])
-    d = d.loc[single_unit & d["uom"].notna() & (same_amount | direct)]
-    amounts = d.groupby(key, dropna=False, sort=False)["value"].transform("nunique")
-    d = d.loc[amounts.eq(1)].copy()
-    d["_direct"] = d["_concept"].eq(d["tag"])
-    return (d.sort_values(["_direct", "_concept"], ascending=[False, True])
-            .drop_duplicates(key).drop(columns="_direct"))
+    # Keep a rejection at its own acceptance time. Dropping the whole
+    # group here would silently expose an earlier superseded amount.
+    d["_canonical_value"] = d["value"].where(direct)
+    targets = d.groupby(key, dropna=False, sort=False)["_canonical_value"].transform("nunique")
+    d["_ambiguous"] = ~(single_unit & d["uom"].notna() & (same_amount | targets.eq(1)))
+    d["_direct"] = direct
+    # Equal amounts may have multiple usable source concepts. Preserve
+    # only the concepts which actually reported the selected amount.
+    evidence = key + ["value"]
+    concepts = (d.groupby(evidence, dropna=False, sort=False)["_concept"]
+                .agg(frozenset).rename("_concepts"))
+    chosen = (d.sort_values(["_direct", "_concept"], ascending=[False, True])
+              .drop_duplicates(key).drop(columns=["_direct", "_canonical_value", "_concept"]))
+    return chosen.join(concepts, on=evidence, validate="many_to_one")
 
 
 def build_fund_panel_for_ciks(
@@ -7561,7 +7575,7 @@ def build_fund_panel_for_ciks(
         flow = flow.loc[flow["qtrs"].isin([1, 2, 3, 4])]
         if not flow.empty:
             flow = quarterly_flow_from_ytd(flow)
-            flow = _fsds_latest_consistent(flow.loc[np.isfinite(flow["flow"])], "flow")
+            flow = _fsds_latest_consistent(flow.loc[np.isfinite(flow["flow"]) | flow["_ambiguous"]], "flow")
 
         def pivot_wide(d: pd.DataFrame, val_col: str) -> pd.DataFrame:
             if d.empty:
