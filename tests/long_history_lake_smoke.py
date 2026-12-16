@@ -3271,6 +3271,65 @@ class MaterializationClockTest(unittest.TestCase):
         self.assertEqual(status,2)
         return reader
 
+    def _legacy_recheck(self,damage):
+        from contextlib import contextmanager
+        key=self.put()
+        self.lake.publish('prior',dict(through=self.through))
+        writer=Lake(self.transport,self.root/'second')
+        prior=writer.catalog['datasets'][key]['normalized']
+        self.lake=writer
+        writer.dataset(key,[b'new'],[dict(observation_date='2026-11-09',value=5)],
+            dict(evidence='current_only',retrieved_at='2026-11-10T06:39:00Z',rows=1,
+                 earliest='2026-11-09',latest='2026-11-09'))
+        entry=writer.catalog['datasets'][key]
+        entry.update(retained_source_objects=[prior],retained_expired_provider_rows=1)
+        result=writer.publish('legacy-sql',dict(through=self.through))
+        reader=Lake(self.transport,self.root/'reader',reuse_macro=True)
+        locations=reader.catalog['locations']
+        packs={locations[prior],locations[entry['normalized']]}
+        self.assertEqual(len(packs),2)
+        reports=self.root/'reports';reports.mkdir()
+        report=self.h.diagnostics(reader);report['status']='PARTIAL'
+        (reports/'quality.json').write_bytes(encoded(report))
+        def corrupt(obj):
+            (self.transport.root/PREFIX/'packs'/locations[obj]).write_bytes(b'changed')
+        if damage=='sql':corrupt(entry['normalized'])
+        def study(lake,*args):
+            lake.get_bytes(entry['raw_objects'][0])
+            lake.get_bytes(prior)
+            lake.get_bytes(prior)
+            if damage=='lineage':corrupt(prior)
+            return dict(tests_declared=[],as_of=self.now),{}
+        batches=[]
+        @contextmanager
+        def batch(group,observation):
+            batches.append(list(group))
+            yield self.transport.root/PREFIX/'packs'
+        with patch.object(self.h,'analyze_restored',side_effect=study) as analyze, \
+             patch.object(self.transport,'read_pack_batch',batch,create=True), \
+             patch.object(self.transport,'write',wraps=self.transport.write) as writes:
+            def run():
+                return self.h.complete_consumer(reader,result,reports,self.root,
+                    run_id='legacy-sql',macro_start='1996-01-01',through=self.through,report=report)
+            if damage:
+                with self.assertRaisesRegex(ValueError,'remote_hash'):run()
+                writes.assert_not_called()
+            else:
+                self.assertEqual(run(),2)
+                self.assertEqual(writes.call_count,5)
+            analyze.assert_called_once()
+            self.assertTrue((self.root/'macro.sqlite').exists())
+            self.assertEqual(batches,[sorted(packs)])
+
+    def test_legacy_recheck_refuses_damaged_sql_before_publication(self):
+        self._legacy_recheck('sql')
+
+    def test_legacy_recheck_refuses_damaged_lineage_before_publication(self):
+        self._legacy_recheck('lineage')
+
+    def test_legacy_recheck_batches_distinct_packs_once(self):
+        self._legacy_recheck(None)
+
     def test_legacy_after_midnight_can_consume_without_changing_observations_or_promoting_partial(self):
         reader=self.run_legacy_sql()
         receipt=reader.verified_execution()

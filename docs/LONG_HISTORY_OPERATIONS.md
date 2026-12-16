@@ -303,7 +303,12 @@ seeds the disk cache. Only the regular legacy clean consumer retains up to
 64 MiB of verified macro object bytes in memory for that instance after a
 successful restore, including historical source dependencies used by the study.
 Each hit rechecks the object digest. Misses use the usual
-pack reader. All publication checks still fetch remote dependencies.
+pack reader. Ordinary legacy completion tracks the packs read by SQL and
+the study, including historical lineage. Before writing any durable report
+or execution receipt, CONSUMER_PACK_RECHECK verifies each distinct consumed
+pack once using fresh remote bytes and checks consumed member hashes. Any
+failure stops publication, including for a partial study. Recovery and hybrid
+completion keep their existing boundaries.
 Execution receipt validation, retained
 generation chains, SEC extraction identity, the scheduler and 120-minute workflow
 limit are unchanged. Custom transports without the batch capability retain the

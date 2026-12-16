@@ -1,5 +1,10 @@
 # Agent Shared Lessons Ledger
 
+## 2026-12-17 - Recheck consumed packs before legacy report publication
+
+- A remote pack changed after restore could escape detection on a memory hit. Collect every SQL and study read including historical lineage and verify distinct remote packs outside the partial-study handler before writing reports. G54 requires 56 fresh pack reads in 14 batches. Batching does not reduce their total bytes.
+- Passing the optional retention keyword to ordinary restores broke the existing dependency verifier wrapper and surfaced as LAKE_VERIFICATION_FAILED. Keep the original call signature for readers without retention and run the registered multi-file reader test.
+
 ## 2026-12-17 - Limit macro object reuse to one verified restore
 
 - A clean SQL reader fetched a verified pack again on first use. Retaining verified macro objects removed one extra read in a one-pack fixture. Include retained study lineage under the same cap because SQL cache hits can leave fewer packs on disk for the study. Keep publication reads independent and measure elapsed time separately before attributing a workflow timeout to duplicate transfers.

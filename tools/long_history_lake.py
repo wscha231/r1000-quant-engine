@@ -1231,6 +1231,7 @@ class Lake:
         self._sec_original_lock=threading.Lock()
         self.pack_batch_observations=[]
         self._verified_macro={}
+        self._consumer_reads=None
         self.parent,self.catalog=self.restore_catalog(reuse_macro=reuse_macro)
         self.before=copy.deepcopy(self.catalog)
 
@@ -1337,9 +1338,9 @@ class Lake:
                 # analyze_restored also verifies historical source lineage.
                 if key.startswith('current/') and entry.get('retained_expired_provider_rows'):
                     wanted.update(entry['retained_source_objects'])
-        retained=self.verify_pack_dependencies(pack_dependencies,wanted=wanted)
-        if reuse_macro:
-            self._verified_macro=retained
+            self._verified_macro=self.verify_pack_dependencies(pack_dependencies,wanted=wanted)
+        else:
+            self.verify_pack_dependencies(pack_dependencies)
         return parent,catalog
 
     def verify_pack_dependencies(self,dependencies,*,wanted=()):
@@ -1433,6 +1434,8 @@ class Lake:
             raw=self.pending[sha].read_bytes()
         else:
             pack_id=self.catalog['locations'][sha]
+            if self._consumer_reads is not None:
+                self._consumer_reads.setdefault(pack_id,set()).add(sha)
             if sha in self._verified_macro:
                 raw=self._verified_macro[sha]
                 require(digest(raw)==sha,'object_hash')
@@ -2332,6 +2335,11 @@ def analyze_restored(lake, root, start, through):
 def complete_consumer(consumer, result, reports, workspace, *, run_id, macro_start, through, report,
                       recovery=None, cycle=None):
     transport=consumer.transport
+    # Only ordinary legacy completion needs this boundary. Record cache hits
+    # and misses alike, including lineage reads performed during the study.
+    dependencies={} if recovery is None and cycle is None else None
+    if dependencies is not None:
+        consumer._consumer_reads=dependencies
     require(consumer.parent==result['commit_sha256'] and digest(encoded(consumer.catalog))==result['catalog_sha256'],
             'consumer_generation_mismatch')
     keys=_sql_keys(consumer.catalog)
@@ -2406,6 +2414,13 @@ def complete_consumer(consumer, result, reports, workspace, *, run_id, macro_sta
                 if (reports/name).is_file()}
         _validate_consumption_clocks(dict(result,created_at=audit_at),consumer.catalog,
                                      report,values,audit_at,keys,legacy=True)
+    if dependencies is not None:
+        consumer._consumer_reads=None
+        if dependencies:
+            # Outside the study's partial-result handler. A failed fresh read
+            # must stop publication before the first durable report.
+            with _history_phase('CONSUMER_PACK_RECHECK',packs=len(dependencies)):
+                consumer.verify_pack_dependencies(dependencies)
     durable_reports={}
     with _history_phase('REPORT_PUBLICATION') as phase_counts:
         for path in sorted(reports.glob('*.json')):
