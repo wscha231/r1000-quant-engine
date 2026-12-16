@@ -2016,6 +2016,59 @@ class HistoryTest(unittest.TestCase):
         self.assertTrue(self.lake.pack_batch_observations[-1]['cleanup_failed'])
         self.assertTrue(all(not p.exists() for p in transport.stages))
 
+    def test_clean_consumer_retained_lineage_limit_and_damage(self):
+        key='current/SP500'
+        self.lake.dataset(key,[b'original'],[dict(value=1)],dict(rows=1))
+        self.lake.publish('one',{})
+        writer=Lake(self.t,self.root/'second')
+        prior=writer.catalog['datasets'][key]['raw_objects'][0]
+        original=writer.get_bytes(prior)
+        writer.dataset(key,[b'new'],[dict(value=2)],dict(rows=1,
+            retained_expired_provider_rows=1,retained_source_objects=[prior]))
+        writer.publish('two',{})
+        for limit,reads in [(len(original)-1,1),(1024,0)]:
+            transport=self.batch_transport()
+            with patch('tools.long_history_lake.MACRO_REUSE_BYTES',limit):
+                reader=Lake(transport,self.root/str(limit),reuse_macro=True)
+            self.assertLessEqual(sum(map(len,reader._verified_macro.values())),limit)
+            with patch.object(transport,'read',wraps=transport.read) as read:
+                self.assertEqual(reader.get_bytes(prior),original)
+                self.assertEqual(read.call_count,reads)
+        reader._verified_macro[prior]=b'damaged'
+        with self.assertRaisesRegex(ValueError,'object_hash'):
+            reader.get_bytes(prior)
+
+    def test_clean_consumer_macro_reuse_is_bounded_and_instance_local(self):
+        key='current/TEST'
+        self.lake.dataset(key,[b'page'],[dict(value=7)],dict(rows=1))
+        self.put()
+        self.lake.publish('one',{})
+        entry=self.lake.catalog['datasets'][key]
+        obj=entry['normalized']
+        for label,enabled,limit,expected in [('baseline',False,1024,1),
+                                             ('bounded',True,0,1),
+                                             ('reuse',True,1024,0)]:
+            transport=self.batch_transport()
+            with patch('tools.long_history_lake.MACRO_REUSE_BYTES',limit):
+                reader=Lake(transport,self.root/label,reuse_macro=enabled)
+            with patch.object(transport,'read',wraps=transport.read) as read:
+                self.assertEqual(reader.get_records(key),[dict(value=7)])
+                reader.get_bytes(entry['raw_objects'][0])
+                self.assertEqual(read.call_count,expected)
+        self.assertEqual(set(reader._verified_macro),set(entry['objects']))
+        self.assertFalse((reader.workspace/'pack-cache').exists())
+        reader._verified_macro[obj]=b'corrupt'
+        with self.assertRaisesRegex(ValueError,'object_hash'):
+            reader.get_records(key)
+        other=Lake(self.batch_transport(),reader.workspace,reuse_macro=True)
+        self.assertEqual(other.get_records(key),[dict(value=7)])
+        pack=other.catalog['locations'][obj]
+        (self.root/'remote'/PREFIX/'packs'/pack).write_bytes(b'changed')
+        with self.assertRaisesRegex(ValueError,'remote_hash'):
+            other.publish('two',{})
+        with self.assertRaisesRegex(ValueError,'remote_hash'):
+            Lake(self.t,reader.workspace,reuse_macro=True)
+
     def test_pack_batch_each_boundary_is_fresh_and_does_not_seed_consumption_cache(self):
         dependencies=self.pack_dependencies(1);transport=self.batch_transport();self.lake.transport=transport
         self.lake.verify_pack_dependencies(dependencies);self.lake.verify_pack_dependencies(dependencies)

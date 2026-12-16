@@ -1,5 +1,9 @@
 # Agent Shared Lessons Ledger
 
+## 2026-12-17 - Limit macro object reuse to one verified restore
+
+- A clean SQL reader fetched a verified pack again on first use. Retaining verified macro objects removed one extra read in a one-pack fixture. Include retained study lineage under the same cap because SQL cache hits can leave fewer packs on disk for the study. Keep publication reads independent and measure elapsed time separately before attributing a workflow timeout to duplicate transfers.
+
 ## 2026-12-15 — Isolate ticker-only snapshots before computing historical factors
 
 - Clearing selected columns after computing valuation left derived scores sensitive to a later quote. A maximum date, including a one-month replay, is not evidence of current availability. Keep the latest coverage view separate, block undated fallback lookups in historical computations, and test both historical invariance and the current positive control.
