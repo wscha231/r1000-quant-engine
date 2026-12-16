@@ -417,6 +417,7 @@ class RuntimeMeter:
         self.confirmed_storage_bytes = 0
         self.finalized, self.status, self.reason = False, "RUNNING", None
         self.last_transport_failure = None
+        self.drive_create_check = None
         self.checkpoint_sha = identity["parent_checkpoint_sha256"]
         self.examined, self.rows = identity["examined_before"], 0
         self.states = dict(VALID_COLLECTED=0, VERIFIED_NO_DATA=0, QUARANTINED=0)
@@ -481,6 +482,15 @@ class RuntimeMeter:
             self.alarm_active = False
             signal.signal(signal.SIGALRM, old)
 
+    @contextmanager
+    def guard_drive_create(self, check):
+        """Apply an extra check only at the upload transport boundary."""
+        previous, self.drive_create_check = self.drive_create_check, check
+        try:
+            yield
+        finally:
+            self.drive_create_check = previous
+
     def perform(self, url, *, method="GET", headers=None, body=None,
                 limit=2_000_000, credentials=()):
         endpoint = urlsplit(url)
@@ -522,9 +532,14 @@ class RuntimeMeter:
                 # Its URL, reason or body may contain sensitive provider data.
                 raise Refused("CAMPAIGN_DIAGNOSTIC_JOURNAL") from None
         try:
-            with self.opener.open(Request(url, data=body, method=method,
-                                         headers=headers or {}),
-                                  timeout=min(25, self.remaining_seconds())) as reply:
+            request = Request(url, data=body, method=method, headers=headers or {})
+            timeout = min(25, self.remaining_seconds())
+            if (self.drive_create_check is not None and method == "POST"
+                    and endpoint.path == "/upload/drive/v3/files"):
+                phase = "PRE_SEND_CHECK"
+                self.drive_create_check()
+                phase = "HEADER_OPEN"
+            with self.opener.open(request, timeout=timeout) as reply:
                 phase, status = "HEADERS", reply.status
                 require(status == 200, "HTTP_ERROR")
                 # read1 bounds each underlying socket read; read(n) can wait
@@ -557,7 +572,8 @@ class RuntimeMeter:
             record_failure(exc.code)
             raise Refused(code) from None
         except Refused:
-            record_failure(status)
+            if phase != "PRE_SEND_CHECK":
+                record_failure(status)
             raise
         except Exception:
             record_failure(status)
