@@ -10706,7 +10706,8 @@ Actual POSIX signal delivery and product CI remain future deployment checks.
   submissions from 2025Q2, the old reader selected different values or
   missingness in 150 raw fields when other periods were present. Compare
   num.ddate to sub.period before tag selection and YTD arithmetic. Reject
-  missing dates and preserve genuine zeros.
+  missing dates and preserve genuine zeros. Derive the reporting clock
+  from contributing facts so an unrelated amendment cannot retime a row.
 - Replay against a copy containing only matching dates. Agreement on this
   sample does not validate units, segments, amendments, or training rights.
 

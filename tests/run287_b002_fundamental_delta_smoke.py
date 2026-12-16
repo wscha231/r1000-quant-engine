@@ -609,8 +609,8 @@ class NativeFinancialContextTests(unittest.TestCase):
             accepted="2025-05-03 14:31:09", form="10-Q", name="Sample",
         )])
 
-        def build(dates):
-            facts = pd.DataFrame([
+        def build(dates, extra=()):
+            facts = pd.DataFrame(list(extra) + [
                 dict(adsh="a", tag=tag, ddate=date, qtrs=q, uom="USD", value=value)
                 for date in dates
                 for tag, q, value in (
@@ -634,6 +634,19 @@ class NativeFinancialContextTests(unittest.TestCase):
         for dates in ([20250331, *other], [*other, 20250331]):
             pd.testing.assert_frame_equal(clean, build(dates))
         self.assertTrue(build(other).empty)
+
+        later = "2025-05-06 10:05:00"
+        filings.loc[1] = dict(filings.iloc[0], adsh="b", accepted=later, form="10-Q/A")
+        amendment = dict(adsh="b", tag="Revenues", ddate=20240331, qtrs=1, uom="USD", value=77)
+        pd.testing.assert_frame_equal(clean, build([20250331], [amendment]))
+        amendment["ddate"] = 20250331
+        revised = build([20250331], [amendment])
+        self.assertEqual(revised.iloc[0]["revenues"], 77)
+        self.assertEqual(revised.iloc[0]["accepted"], pd.Timestamp(later))
+        for invalid in ("", "2025-03-30 12:00:00"):
+            filings.loc[1, "accepted"] = invalid
+            pd.testing.assert_frame_equal(clean, build([20250331], [amendment]))
+
         filings.loc[0, "period"] = 20250229
         self.assertTrue(build([20250229]).empty)
 

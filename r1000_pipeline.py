@@ -7503,6 +7503,7 @@ def build_fund_panel_for_ciks(
         # to this period before ranking tags or subtracting YTD amounts.
         merged = merged.loc[
             merged["ddate"].notna() & merged["ddate"].eq(merged["period"])
+            & merged["accepted"].ge(merged["period"])
         ].copy()
         if merged.empty:
             continue
@@ -7527,7 +7528,14 @@ def build_fund_panel_for_ciks(
             p.columns = [c if isinstance(c, str) else str(c) for c in p.columns]
             return p
 
-        acc = sub[["cik", "period", "accepted"]].dropna()
+        # An amendment containing only comparatives must not retime a
+        # previously accepted value. Use the last contributing clock.
+        clock = ["cik", "period", "accepted"]
+        acc = bal.loc[bal["value"].notna(), clock]
+        if not flow.empty:
+            acc = pd.concat([acc, flow.loc[flow["flow"].notna(), clock]], ignore_index=True)
+        if acc.empty:
+            continue
         acc = acc.sort_values(["cik", "period", "accepted"]).drop_duplicates(["cik", "period"], keep="last")
 
         wide = pivot_wide(bal, "value").merge(pivot_wide(flow, "flow"), on=["cik", "period"], how="outer")
