@@ -10733,6 +10733,9 @@ Actual POSIX signal delivery and product CI remain future deployment checks.
   Retain amendment status across the group before collapsing rows.
   Replay the latest fiscal period at a late correction. Preserve direct
   amounts and recompute dependent deltas with only parents then known.
+  Skip unchanged replays. Separate a changed value's visibility clock
+  from the original statement age, including the fallback age limit.
+  Retain the clock of an isolated YTD filing until a usable parent arrives.
 
 ## 2026-11-06 — Batch one verified Form345 generation into the existing review store
 

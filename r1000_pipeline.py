@@ -6891,9 +6891,19 @@ def _fsds_amount_panel(facts: pd.DataFrame, *, vintage=None) -> pd.DataFrame:
     bal = _fsds_consistent(bal, "value")
     if not flow.empty:
         flow = quarterly_flow_from_ytd(flow, vintage=vintage)
-        flow = _fsds_consistent(flow.loc[np.isfinite(flow["flow"]) | flow["_ambiguous"]], "flow")
+        # A valid YTD-only release must leave a clock even when its
+        # parent has not arrived. No unrelated balance should be required
+        # to recover it later. Ignore unavailable deltas beside a direct fact.
+        usable = np.isfinite(flow["flow"]) | flow["_ambiguous"]
+        fiscal = flow["fp"].map({"Q2": 2, "Q3": 3, "Q4": 4, "FY": 4})
+        waiting = flow["qtrs"].eq(fiscal) & ~usable
+        has_fact = usable.groupby([flow[k] for k in ("cik", "period", "accepted", "tag")]).transform("any")
+        flow = flow.assign(_waiting=waiting & ~has_fact)
+        flow = _fsds_consistent(flow.loc[usable | flow["_waiting"]], "flow")
         flow = flow.assign(value=flow["flow"])
-    amounts = pd.concat([bal, flow], ignore_index=True)
+    if flow.empty:
+        flow = flow.assign(_waiting=False)
+    amounts = pd.concat([bal.assign(_waiting=False), flow], ignore_index=True)
     if amounts.empty:
         return pd.DataFrame()
     clock = ["cik", "period", "accepted"]
@@ -6904,7 +6914,7 @@ def _fsds_amount_panel(facts: pd.DataFrame, *, vintage=None) -> pd.DataFrame:
     # An explicit amendment with only rejected values must interrupt the
     # monthly reader and its fallback chain at exactly this acceptance.
     earlier = amounts.groupby(["cik", "period"])["accepted"].transform("min")
-    keep = contributing | amounts["_revision"] | amounts["accepted"].gt(earlier)
+    keep = contributing | amounts["_revision"] | amounts["accepted"].gt(earlier) | amounts["_waiting"]
     amounts = amounts.loc[keep].copy()
     if amounts.empty:
         return pd.DataFrame()
@@ -6912,7 +6922,9 @@ def _fsds_amount_panel(facts: pd.DataFrame, *, vintage=None) -> pd.DataFrame:
     wide["asof_quarter"] = amounts.groupby(clock)["asof_quarter"].min()
     empty = amounts.groupby(clock)["value"].count().eq(0)
     if empty.any():
+        pending = amounts.groupby(clock)["_waiting"].all()
         wide.loc[empty, "audit_status"] = "CONFLICT"
+        wide.loc[empty & pending, "audit_status"] = "MISSING_PARENT"
     panel = wide.reset_index().rename(columns={v: k for k, v in FSDS_TAGS.items()})
     return panel
 
@@ -6940,6 +6952,7 @@ def _fsds_release_panel(facts: pd.DataFrame, cfg: EngineConfig) -> pd.DataFrame:
     parts = [] if changed.all() else [derive(panel.loc[~changed])]
     for issuer, group in panel.loc[changed].groupby("cik"):
         lower = None
+        latest = None
         for upper in [*group.loc[amendments.loc[group.index], "accepted"].unique(), None]:
             prefix = group if upper is None else group.loc[group["accepted"].lt(upper)]
             if not prefix.empty:
@@ -6960,8 +6973,24 @@ def _fsds_release_panel(facts: pd.DataFrame, cfg: EngineConfig) -> pd.DataFrame:
                 if lower is not None:
                     current = result.loc[result["accepted"].le(lower), "period"].max()
                     result = result.loc[result["accepted"].gt(lower) | result["period"].eq(current)].copy()
-                    result.loc[result["period"].eq(current), "accepted"] = lower
-                parts.append(result)
+                    replay = result["period"].eq(current) & result["accepted"].lt(lower)
+                    if replay.any():
+                        # A historical amendment is not a new filing for the
+                        # latest period. Never renew the age of a direct fact.
+                        row = result.loc[replay].iloc[0]
+                        same = False
+                        if latest is not None and latest["period"] == current:
+                            both = pd.DataFrame([latest, row]).drop(
+                                columns=["accepted", "fsds_statement_accepted"], errors="ignore")
+                            same = both.iloc[0].equals(both.iloc[1])
+                        if same:
+                            result = result.loc[~replay]
+                        else:
+                            result.loc[replay, "fsds_statement_accepted"] = row["accepted"]
+                            result.loc[replay, "accepted"] = lower
+                if not result.empty:
+                    latest = result.iloc[-1]
+                    parts.append(result)
             lower = upper
     return pd.concat(parts, ignore_index=True).sort_values(
         ["cik", "accepted", "period"]).reset_index(drop=True)
@@ -7946,6 +7975,16 @@ def _monthly_ttm_history(panel: pd.DataFrame) -> pd.DataFrame:
     return panel
 
 
+def _statement_age_clock(frame: pd.DataFrame, prefix: str = "") -> pd.Series:
+    """Use release time for visibility, original filing time for freshness."""
+    accepted = datetime_series_or_default(frame, prefix + "accepted")
+    field = prefix + "fsds_statement_accepted"
+    if field not in frame:
+        return accepted
+    original = datetime_series_or_default(frame, field)
+    return accepted.where(~original.lt(accepted), original)
+
+
 def asof_join_fundamentals(
     base_df: pd.DataFrame,
     panel: pd.DataFrame,
@@ -7983,7 +8022,7 @@ def asof_join_fundamentals(
     ttm_fallback_cols = [c for c in FUND_TTM_FALLBACK_COLUMNS if c in panel.columns]
     ttm_meta_cols = [
         c
-        for c in ["accepted", "period", "source", "asof_quarter", "fund_ttm_ready", "fund_ttm_backfill_used", "_ttm_segment"]
+        for c in ["accepted", "period", "source", "asof_quarter", "fsds_statement_accepted", "fund_ttm_ready", "fund_ttm_backfill_used", "_ttm_segment"]
         if c in panel.columns
     ]
     max_age_days = max(int(ttm_fallback_max_age_days), 1)
@@ -8038,7 +8077,7 @@ def asof_join_fundamentals(
             fb = fb.drop(columns=["rebalance_date"], errors="ignore")
             m = m.join(fb.reindex(m.index))
 
-            fb_accepted = datetime_series_or_default(m, "ttm_fb_accepted")
+            fb_accepted = _statement_age_clock(m, "ttm_fb_")
             fb_age = (pd.to_datetime(m["rebalance_date"], errors="coerce") - fb_accepted).dt.days
             valid_fb = (fb_accepted.notna() & fb_age.ge(0) & fb_age.le(max_age_days)
                         & m["_ttm_segment"].gt(0) & m["_ttm_segment"].eq(m["ttm_fb__ttm_segment"])
@@ -8075,7 +8114,7 @@ def asof_join_fundamentals(
             for flag in ("fund_ttm_ready", "fund_ttm_ready_raw", "fund_ttm_numerically_complete"):
                 if flag in m:
                     m.loc[fallback_used & ~bound, flag] = 0.0
-            m["fund_effective_accepted"] = datetime_series_or_default(m, "accepted")
+            m["fund_effective_accepted"] = _statement_age_clock(m)
             m["fund_effective_period"] = datetime_series_or_default(m, "period")
             m["fund_effective_age_days"] = (
                 pd.to_datetime(m["rebalance_date"], errors="coerce") - m["fund_effective_accepted"]
@@ -8099,7 +8138,7 @@ def asof_join_fundamentals(
             m["fund_ttm_fallback_period"] = pd.NaT
             m["fund_ttm_fallback_age_days"] = np.nan
             m["fund_ttm_fallback_used"] = 0.0
-            m["fund_effective_accepted"] = datetime_series_or_default(m, "accepted")
+            m["fund_effective_accepted"] = _statement_age_clock(m)
             m["fund_effective_period"] = datetime_series_or_default(m, "period")
             m["fund_effective_age_days"] = (
                 pd.to_datetime(m["rebalance_date"], errors="coerce") - m["fund_effective_accepted"]

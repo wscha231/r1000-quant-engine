@@ -811,12 +811,36 @@ class NativeFinancialContextTests(unittest.TestCase):
                 self.assertTrue(joined.period.eq(pd.Timestamp("2025-06-30")).all())
                 if duration == 1:
                     self.assertEqual(joined.revenues.tolist(), [30, 30])
+                    self.assertTrue(joined.accepted.eq(pd.Timestamp("2025-07-15")).all())
+                    self.assertEqual(joined.fund_effective_age_days.tolist(), [16, 45])
                 else:
                     self.assertEqual(joined.iloc[0]["revenues"], 20)
                     if len(correction) == 1:
                         self.assertEqual(joined.iloc[1]["revenues"], 17)
+                        self.assertEqual(joined.iloc[1]["accepted"], pd.Timestamp("2025-08-05"))
+                        self.assertEqual(joined.iloc[1]["fund_effective_age_days"], 45)
                     else:
                         self.assertTrue(pd.isna(joined.iloc[1]["revenues"]))
+
+        # The YTD-only release has no other balance or flow. It must
+        # remain blocked until the first prior statement actually arrives.
+        late = sub.iloc[:2].copy()
+        late.loc[late.adsh.eq("a"), "accepted"] = "2025-08-05"
+        facts = pd.DataFrame([
+            dict(adsh="a", tag="Revenues", ddate=20250331, qtrs=1, uom="USD", value=10),
+            dict(adsh="b", tag="Revenues", ddate=20250630, qtrs=2, uom="USD", value=30),
+        ])
+        with (
+            patch.object(pipe, "quarter_list_last_n", return_value=[(2025, 3)]),
+            patch.object(pipe, "download_fsds_zip", return_value=Path("unused.zip")),
+            patch.object(pipe, "read_fsds_tables", return_value=(late, facts)),
+        ):
+            panel = pipe.build_fund_panel_for_ciks(cfg, {}, ["0000000001"], 1)
+        joined = pipe.asof_join_fundamentals(base, panel)
+        self.assertTrue(pd.isna(joined.iloc[0]["revenues"]))
+        self.assertEqual(joined.iloc[1]["revenues"], 20)
+        self.assertEqual(joined.iloc[1]["accepted"], pd.Timestamp("2025-08-05"))
+        self.assertEqual(joined.iloc[1]["fund_effective_age_days"], 45)
 
     def test_fsds_integer_report_dates_keep_filing_clock(self):
         import r1000_pipeline as pipe
