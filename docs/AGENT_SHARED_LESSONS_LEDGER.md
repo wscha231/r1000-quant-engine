@@ -13267,3 +13267,8 @@ round-trip precision for the as-traded path.
   reused reservation readback, stop before provider I/O if the cutoff passed.
   Preserve the exact history and one-slot
   accounting. [Scope and window](https://github.com/wscha231/r1000-quant-engine/issues/670#issuecomment-7758738884)
+
+- A delayed daily schedule can consume an unsigned or uninstalled control's
+  one-run window. Check the full workflow inventory from the proposed start
+  alongside the journal before approval and dispatch. Keep a full debit for
+  each verified unmetered failure. [December 16 run](https://github.com/wscha231/r1000-quant-engine/actions/runs/49789720407)
