@@ -10715,6 +10715,36 @@ Actual POSIX signal delivery and product CI remain future deployment checks.
   from the baseline in 178 raw fields.
 - Replay against a copy containing only matching dates. Agreement on this
   sample does not validate all units, amendments, or training rights.
+- Reversing retained FSDS input changed 11 fields in 10 of 20 filings.
+  Do not map unpaid capital expenditure to cash paid. Resolve disagreement
+  only with an unambiguous canonical amount or leave the value missing.
+  Permutation checks are necessary and do not certify training eligibility.
+- A filing may contain a direct quarter and a cumulative amount. Use
+  chronological fiscal parents from the same concept and unit. Withhold
+  conflicting simultaneous amounts even if one arrived first in the file.
+  Resolve the latest known revision before checking units and concepts.
+  Dropping a conflict too soon can revive the earlier superseded value.
+  Preserve all raw concepts supporting the selected amount so equivalent
+  disclosures cannot erase a valid same-concept quarterly comparison.
+  Reject an unusable parent only for subtraction. Test direct quarter
+  survival and monthly reads before, at and after a rejected amendment
+  across submission archives. Preserve the rejection until a valid release.
+  Simultaneous submissions must agree independently of accession order.
+  Retain amendment status across the group before collapsing rows.
+  Replay the latest fiscal period at a late correction. Preserve direct
+  amounts and recompute dependent deltas with only parents then known.
+  Skip unchanged replays. Separate a changed value's visibility clock
+  from the original statement age, including the fallback age limit.
+  Retain the clock of an isolated YTD filing until a usable parent arrives.
+  Verify monthly visibility after incremental merge, Parquet write and
+  reload. A second reduction by period alone erased both earlier releases
+  and intervening rejections even when the producer was correct. Reusing
+  a filled balance as a raw value can also clear its fill flag and turn
+  an identical refresh into a false conflict. Check the default policy.
+  Test the actual change from 60 to 24 quarters. Compare statement
+  evidence before window-dependent derived values. Preserve genuine
+  same-clock disagreements for quarantine. A one-sided retry cannot clear
+  a previous rejection.
 
 ## 2026-11-06 — Batch one verified Form345 generation into the existing review store
 
