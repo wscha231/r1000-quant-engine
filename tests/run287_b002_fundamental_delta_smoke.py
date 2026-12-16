@@ -2497,12 +2497,39 @@ class NativeFinancialContextTests(unittest.TestCase):
                 self.assertEqual(cache.op_income_cum_value.iat[-1], 60. if mode == "quarter" else 90.)
                 self.assertEqual(cache.op_income.iat[-1], 30. if mode == "quarter" else 60.)
                 reverse = p.recompute_fund_panel_derived_columns(p.combine_fund_panels(cache, fresh))
-                for data in (reverse, read(mode, revised), read(mode, initial)):
+                cold = read(mode + "_reverse", list(reversed(revised)))
+                for data in (fresh, cold, reverse, read(mode, revised), read(mode, initial)):
                     view = p.asof_join_fundamentals(req, data)
                     self.assertEqual(view.op_income.tolist(), [20., direct])
                     self.assertEqual(view.op_income_cum_value.tolist(), [30., total])
                     proof = "op_income_" + ("cum" if mode == "quarter" else "flow") + "_provenance"
                     self.assertEqual(data[proof].iat[-1], fresh[proof].iat[-1])
+                # A stale refresh cannot undo a refused parent. Nor can
+                # its non-null cached sum turn a descendant into a conflict.
+                rejected = read(mode, [dict(facts[0], val=99.)])
+                # The original Q1 is conflicted. The August amendment is
+                # still valid, so only July must lose its parent.
+                for data in (p.recompute_fund_panel_derived_columns(
+                        p.combine_fund_panels(cache, rejected)), read(mode, initial)):
+                    view = p.asof_join_fundamentals(req, data)
+                    self.assertEqual(view.op_income.tolist(), [20., direct])
+                    self.assertTrue(pd.isna(view.op_income_cum_value.iat[0]))
+                    self.assertEqual(view.op_income_cum_value.iat[1], total)
+                # Without an amendment the refusal must propagate to Q3.
+                read(mode + "_denied", initial)
+                denied = read(mode + "_denied", [dict(facts[0], val=99.)])
+                for data in (p.recompute_fund_panel_derived_columns(
+                        p.combine_fund_panels(cache, denied)), read(mode + "_denied", initial),
+                        read(mode + "_denied", initial)):
+                    view = p.asof_join_fundamentals(req, data)
+                    self.assertEqual(view.op_income.iat[0], 20.)
+                    self.assertTrue(pd.isna(view.op_income_cum_value.iat[0]))
+                    if mode == "quarter":
+                        self.assertEqual(view.op_income.iat[1], 30.)
+                        self.assertTrue(pd.isna(view.op_income_cum_value.iat[1]))
+                    else:
+                        self.assertTrue(pd.isna(view.op_income.iat[1]))
+                        self.assertEqual(view.op_income_cum_value.iat[1], 90.)
                 # Reject changes in a reported amount even with different parent histories.
                 changed = fresh.copy()
                 field = "op_income" if mode == "quarter" else "op_income_cum_value"

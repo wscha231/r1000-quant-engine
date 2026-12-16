@@ -1625,7 +1625,7 @@ def reuse_fingerprint(cfg: EngineConfig, scope: str) -> str:
         "engine_version": ENGINE_REUSE_VERSION,
         "macro_feature_policy": MACRO_FEATURE_PREFIX_POLICY,
         "snapshot_policy": "separate-coverage-before-factors-v1",
-        "monthly_ttm_policy": "native-release-pre-dedup-v12",
+        "monthly_ttm_policy": "native-release-pre-dedup-v13",
         "scope": str(scope),
         "config": cfg_dict,
     }
@@ -2531,11 +2531,11 @@ def select_companyfacts_slots(records: pd.DataFrame, keys: list[str]) -> pd.Data
     return pd.DataFrame(rows).reset_index(drop=True)
 
 
-def pivot_companyfacts_fields(frame: pd.DataFrame, value_column: str) -> pd.DataFrame:
+def pivot_companyfacts_fields(frame: pd.DataFrame, value_column: str, *, release_key=None) -> pd.DataFrame:
     """Pivot values and their native evidence together, including all-null slots."""
     if frame.empty:
         return pd.DataFrame(columns=["cik", "period"])
-    keys = ["cik", "period", "field_name"]
+    keys = ["cik", "period"] + ([release_key] if release_key else []) + ["field_name"]
     d = frame.sort_values(["cik", "period", "accepted"]).drop_duplicates(keys, keep="last")
     output = d.set_index(keys)[value_column].unstack("field_name")
     for column in (
@@ -2630,6 +2630,22 @@ def extract_companyfacts_records(payload: dict[str, Any], cik: str, field_name: 
     return select_companyfacts_slots(out, ["cik", "period", "accepted", "field_name"])
 
 
+def _companyfacts_flow_windows(slots: pd.DataFrame):
+    """Emit original disclosures and amendments on their own acceptance clocks."""
+    for _, group in slots.groupby(["cik", "field_name"], sort=True, dropna=False):
+        ordered = group.sort_values(["period", "accepted"], kind="stable")
+        if not ordered["period"].duplicated().any():
+            yield ordered, None
+            continue
+        # A restated parent can change an otherwise unchanged intermediate
+        # quarter. Rebuild up to a fiscal year of visible operands for each
+        # release, emitting only its own row, never the revised ancestors.
+        for idx, item in ordered.iterrows():
+            visible = ordered.loc[ordered["accepted"].le(item["accepted"]) &
+                                  ordered["period"].le(item["period"])]
+            yield visible.drop_duplicates("period", keep="last").tail(4), idx
+
+
 def companyfacts_quarterly_flows(flow_records: pd.DataFrame) -> pd.DataFrame:
     """Quarterize only compatible native fiscal contexts; retain refused slots."""
     if flow_records is None or flow_records.empty:
@@ -2641,13 +2657,13 @@ def companyfacts_quarterly_flows(flow_records: pd.DataFrame) -> pd.DataFrame:
         d["semantic_rank"] = np.where(annual, np.where(duration.ge(300), 0, 2), np.where(duration.between(70, 120), 0, 1))
     slots = ["cik", "period", "accepted", "field_name"]
     d = select_companyfacts_slots(d, slots)
-    d = d.sort_values(slots).drop_duplicates(["cik", "period", "field_name"], keep="last")
     rows = []
-    for (_, _), group in d.groupby(["cik", "field_name"], sort=True, dropna=False):
-        fiscal_month = infer_fiscal_year_end_month(group)
+    for group, emit in _companyfacts_flow_windows(d):
         previous = None
-        for _, record in group.sort_values("period").iterrows():
+        for idx, record in group.iterrows():
             row = record.to_dict()
+            known = group.loc[group.accepted.le(row["accepted"]) & group.period.le(row["period"])]
+            fiscal_month = infer_fiscal_year_end_month(known)
             q = companyfacts_quarter_index(row.get("fp"), row.get("frame"), period=row["period"],
                 duration_days=row.get("duration_days"), fiscal_year_end_month=fiscal_month)
             row["q_idx"] = q
@@ -2750,7 +2766,8 @@ def companyfacts_quarterly_flows(flow_records: pd.DataFrame) -> pd.DataFrame:
             row.setdefault("cum_missing_reason", "" if pd.notna(row["cum_value"]) else reason)
             row["flow_status"] = "OBSERVED_OR_COMPATIBLE_DERIVED" if pd.notna(row["flow"]) else "UNKNOWN"
             row["cum_status"] = "OBSERVED_OR_COMPATIBLE_DERIVED" if pd.notna(row["cum_value"]) else "UNKNOWN"
-            rows.append(row)
+            if emit is None or idx == emit:
+                rows.append(row)
             previous = row
     return pd.DataFrame(rows).sort_values(["cik", "period", "accepted"]).reset_index(drop=True)
 
@@ -2804,9 +2821,6 @@ def build_companyfacts_panel_for_ciks(cfg: EngineConfig, paths: dict[str, Path],
                 rec = rec[rec["form"].astype(str).str.upper().isin(ACCEPTED_SEC_FORMS)].copy()
                 if rec.empty:
                     continue
-                rec = rec.sort_values(["cik", "period", "accepted"]).drop_duplicates(
-                    ["cik", "period", "field_name"], keep="last"
-                )
                 balance_frames.append(rec)
             for field_name in flow_fields:
                 rec = extract_companyfacts_records(payload, cik, field_name)
@@ -2847,35 +2861,25 @@ def build_companyfacts_panel_for_ciks(cfg: EngineConfig, paths: dict[str, Path],
     if bal.empty and flow.empty:
         return missing
 
-    def pivot_panel(d: pd.DataFrame, value_col: str) -> pd.DataFrame:
-        return pivot_companyfacts_fields(d, value_col)
-
-    acc_frames = []
-    if not bal.empty:
-        acc_frames.append(bal[["cik", "period", "accepted"]])
-    if not flow.empty:
-        acc_frames.append(flow[["cik", "period", "accepted"]])
-    if not flow_cum.empty:
-        acc_frames.append(flow_cum[["cik", "period", "accepted"]])
-    acc = (
-        pd.concat(acc_frames, ignore_index=True)
-        .sort_values(["cik", "period", "accepted"])
-        .drop_duplicates(["cik", "period"], keep="last")
-        if acc_frames
-        else pd.DataFrame(columns=["cik", "period", "accepted"])
-    )
-
-    panel = pivot_panel(bal, "value").merge(pivot_panel(flow, "flow"), on=["cik", "period"], how="outer")
-    if not flow_cum.empty:
-        panel = panel.merge(pivot_panel(flow_cum, "value"), on=["cik", "period"], how="outer")
-    panel = panel.merge(acc, on=["cik", "period"], how="left")
+    # A fiscal period may have several filings. Preserve all acceptance
+    # clocks, and never borrow evidence from a different release to fill
+    # a missing field. The original per-field accepted columns survive.
+    keys = ["cik", "period", "_release"]
+    frames = [(bal, "value"), (flow, "flow"), (flow_cum, "value")]
+    panel = None
+    for records, metric in frames:
+        if records.empty:
+            continue
+        wide = pivot_companyfacts_fields(
+            records.assign(_release=records["accepted"]), metric, release_key="_release")
+        panel = (wide if panel is None else
+                 panel.merge(wide, on=keys, how="outer", validate="one_to_one"))
+    panel = panel.rename(columns={"_release": "accepted"})
     if not quarter_meta.empty:
-        quarter_meta = (
-            quarter_meta.sort_values(["cik", "period", "accepted"])
-            .drop_duplicates(["cik", "period"], keep="last")
-            .drop(columns=["accepted"], errors="ignore")
-        )
-        panel = panel.merge(quarter_meta, on=["cik", "period"], how="left")
+        times = ["cik", "period", "accepted"]
+        groups = quarter_meta.groupby(times, dropna=False)["quarter_index"]
+        quarter = groups.first().where(groups.nunique().eq(1)).reset_index()
+        panel = panel.merge(quarter, on=times, how="left", validate="one_to_one")
     panel["asof_quarter"] = "companyfacts"
     panel["source"] = "companyfacts"
     panel["financial_metadata_version"] = "native-unit-fiscal-v1"

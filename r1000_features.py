@@ -3528,21 +3528,20 @@ def _guard_native_restatements(d: pd.DataFrame) -> pd.DataFrame:
         payload[col] = payload[col].map(_monthly_cell_key)
     counts = payload.groupby([d.loc[repeated, k] for k in key],
                              dropna=False).transform("nunique", dropna=False)
-    # Direct quarters can carry a secondary YTD sum, and a filed YTD
-    # amount can carry a derived quarter. A short refresh can lack the
-    # prior inputs for one side. Keep an entire, fully evidenced row only
-    # when the reported side, scope and original proof match. Never splice
-    # complementary rows or use cached totals to resolve parent changes.
+    # A reported quarter can carry a derived cumulative total, or the
+    # other way around. Compare original disclosures, including their
+    # units, intervals and proofs. Never arbitrate parent history here:
+    # discard the secondary bundle and rebuild from the merged vintage.
     part = d.loc[repeated]
     by = [part[k] for k in key]
-    prefer = pd.Series(True, index=part.index)
-    alternatives = pd.Series(False, index=part.index)
+
     def kind(value):
         try:
             doc = json.loads(value) if isinstance(value, str) else value
             return doc.get("derivation") if isinstance(doc, dict) else None
         except ValueError:
             return None
+
     for col in [c for c in counts if c.endswith("_cum_value")]:
         field = col[:-len("_cum_value")]
         raw = field + "_fact_provenance"
@@ -3554,68 +3553,45 @@ def _guard_native_restatements(d: pd.DataFrame) -> pd.DataFrame:
         ):
             prefix = field + "_" + side + "_"
             proof, reason = prefix + "provenance", prefix + "missing_reason"
-            if proof not in d or reason not in d or not counts[[value, reason, proof]].gt(1).any().any():
+            source = field + ("_flow_provenance" if side == "cum" else "_cum_provenance")
+            if not {proof, reason, source}.issubset(d):
                 continue
-            # Retain a specific prior refusal over a short refresh with no
-            # parent. Both are missing, so the direct fact is still usable.
-            denied = part[value].isna() & part[reason].eq("invalid_native_flow_parent")
-            complete = (part[value].notna() | denied) & part[proof].map(kind).eq(derivation)
-            short = part[value].isna() & part[reason].isin((
-                "missing_previous_fiscal_quarter", "missing_previous_cumulative", "future_ytd_parent"))
-            safe = (part[direct].notna() & ~part[raw].map(_native_optional_text_absent)
-                    & (complete | short))
-            select = (safe.groupby(by, dropna=False).transform("all")
-                      & complete.groupby(by, dropna=False).transform("any")
-                      & short.groupby(by, dropna=False).transform("any"))
             bundle = [value] + [base + "_" + side + "_" + suffix
                                 for base in (field, col)
                                 for suffix in ("start", "provenance", "missing_reason", "status")
                                 if base + "_" + side + "_" + suffix in counts]
-            # A parent amendment can change a *complete* derived value or
-            # its proof alone. Check every reported operand and context as
-            # before. Never accept competing amounts under the same proof.
-            # Discard only the secondary side. Rebuild it in fiscal order
-            # after the merged history selects each visible parent.
-            differing = counts[proof].gt(1)
-            if differing.any():
-                source = field + ("_flow_provenance" if side == "cum" else "_cum_provenance")
-                if source in part:
-                    known = complete & part[value].notna()
-                    bound = part[source].map(kind).eq("native_period_selection")
-                    same_proof = part[value].where(known).groupby(
-                        [*by, payload[proof]], dropna=False).transform("nunique").le(1)
-                    versions = payload[proof].where(known).groupby(
-                        by, dropna=False).transform("nunique")
-                    replay = (versions.gt(1) &
-                              (safe & bound & same_proof).groupby(by, dropna=False).transform("all"))
-                    if replay.any():
-                        rows = replay.index[replay]
-                        counts.loc[rows, bundle] = 1
-                        for name in bundle:
-                            if name.endswith("_missing_reason"):
-                                d.loc[rows, name] = "missing_previous_cumulative"
-                            elif name.endswith("_status"):
-                                d.loc[rows, name] = "UNKNOWN"
-                            else:
-                                d.loc[rows, name] = np.nan
-                        select &= ~replay
-            if not select.any():
+            changed = counts[bundle].gt(1).any(axis=1)
+            if not changed.any():
                 continue
-            observed = payload.loc[complete, bundle].groupby(
-                [k.loc[complete] for k in by], dropna=False).transform("nunique", dropna=False)
-            contested = observed.gt(1).any(axis=1).reindex(part.index, fill_value=False)
-            select &= ~contested.groupby(by, dropna=False).transform("any")
-            counts.loc[select, bundle] = 1
-            prefer &= ~select | complete
-            alternatives |= select
+            derived = part[proof].map(kind).eq(derivation) & part[value].notna()
+            unavailable = part[value].isna() & part[reason].isin((
+                "missing_previous_fiscal_quarter", "missing_previous_cumulative",
+                "invalid_native_flow_parent", "future_ytd_parent", "incompatible_ytd_unit",
+                "incompatible_ytd_context_parent", "incompatible_ytd_native_scope",
+                "incompatible_ytd_fiscal_start", "noncontiguous_direct_quarter", "incompatible_fiscal_grid"))
+            # Two observed values under exactly the same lineage indicate
+            # corruption. A missing sum under a refused parent is not an
+            # observation. It remains unavailable unless the replay can
+            # actually establish the compatible, disclosed parent.
+            consistent = part[value].where(derived).groupby(
+                [*by, payload[proof]], dropna=False).transform("nunique").le(1)
+            safe = (part[direct].notna() & ~part[raw].map(_native_optional_text_absent)
+                    & part[source].map(kind).eq("native_period_selection")
+                    & (derived | unavailable) & consistent)
+            rebuild = changed & safe.groupby(by, dropna=False).transform("all")
+            if not rebuild.any():
+                continue
+            rows = rebuild.index[rebuild]
+            counts.loc[rows, bundle] = 1
+            for name in bundle:
+                if name.endswith("_missing_reason"):
+                    d.loc[rows, name] = "invalid_native_flow_parent"
+                elif name.endswith("_status"):
+                    d.loc[rows, name] = "UNKNOWN"
+                else:
+                    d.loc[rows, name] = np.nan
     reject = repeated.copy()
-    rejected = counts.gt(1).any(axis=1) | ~prefer.groupby(by, dropna=False).transform("any")
-    reject.loc[repeated] = rejected.to_numpy()
-    if alternatives.any():
-        drop = repeated.copy()
-        drop.loc[repeated] = (alternatives & ~prefer & ~rejected).to_numpy()
-        d = d.loc[~drop].copy()
-        reject = reject.loc[~drop]
+    reject.loc[repeated] = counts.gt(1).any(axis=1).to_numpy()
     if reject.any():
         hold = {*key, *order, "financial_metadata_version", "source", "financial_source",
                 "fundamental_source"}
