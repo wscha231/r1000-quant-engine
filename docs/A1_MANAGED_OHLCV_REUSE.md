@@ -862,16 +862,24 @@ block this path. The failed run retains its original result alongside the
 separate accounting debit.
 
 The December 10 continuation requires the exact 12/09 parent 48783988268/1
-and an ordered list of three records in `post_parent_unmetered_debit`. Bind
-48814093482/1, 48988412679/1 and 49630566741/1 to their respective hosted jobs,
-producer SHAs and result-only artifacts 16538046189, 16622024746 and
-16922279961. Verify each archived `MANAGED_WINDOW` result independently.
-The verifier pins the four-run history SHA-256
-`ef8039a726da3352c82bd64ac791f2dacf02b369b001a9be51f466ec44baafff`.
+and an ordered list of four records in `post_parent_unmetered_debit`. Bind
+48814093482/1, 48988412679/1, 49630566741/1 and 49789720407/1 to their
+respective hosted jobs, producer SHAs and result-only artifacts 16538046189,
+16622024746, 16922279961 and 16994198766. Verify each archived
+`MANAGED_WINDOW` result independently.
+The verifier pins the five-run history SHA-256
+`c3749567cee7d8d89476d7208d3d4ac7c6e62090b82f4615d60579e43655b45c`.
 The opening usage includes one full debit for each refusal and the parent's
 full reservation. The child still adds a single unchanged allowance under
 a new immutable OWNER grant. The December 8 continuation keeps its
 single-object encoding.
+
+Check the live workflow inventory twice, before signing and immediately before
+dispatch. Query the same workflow and creation-time boundary as `run_history`.
+Any registration at or after the proposed start consumes the single slot,
+including a delayed schedule that used the previously installed control. Stop
+on a nonempty or incomplete result, even with an empty journal. Reconcile
+the new evidence and issue a fresh control with a separate OWNER grant.
 
 The existing 18-hour market freshness gate, close buffer, provider endpoint
 delay and chronological session rules are unchanged. `force_run` affects only
