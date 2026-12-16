@@ -7499,6 +7499,13 @@ def build_fund_panel_for_ciks(
             continue
 
         merged = num.merge(sub[["adsh", "cik", "period", "fy", "fp", "accepted", "form"]], on="adsh", how="left")
+        # FSDS submissions also report comparative periods. Bind the fact
+        # to this period before ranking tags or subtracting YTD amounts.
+        merged = merged.loc[
+            merged["ddate"].notna() & merged["ddate"].eq(merged["period"])
+        ].copy()
+        if merged.empty:
+            continue
         merged["tag"] = merged["tag"].map(FSDS_TAG_CANON).fillna(merged["tag"])
         bal = merged[merged["tag"].isin(BAL_TAGS)].copy()
         flow = merged[merged["tag"].isin(FLOW_TAGS)].copy()
