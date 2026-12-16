@@ -809,6 +809,42 @@ class NativeFinancialContextTests(unittest.TestCase):
                     self.assertTrue(replay.iloc[1:3]["audit_status"].eq("CONFLICT").all())
                     self.assertEqual(replay.iloc[3]["revenues"], 16)
 
+    def test_fsds_short_refresh_compares_statements_before_derivatives(self):
+        import r1000_pipeline as pipe
+        from tempfile import TemporaryDirectory
+        from r1000_config import EngineConfig
+
+        cik = "0000000001"
+        dates = pd.date_range("2010-03-31", periods=60, freq="QE")
+        facts = pd.DataFrame(dict(cik=cik, period=dates, accepted=dates + pd.Timedelta(days=30),
+                                  asof_quarter=dates.to_period("Q").astype(str),
+                                  revenues=np.arange(60, dtype=float) + 10, op_income=3., net_income=2.))
+        def derive(df):
+            return pipe.recompute_fund_panel_derived_columns(df.copy(), 2, 4)
+
+        with TemporaryDirectory() as tmp:
+            path = Path(tmp) / "fund_panel_latest.parquet"
+            original = derive(facts)
+            original.to_parquet(path, index=False)
+            for step in range(3):
+                subset = facts.iloc[-24:].copy()
+                if step == 1:
+                    subset.loc[subset.index[-1], "revenues"] += 1
+                with (
+                    patch.object(pipe, "build_companyfacts_panel_for_ciks", return_value=pd.DataFrame()),
+                    patch.object(pipe, "build_fund_panel_for_ciks", return_value=derive(subset)),
+                    patch.object(pipe, "select_fund_panel_refresh_ciks", return_value=[cik]),
+                ):
+                    pipe.load_or_update_fund_panel(EngineConfig(), {"feature_store": path.parent}, [cik])
+                actual = pd.read_parquet(path).sort_values("period").reset_index(drop=True)
+                self.assertEqual(len(actual), 60)
+                if step >= 1:
+                    self.assertTrue(pd.isna(actual.iloc[-1]["revenues"]))
+                    self.assertEqual(actual.iloc[-1]["audit_status"], "CONFLICT")
+                else:
+                    for column in ("revenues", "revenues_ttm", "fund_history_quarters_available"):
+                        pd.testing.assert_series_equal(original[column], actual[column], check_dtype=False)
+
     def test_fsds_late_parent_revision_does_not_roll_monthly_period_back(self):
         import r1000_pipeline as pipe
         from types import SimpleNamespace

@@ -10741,6 +10741,10 @@ Actual POSIX signal delivery and product CI remain future deployment checks.
   and intervening rejections even when the producer was correct. Reusing
   a filled balance as a raw value can also clear its fill flag and turn
   an identical refresh into a false conflict. Check the default policy.
+  Test the actual change from 60 to 24 quarters. Compare statement
+  evidence before window-dependent derived values. Preserve genuine
+  same-clock disagreements for quarantine. A one-sided retry cannot clear
+  a previous rejection.
 
 ## 2026-11-06 — Batch one verified Form345 generation into the existing review store
 

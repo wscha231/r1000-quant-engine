@@ -2897,7 +2897,28 @@ def build_companyfacts_panel_for_ciks(cfg: EngineConfig, paths: dict[str, Path],
 
 def _fsds_archive_rows(panel: pd.DataFrame) -> pd.Series:
     quarter = panel.get("asof_quarter", pd.Series(None, index=panel.index, dtype=object))
-    return quarter.astype("string").str.fullmatch(r"[0-9]{4}Q[1-4]", na=False).astype(bool) & ~financial_native_mask(panel)
+    return quarter.astype("string").str.fullmatch(r"(?:[0-9]{4}Q[1-4]|FSDS_CONFLICT)", na=False).astype(bool) & ~financial_native_mask(panel)
+
+
+def _fsds_refresh_overlap(history: pd.DataFrame) -> pd.DataFrame:
+    """Compare disclosures before comparing window-dependent calculations."""
+    key = ["cik", "period", "accepted"]
+    overlap = history.duplicated(key, keep=False)
+    if not overlap.any() or "fund_history_quarters_available" not in history:
+        return history
+    repeated = history.loc[overlap]
+    # A shorter rolling extraction of identical statements lacks the same
+    # trailing history. Its derived columns are not an amendment. Preserve
+    # contradictory amounts or rejected releases for the conflict check.
+    evidence = [c for c in [*FSDS_TAGS, "asof_quarter", "fsds_statement_accepted",
+                             "audit_status", "financial_context_status", "fund_balance_backfill_used",
+                             "source", "financial_source", "fundamental_source"] if c in repeated]
+    groups = repeated.groupby(key, dropna=False)
+    agree = groups[evidence].transform("nunique", dropna=False).eq(1).all(axis=1)
+    depth = pd.to_numeric(repeated["fund_history_quarters_available"], errors="coerce")
+    maximum = depth.groupby([repeated[c] for c in key], dropna=False).transform("max")
+    discard = agree & depth.ge(1) & depth.lt(maximum)
+    return history.drop(index=repeated.index[discard])
 
 
 def combine_fund_panels(primary: pd.DataFrame, secondary: pd.DataFrame) -> pd.DataFrame:
@@ -7931,7 +7952,11 @@ def load_or_update_fund_panel(
         for flag in ("fund_ttm_ready", "fund_ttm_ready_raw"):
             if flag in history:
                 history[flag] = 0.0
+        history = _fsds_refresh_overlap(history.reset_index(drop=True))
         history = _monthly_ttm_history(history).drop(columns="_ttm_segment")
+        # Rejected rows have no trustworthy archive label. Retain the
+        # feed-only marker so that one repeated side cannot undo a refusal.
+        history["asof_quarter"] = history["asof_quarter"].fillna("FSDS_CONFLICT")
         history = history.drop_duplicates(["cik", "period", "accepted"])
         panel = pd.concat([rest, history], ignore_index=True) if not rest.empty else history
     panel.to_parquet(latest_path, index=False)
