@@ -614,8 +614,8 @@ class NativeFinancialContextTests(unittest.TestCase):
                 dict(adsh="a", tag=tag, ddate=date, qtrs=q, uom="USD", value=value)
                 for date in dates
                 for tag, q, value in (
-                    ("Assets", 0, 14 if date == 20250331 else 999),
-                    ("Revenues", 1, 0 if date == 20250331 else 888),
+                    ("Assets", 0, 14.0 if date == 20250331 else 999.0),
+                    ("Revenues", 1, 0.0 if date == 20250331 else 888.0),
                 )
             ])
             with (
@@ -640,6 +640,15 @@ class NativeFinancialContextTests(unittest.TestCase):
         amendment = dict(adsh="b", tag="Revenues", ddate=20240331, qtrs=1, uom="USD", value=77)
         pd.testing.assert_frame_equal(clean, build([20250331], [amendment]))
         amendment["ddate"] = 20250331
+        for bad_value in (None, np.nan, np.inf, -np.inf, "missing"):
+            for tag, quarters in (("Revenues", 1), ("Assets", 0)):
+                bad = dict(amendment, tag=tag, qtrs=quarters, value=bad_value)
+                pd.testing.assert_frame_equal(clean, build([20250331], [bad]))
+        for context in ("segments", "coreg"):
+            scoped = dict(amendment, **{context: "sub-entity"})
+            pd.testing.assert_frame_equal(clean, build([20250331], [scoped]))
+        no_parent = dict(amendment, qtrs=4)
+        pd.testing.assert_frame_equal(clean, build([20250331], [no_parent]))
         revised = build([20250331], [amendment])
         self.assertEqual(revised.iloc[0]["revenues"], 77)
         self.assertEqual(revised.iloc[0]["accepted"], pd.Timestamp(later))

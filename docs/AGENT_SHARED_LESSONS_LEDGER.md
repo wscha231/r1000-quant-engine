@@ -10708,8 +10708,13 @@ Actual POSIX signal delivery and product CI remain future deployment checks.
   num.ddate to sub.period before tag selection and YTD arithmetic. Reject
   missing dates and preserve genuine zeros. Derive the reporting clock
   from contributing facts so an unrelated amendment cannot retime a row.
+  Drop unusable inputs and uncomputable flows before deduplication to
+  avoid replacing an observed zero with a later empty cell.
+- Exclude segment and co-registrant rows before dropping their context
+  columns. With period, scope and missing-data guards, the sample differed
+  from the baseline in 178 raw fields.
 - Replay against a copy containing only matching dates. Agreement on this
-  sample does not validate units, segments, amendments, or training rights.
+  sample does not validate all units, amendments, or training rights.
 
 ## 2026-11-06 — Batch one verified Form345 generation into the existing review store
 

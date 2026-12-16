@@ -7487,6 +7487,11 @@ def build_fund_panel_for_ciks(
         except Exception:
             continue
         sub = prep_sub(sub)
+        # Restrict this issuer-level panel to consolidated facts before
+        # prep_num discards optional FSDS context columns.
+        for context in ("segments", "coreg"):
+            if context in num:
+                num = num.loc[num[context].fillna("").astype(str).str.strip().eq("")]
         num = prep_num(num)
 
         sub = sub[sub["cik"].isin(cik_list)]
@@ -7504,6 +7509,7 @@ def build_fund_panel_for_ciks(
         merged = merged.loc[
             merged["ddate"].notna() & merged["ddate"].eq(merged["period"])
             & merged["accepted"].ge(merged["period"])
+            & np.isfinite(merged["value"])
         ].copy()
         if merged.empty:
             continue
@@ -7518,6 +7524,8 @@ def build_fund_panel_for_ciks(
         flow = flow[flow["qtrs"].fillna(1).between(1, 4)]
         if not flow.empty:
             flow = quarterly_flow_from_ytd(flow)
+            # A missing YTD parent cannot supersede an observed quarter.
+            flow = flow.loc[np.isfinite(flow["flow"])]
             flow = flow.sort_values(["cik", "period", "tag", "accepted"], ascending=[True, True, True, False])
             flow = flow.drop_duplicates(["cik", "period", "tag"], keep="first")
 
@@ -7531,9 +7539,9 @@ def build_fund_panel_for_ciks(
         # An amendment containing only comparatives must not retime a
         # previously accepted value. Use the last contributing clock.
         clock = ["cik", "period", "accepted"]
-        acc = bal.loc[bal["value"].notna(), clock]
+        acc = bal[clock]
         if not flow.empty:
-            acc = pd.concat([acc, flow.loc[flow["flow"].notna(), clock]], ignore_index=True)
+            acc = pd.concat([acc, flow[clock]], ignore_index=True)
         if acc.empty:
             continue
         acc = acc.sort_values(["cik", "period", "accepted"]).drop_duplicates(["cik", "period"], keep="last")
