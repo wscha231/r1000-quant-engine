@@ -6836,29 +6836,40 @@ def prep_num(num: pd.DataFrame) -> pd.DataFrame:
 
 
 def quarterly_flow_from_ytd(df: pd.DataFrame) -> pd.DataFrame:
-    d = df.sort_values(["cik", "tag", "fy", "accepted"])
-    out = []
-    for (cik, tag, fy), g in d.groupby(["cik", "tag", "fy"], sort=False, dropna=False):
-        g = g.sort_values(["accepted"])
-        prev: dict[int, float] = {}
-        flows = []
-        for _, r in g.iterrows():
-            qtrs = int(r["qtrs"]) if pd.notna(r["qtrs"]) else 1
-            val = r["value"]
-            if qtrs <= 1:
-                flow = val
-                prev[qtrs] = val
-            else:
-                prev_val = prev.get(qtrs - 1, np.nan)
-                flow = val - prev_val if pd.notna(prev_val) else np.nan
-                prev[qtrs] = val
-            flows.append(flow)
-        gg = g.copy()
-        gg["flow"] = flows
-        out.append(gg)
-    if not out:
-        return pd.DataFrame(columns=list(df.columns) + ["flow"])
-    return pd.concat(out, ignore_index=True)
+    """Subtract only a known, earlier cumulative period of the same concept."""
+    d = df.copy()
+    d["flow"] = d["value"].where(d["qtrs"].eq(1))
+    fiscal = d["fp"].map({"Q1": 1, "Q2": 2, "Q3": 3, "FY": 4, "Q4": 4})
+    cumulative = d.loc[d["qtrs"].eq(fiscal) & d["fy"].notna()].copy()
+    if cumulative.empty or not cumulative["qtrs"].gt(1).any():
+        return d
+    # A same-period direct quarter is never a YTD parent. Do not mix
+    # differently named concepts, units, or later restatements in a delta.
+    group = ["cik", "_concept", "fy", "uom"]
+    for _, facts in cumulative.groupby(group, sort=False):
+        if len(facts) < 2:
+            continue
+        for i, row in facts.loc[facts["qtrs"].gt(1)].iterrows():
+            parents = facts.loc[
+                facts["qtrs"].eq(row["qtrs"] - 1)
+                & facts["period"].lt(row["period"])
+                & facts["accepted"].le(row["accepted"])
+            ]
+            if parents["period"].nunique() != 1:
+                continue
+            latest = parents.loc[parents["accepted"].eq(parents["accepted"].max())]
+            if latest["value"].nunique() == 1:
+                d.at[i, "flow"] = row["value"] - latest["value"].iloc[0]
+    return d
+
+
+def _fsds_latest_consistent(d: pd.DataFrame, amount: str) -> pd.DataFrame:
+    """Do not break conflicts between simultaneous facts by row position."""
+    key = ["cik", "period", "tag"]
+    latest = d.loc[d["accepted"].eq(d.groupby(key)["accepted"].transform("max"))]
+    grouped = latest.groupby(key, sort=False)
+    agree = grouped[amount].transform("nunique").eq(1) & grouped["uom"].transform("nunique").eq(1)
+    return latest.loc[agree].drop_duplicates(key)
 
 
 # Stage 3d-i (2026-04-20): _flexible_lag + _cagr_from_lag +
@@ -7491,7 +7502,10 @@ def _fsds_company_amounts(facts: pd.DataFrame) -> pd.DataFrame:
     direct = d["_concept"].eq(d["tag"])
     d = d.loc[single_unit & d["uom"].notna() & (same_amount | direct)]
     amounts = d.groupby(key, dropna=False, sort=False)["value"].transform("nunique")
-    return d.loc[amounts.eq(1)].drop_duplicates(key).drop(columns="_concept")
+    d = d.loc[amounts.eq(1)].copy()
+    d["_direct"] = d["_concept"].eq(d["tag"])
+    return (d.sort_values(["_direct", "_concept"], ascending=[False, True])
+            .drop_duplicates(key).drop(columns="_direct"))
 
 
 def build_fund_panel_for_ciks(
@@ -7543,17 +7557,11 @@ def build_fund_panel_for_ciks(
         bal = merged[merged["tag"].isin(BAL_TAGS)].copy()
         flow = merged[merged["tag"].isin(FLOW_TAGS)].copy()
 
-        bal["qtrs0"] = (bal["qtrs"].fillna(0) == 0).astype(int)
-        bal = bal.sort_values(["cik", "period", "tag", "qtrs0", "accepted"], ascending=[True, True, True, False, False])
-        bal = bal.drop_duplicates(["cik", "period", "tag"], keep="first")
-
-        flow = flow[flow["qtrs"].fillna(1).between(1, 4)]
+        bal = _fsds_latest_consistent(bal.loc[bal["qtrs"].eq(0)], "value")
+        flow = flow.loc[flow["qtrs"].isin([1, 2, 3, 4])]
         if not flow.empty:
             flow = quarterly_flow_from_ytd(flow)
-            # A missing YTD parent cannot supersede an observed quarter.
-            flow = flow.loc[np.isfinite(flow["flow"])]
-            flow = flow.sort_values(["cik", "period", "tag", "accepted"], ascending=[True, True, True, False])
-            flow = flow.drop_duplicates(["cik", "period", "tag"], keep="first")
+            flow = _fsds_latest_consistent(flow.loc[np.isfinite(flow["flow"])], "flow")
 
         def pivot_wide(d: pd.DataFrame, val_col: str) -> pd.DataFrame:
             if d.empty:

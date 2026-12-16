@@ -10719,6 +10719,9 @@ Actual POSIX signal delivery and product CI remain future deployment checks.
   Do not map unpaid capital expenditure to cash paid. Resolve disagreement
   only with an unambiguous canonical amount or leave the value missing.
   Permutation checks are necessary and do not certify training eligibility.
+- A filing may contain a direct quarter and a cumulative amount. Use
+  chronological fiscal parents from the same concept and unit. Withhold
+  conflicting simultaneous amounts even if one arrived first in the file.
 
 ## 2026-11-06 — Batch one verified Form345 generation into the existing review store
 

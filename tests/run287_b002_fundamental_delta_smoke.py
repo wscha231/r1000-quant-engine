@@ -696,6 +696,41 @@ class NativeFinancialContextTests(unittest.TestCase):
             self.assertTrue(build(conflict).empty)
             self.assertTrue(build(conflict[::-1]).empty)
 
+    def test_fsds_direct_and_cumulative_conflict_is_not_an_ordering_choice(self):
+        import r1000_pipeline as pipe
+        from types import SimpleNamespace
+
+        def replay(direct, *, unit="USD", prior="2025-04-15", reverse=False):
+            sub = pd.DataFrame([
+                dict(adsh="a", cik=1, period=20250331, fy=2025, fp="Q1",
+                     accepted=prior, form="10-Q", name="Sample"),
+                dict(adsh="b", cik=1, period=20250630, fy=2025, fp="Q2",
+                     accepted="2025-07-10", form="10-Q", name="Sample"),
+            ])
+            rows = [
+                dict(adsh="a", tag="Revenues", ddate=20250331, qtrs=1, uom=unit, value=10),
+                dict(adsh="b", tag="Revenues", ddate=20250630, qtrs=2, uom="USD", value=30),
+                dict(adsh="b", tag="Assets", ddate=20250630, qtrs=0, uom="USD", value=40),
+            ]
+            if direct is not None:
+                rows.append(dict(adsh="b", tag="Revenues", ddate=20250630, qtrs=1, uom="USD", value=direct))
+            facts = pd.DataFrame(rows[::-1] if reverse else rows)
+            cfg = SimpleNamespace(fund_ttm_ffill_quarters=0, fund_balance_ffill_quarters=0)
+            with (
+                patch.object(pipe, "quarter_list_last_n", return_value=[(2025, 3)]),
+                patch.object(pipe, "download_fsds_zip", return_value=Path("unused.zip")),
+                patch.object(pipe, "read_fsds_tables", return_value=(sub, facts)),
+            ):
+                panel = pipe.build_fund_panel_for_ciks(cfg, {}, ["0000000001"], 1)
+            return panel.loc[panel.period.eq(pd.Timestamp("2025-06-30")), "revenues"].item()
+
+        for reverse in (False, True):
+            self.assertTrue(pd.isna(replay(21, reverse=reverse)))
+            self.assertEqual(replay(20, reverse=reverse), 20)
+            self.assertEqual(replay(None, reverse=reverse), 20)
+            self.assertTrue(pd.isna(replay(None, unit="EUR", reverse=reverse)))
+            self.assertTrue(pd.isna(replay(None, prior="2025-07-11", reverse=reverse)))
+
     def test_fsds_integer_report_dates_keep_filing_clock(self):
         import r1000_pipeline as pipe
 
