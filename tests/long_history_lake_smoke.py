@@ -3195,9 +3195,18 @@ class MaterializationClockTest(unittest.TestCase):
         (reports/'quality.json').write_bytes(encoded(report))
         return result,consumer,reports,report,dict(summary=summary,checked_keys={key})
 
-    def run_legacy_sql(self,retrieved='2026-11-10T06:38:00Z',through=None,study_at=None):
+    def run_legacy_sql(self,retrieved='2026-11-10T06:38:00Z',through=None,study_at=None,commit_at=None):
         self.put(retrieved=retrieved)
         result=self.lake.publish('legacy-sql',dict(through=self.through))
+        if commit_at:
+            prefix=PREFIX+'/commits/'
+            original=prefix+result['commit_sha256']
+            commit=json.loads(self.transport.read(original))
+            commit['created_at']=commit_at
+            raw=encoded(commit)
+            result['commit_sha256']=digest(raw)
+            (self.transport.root/original).unlink()
+            self.transport.write(prefix+result['commit_sha256'],raw)
         reader=Lake(self.transport,self.root/'reader')
         reports=self.root/'reports';reports.mkdir()
         report=self.h.diagnostics(reader);report['status']='PARTIAL'
@@ -3234,6 +3243,13 @@ class MaterializationClockTest(unittest.TestCase):
         (self.transport.root/prefix/name).unlink()
         raw=encoded(receipt);self.transport.write(prefix+digest(raw),raw)
         self.assertEqual(reader.verified_execution()['execution_receipt_sha256'],digest(raw))
+
+    def test_legacy_future_commit_stops_before_sql_and_any_publication(self):
+        with self.assertRaisesRegex(ValueError,'legacy_sql_before_commit'):
+            self.run_legacy_sql(commit_at='2026-11-10T06:40:01Z')
+        self.assertFalse((self.root/'macro.sqlite').exists())
+        self.assertEqual(self.transport.names(PREFIX+'/reports'),[])
+        self.assertEqual(self.transport.names(PREFIX+'/executions'),[])
 
     def test_legacy_wrong_window_stops_before_sql(self):
         with self.assertRaisesRegex(ValueError,'materialization_observation_catalog_mismatch'):

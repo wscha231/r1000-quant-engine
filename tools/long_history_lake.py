@@ -2072,6 +2072,11 @@ def _sql_keys(catalog):
             and d['status'] in ('COLLECTED','UNCHANGED')]
 
 
+def _legacy_commit_clock(commit,clock):
+    require(hybrid_clock(commit['created_at'])<=hybrid_clock(clock['consumption_cutoff_utc']),
+            'legacy_sql_before_commit')
+
+
 def _legacy_sql_clock(catalog,keys,clock):
     # A receipt cannot claim knowledge before publication or retrieval. This
     # also covers archived vintages whose individual rows have separate clocks.
@@ -2120,8 +2125,7 @@ def validate_execution_metadata(receipt,*,commit_sha256,commit,catalog,quality,r
         require(extended<={'materialization_clock','study_consumption_cutoff_utc'}
                 and 'materialization_clock' in extended,'hybrid_execution_scope_mismatch')
         _validate_consumption_clocks(receipt,catalog,quality,report_values,validation_clock,keys,legacy=True)
-        require(hybrid_clock(commit['created_at'])<=hybrid_clock(
-                receipt['materialization_clock']['consumption_cutoff_utc']),'legacy_sql_before_commit')
+        _legacy_commit_clock(commit,receipt['materialization_clock'])
         return
     scope=receipt.get('cycle_scope')
     require(type(scope) is dict and type(detail) is dict and scope==quality.get('cycle_scope')
@@ -2308,9 +2312,16 @@ def complete_consumer(consumer, result, reports, workspace, *, run_id, macro_sta
             'materialization_observation_catalog_mismatch')
     source_only=cycle is not None and cycle['summary'].get('standing_auto',{}).get(
         'provider_scope',{}).get('fred') is False
+    if cycle is None and keys:
+        # The commit is published after the catalog. Authenticate the exact
+        # head before capturing the SQL clock and before any report writes.
+        commit=json.loads(consumer.read_hash('commits',consumer.parent))
+        require(commit['catalog']==result['catalog_sha256'] and
+                commit['run_id']==run_id==consumer.catalog['run_id'],'consumer_generation_mismatch')
     consumption_at=utc_now() if keys else None
     sql_clock=(materialization_clock(consumer,keys,through,consumption_at) if consumption_at else None)
     if cycle is None and sql_clock:
+        _legacy_commit_clock(commit,sql_clock)
         _legacy_sql_clock(consumer.catalog,keys,sql_clock)
     with _history_phase('SQL_MATERIALIZATION', datasets=len(keys)) as phase_counts:
         consumer_rows=(0 if source_only and not keys else
