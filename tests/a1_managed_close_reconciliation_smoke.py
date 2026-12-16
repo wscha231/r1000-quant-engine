@@ -1,5 +1,6 @@
 """Verify coverage, lifecycle and original-run invariants without external calls."""
 from collections import Counter
+from contextlib import nullcontext
 from copy import deepcopy
 from datetime import date, datetime, timedelta, timezone
 from functools import cache, partial
@@ -813,8 +814,9 @@ class ManagedCloseTests(unittest.TestCase):
                 with (patch.object(runtime, "journal_rows", return_value=[]),
                       patch.object(close, "reviewed_continuation", side_effect=verify_parent),
                       patch.object(runtime.capture, "persist_object", side_effect=ReservationReached) as persist):
+                    meter = SimpleNamespace(guard_drive_create=lambda _: nullcontext())
                     args = (child, "a" * 64, policy, {}, [{"id": context["run_id"]}],
-                            object(), object(), context, "test-key", "test-secret")
+                            object(), meter, context, "test-key", "test-secret")
                     if reservation_time < cutoff:
                         with self.assertRaises(ReservationReached):
                             runtime.execute(*args, clock=lambda: now, market_preflight=gate)
@@ -823,6 +825,101 @@ class ManagedCloseTests(unittest.TestCase):
                         with self.assertRaisesRegex(close.Refused, "^MANAGED_RENEWAL_START_WINDOW$"):
                             runtime.execute(*args, clock=lambda: now, market_preflight=gate)
                         persist.assert_not_called()
+
+    def test_dec10_guards_real_drive_post_and_reservation_readback(self):
+        runtime = close.managed
+        child = self.unmetered_debit_fixture("2026-12-10").child
+        child["per_run_allowance"] = dict(provider_gets=10, drive_requests=60,
+                                          drive_bytes=40_000_000, storage_bytes=100_000)
+        cutoff = close.utc(child["expires_at"]) - timedelta(seconds=runtime.JOB_RESERVATION_SECONDS)
+        early = cutoff - timedelta(seconds=1)
+        day = "2026-12-10"
+        folder = child["journal_folder_id"]
+        context = dict(run_id=980, head=HEAD, event="workflow_dispatch")
+        policy = dict(active_tickers=set(child["execution_tickers"]) - {"QQQ"}, watch_tickers=[])
+        gate = dict(ready=True, session_date=day, checked_at_utc=early.isoformat())
+        reviewed = dict(nontrading={"AES": {}, "TECH": {}}, expires_at=child["expires_at"])
+        prices = dict.fromkeys(set(child["execution_tickers"]) - reviewed["nontrading"].keys(), day)
+        base = dict(schema="a1-managed-run-checkpoint-v1", control_sha256="a" * 64,
+                    run_id=context["run_id"], slot=1, source_sha=context["head"])
+        reservation = runtime.encoded(dict(base, state="RESERVED", parent_sha256=None,
+                       reserved_allowance=child["per_run_allowance"], created_at=early.isoformat()))
+
+        class Reply(io.BytesIO):
+            status = 200
+            fp = SimpleNamespace(raw=SimpleNamespace(_sock=SimpleNamespace(settimeout=lambda _: None)))
+
+        for delay, reuse, expected in (
+                ("lookup", False, []), ("folder", False, []),
+                ("readback", False, ["RESERVED", "BLOCKED"]),
+                ("readback", True, ["BLOCKED"]),
+                (None, False, ["RESERVED", "COMPLETE"]), (None, True, ["COMPLETE"])):
+            with self.subTest(delay=delay, reuse=reuse):
+                now = early
+                existing = {"fixture-file-1": reservation} if reuse else {}
+                posted = []
+                drive = runtime.OwnerDrive.__new__(runtime.OwnerDrive)
+                drive.root_id, drive.owner = "fixture-root-id", "fixture-owner"
+                drive.token, drive.free = "fixture-oauth-token", 2 * 1024**3
+                drive.token_expiry = datetime.now(timezone.utc) + timedelta(hours=1)
+
+                def open_request(request, **unused):
+                    nonlocal now
+                    url = urlsplit(request.full_url)
+                    self.assertEqual(url.netloc, "www.googleapis.com")
+                    if request.get_method() == "POST":
+                        self.assertEqual(url.path, "/upload/drive/v3/files")
+                        raw = request.data.split(b"application/octet-stream\r\n\r\n", 1)[1].rsplit(b"\r\n--r1000-", 1)[0]
+                        posted.append(close.decode(raw))
+                        file_id = f"fixture-file-{len(existing) + 1}"
+                        existing[file_id] = raw
+                        return Reply(runtime.encoded({"id": file_id}))
+                    query = parse_qs(url.query)
+                    if url.path == "/drive/v3/files":
+                        names = [{"id": file_id, "name": runtime.digest(raw) + ".json"}
+                                 for file_id, raw in existing.items()]
+                        requested = query["q"][0].split("'")[1]
+                        if delay == "lookup":
+                            now = cutoff
+                        return Reply(runtime.encoded({"files": [row for row in names if row["name"] == requested]}))
+                    file_id = url.path.rsplit("/", 1)[-1]
+                    if query.get("alt") == ["media"]:
+                        raw = existing[file_id]
+                        if delay == "readback" and close.decode(raw)["state"] == "RESERVED":
+                            now = cutoff
+                        return Reply(raw)
+                    if delay == "folder" and file_id == folder:
+                        now = cutoff
+                    return Reply(runtime.encoded(dict(id=file_id, trashed=False, shared=False,
+                        parents=[drive.root_id if file_id == folder else folder],
+                        mimeType="application/vnd.google-apps.folder" if file_id == folder else "application/json",
+                        permissions=[dict(type="user", role="owner", id=drive.owner)])))
+
+                with (tempfile.TemporaryDirectory() as directory,
+                      patch.object(runtime, "journal_rows", return_value=[]),
+                      patch.object(close, "reviewed_continuation", return_value=reviewed),
+                      patch.object(runtime, "collect_groups", return_value=(prices, {}, [], [], len(prices) * 2))
+                      as collect):
+                    meter = runtime.campaign.RuntimeMeter(child["per_run_allowance"], Path(directory) / "meter.json",
+                        child["expires_at"], {"parent_checkpoint_sha256": None, "examined_before": 0},
+                        clock=lambda: now, opener=SimpleNamespace(open=open_request))
+                    drive.meter = meter
+                    args = (child, "a" * 64, policy, {}, [{"id": context["run_id"]}],
+                            drive, meter, context, "test-key", "test-secret")
+                    if delay is not None:
+                        with self.assertRaisesRegex(close.Refused, "^MANAGED_RENEWAL_START_WINDOW$"):
+                            runtime.execute(*args, clock=lambda: now, market_preflight=gate)
+                        collect.assert_not_called()
+                        self.assertIsNone(meter.last_transport_failure)
+                    else:
+                        self.assertEqual(runtime.execute(*args, clock=lambda: now,
+                                                        market_preflight=gate)["status"], "REFRESH_CHECKPOINT_VERIFIED")
+                        collect.assert_called_once()
+                    self.assertEqual([row["state"] for row in posted], expected)
+                    if expected and expected[-1] == "BLOCKED":
+                        self.assertEqual(posted[-1]["reason"], "MANAGED_RENEWAL_START_WINDOW")
+                        self.assertEqual(posted[-1]["parent_sha256"], runtime.digest(reservation))
+                    self.assertIsNone(meter.drive_create_check)
 
     def test_unmetered_three_refusals_cannot_be_omitted_reordered_or_mixed(self):
         f = self.unmetered_debit_fixture("2026-12-10")

@@ -7,6 +7,7 @@ Absent evidence returns WAIT_OWNER_EVIDENCE before credentials or remote I/O.
 from __future__ import annotations
 
 import argparse
+from contextlib import nullcontext
 from datetime import date, timedelta
 import gzip
 import io
@@ -504,11 +505,15 @@ def benchmark_gap_history(control, gh, context):
     return matches
 
 
-def require_dec10_renewal_start(control, context, clock):
+def is_dec10_unmetered_renewal(control):
     continuation = control.get("reviewed_close_continuation", {})
     renewal = control.get("budget_renewal", {})
-    if (continuation.get("target_session") == "2026-12-10"
-            and "post_parent_unmetered_debit" in renewal):
+    return (continuation.get("target_session") == "2026-12-10"
+            and "post_parent_unmetered_debit" in renewal)
+
+
+def require_dec10_renewal_start(control, context, clock):
+    if is_dec10_unmetered_renewal(control):
         require(context.get("event") == "workflow_dispatch", "MANAGED_RENEWAL_MANUAL_ONLY")
         latest_start = campaign.utc(control["expires_at"]) - timedelta(seconds=JOB_RESERVATION_SECONDS)
         require(clock() < latest_start, "MANAGED_RENEWAL_START_WINDOW")
@@ -1152,7 +1157,12 @@ def execute(control, control_sha, policy, bootstrap, history, drive, meter, cont
     reserve = dict(base, state="RESERVED", parent_sha256=parent,
                    reserved_allowance=control["per_run_allowance"],
                    created_at=reserved_at.isoformat())
-    reserved = capture.persist_object(drive, control["journal_folder_id"], encoded(reserve), ".json")
+    guarded_reservation = (
+        meter.guard_drive_create(lambda: require_dec10_renewal_start(control, context, clock))
+        if is_dec10_unmetered_renewal(control) else nullcontext()
+    )
+    with guarded_reservation:
+        reserved = capture.persist_object(drive, control["journal_folder_id"], encoded(reserve), ".json")
     # No provider request occurs until this durable reservation has read back.
     terminal = dict(base, parent_sha256=reserved["sha256"], state="BLOCKED",
                     coverage_updates={}, held={}, receipts=[], reason="MANAGED_INTERRUPTED")
@@ -1168,6 +1178,7 @@ def execute(control, control_sha, policy, bootstrap, history, drive, meter, cont
         identity_kwargs["identity_evidence"] = terminal["first_capture_identity_evidence"]
     try:
         observed = clock()
+        require_dec10_renewal_start(control, context, lambda: observed)
         require(observed >= campaign.utc(market_preflight["checked_at_utc"]),
                 "MANAGED_MARKET_CLOCK_REGRESSION")
         gate = capture_market_gate(control, observed)
@@ -1217,7 +1228,9 @@ def execute(control, control_sha, policy, bootstrap, history, drive, meter, cont
             terminal["reason"] = "MANAGED_ALL_COMPONENTS_HELD"
             raise Refused(terminal["reason"])
         terminal.update(state="COMPLETE", reason=None)
-    except BaseException:
+    except BaseException as exc:
+        if isinstance(exc, Refused) and str(exc) == "MANAGED_RENEWAL_START_WINDOW":
+            terminal["reason"] = str(exc)
         terminal.update(completed_at=clock().isoformat())
         capture.persist_object(drive, control["journal_folder_id"], encoded(terminal), ".json")
         raise

@@ -13252,6 +13252,8 @@ round-trip precision for the as-traded path.
 
 - A1 December 10 renewal. The daily worker receives one secret from both
   scheduled and manual runs. Require a manual event and strictly more than
-  5,400 seconds before expiry. Recheck after metadata reads and immediately
-  before the durable reservation. Preserve the exact history and one-slot
+  5,400 seconds before expiry. Assert the cutoff after the storage lookup,
+  folder check and OAuth work at the reservation POST boundary. After new or
+  reused reservation readback, stop before provider I/O if the cutoff passed.
+  Preserve the exact history and one-slot
   accounting. [Scope and window](https://github.com/wscha231/r1000-quant-engine/issues/670#issuecomment-7758738884)
