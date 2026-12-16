@@ -659,6 +659,43 @@ class NativeFinancialContextTests(unittest.TestCase):
         filings.loc[0, "period"] = 20250229
         self.assertTrue(build([20250229]).empty)
 
+    def test_fsds_unpaid_capex_and_colliding_aliases_do_not_depend_on_order(self):
+        import r1000_pipeline as pipe
+        from types import SimpleNamespace
+
+        cfg = SimpleNamespace(fund_ttm_ffill_quarters=0, fund_balance_ffill_quarters=0)
+        filings = pd.DataFrame([dict(adsh="s1", cik=1, period=20250331, fy=2025, fp="Q1",
+                                     accepted="2025-05-03 14:31:09", form="10-Q", name="Sample")])
+        def build(rows):
+            facts = pd.DataFrame([dict(adsh="s1", tag=tag, ddate=20250331, qtrs=1,
+                                       uom=unit, value=value) for tag, value, unit in rows])
+            with (
+                patch.object(pipe, "quarter_list_last_n", return_value=[(2025, 2)]),
+                patch.object(pipe, "download_fsds_zip", return_value=Path("unused.zip")),
+                patch.object(pipe, "read_fsds_tables", return_value=(filings, facts)),
+            ):
+                return pipe.build_fund_panel_for_ciks(cfg, {}, ["0000000001"], 1)
+
+        paid = ("PaymentsToAcquirePropertyPlantAndEquipment", 25, "USD")
+        unpaid = ("CapitalExpendituresIncurredButNotYetPaid", 500, "USD")
+        profit = ("ProfitLoss", 55, "USD")
+        direct = ("NetIncomeLoss", 45, "USD")
+        self.assertTrue(build([unpaid]).empty)
+        for rows in ([unpaid, paid, profit, direct], [direct, profit, paid, unpaid]):
+            panel = build(rows)
+            self.assertEqual(panel.iloc[0]["capex"], 25)
+            self.assertEqual(panel.iloc[0]["net_income"], 45)
+        for conflict in [
+            [direct, ("NetIncomeLoss", 21, "USD")],
+            [direct, ("NetIncomeLoss", 45, "EUR")],
+            [direct, ("NetIncomeLoss", 45, "  ")],
+            [("NetIncomeLoss", 45, None)],
+            [("CapitalExpendituresIncurredButNotYetPaidAcquisitions", 24, "USD")],
+            [("CostOfGoodsSold", 12, "USD"), ("CostOfGoodsAndServicesSold", 20, "USD")],
+        ]:
+            self.assertTrue(build(conflict).empty)
+            self.assertTrue(build(conflict[::-1]).empty)
+
     def test_fsds_integer_report_dates_keep_filing_clock(self):
         import r1000_pipeline as pipe
 

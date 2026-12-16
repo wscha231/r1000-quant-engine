@@ -10715,6 +10715,10 @@ Actual POSIX signal delivery and product CI remain future deployment checks.
   from the baseline in 178 raw fields.
 - Replay against a copy containing only matching dates. Agreement on this
   sample does not validate all units, amendments, or training rights.
+- Reversing retained FSDS input changed 11 fields in 10 of 20 filings.
+  Do not map unpaid capital expenditure to cash paid. Resolve disagreement
+  only with an unambiguous canonical amount or leave the value missing.
+  Permutation checks are necessary and do not certify training eligibility.
 
 ## 2026-11-06 — Batch one verified Form345 generation into the existing review store
 

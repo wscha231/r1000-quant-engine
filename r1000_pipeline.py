@@ -7470,6 +7470,30 @@ def write_fundamental_collection_audit(
     }
 
 
+def _fsds_company_amounts(facts: pd.DataFrame) -> pd.DataFrame:
+    """Resolve aliases only within a filing, reporting date and duration."""
+    # Unpaid expenditure cannot represent a cash flow.
+    d = facts.loc[~facts["tag"].isin({
+        "CapitalExpendituresIncurredButNotYetPaid",
+        "CapitalExpendituresIncurredButNotYetPaidAcquisitions",
+    })].copy()
+    if d.empty:
+        return d
+    d["_concept"] = d["tag"]
+    d["tag"] = d["tag"].map(FSDS_TAG_CANON).fillna(d["tag"])
+    key = ["adsh", "ddate", "qtrs", "tag"]
+    d["uom"] = d["uom"].astype("string").str.strip().replace("", pd.NA)
+    grouped = d.groupby(key, dropna=False, sort=False)
+    single_unit = grouped["uom"].transform("nunique", dropna=False).eq(1)
+    same_amount = grouped["value"].transform("nunique").eq(1)
+    # A directly reported concept wins over differing aliases. Do not
+    # choose between competing amounts for the direct concept itself.
+    direct = d["_concept"].eq(d["tag"])
+    d = d.loc[single_unit & d["uom"].notna() & (same_amount | direct)]
+    amounts = d.groupby(key, dropna=False, sort=False)["value"].transform("nunique")
+    return d.loc[amounts.eq(1)].drop_duplicates(key).drop(columns="_concept")
+
+
 def build_fund_panel_for_ciks(
     cfg: EngineConfig,
     paths: dict[str, Path],
@@ -7513,7 +7537,9 @@ def build_fund_panel_for_ciks(
         ].copy()
         if merged.empty:
             continue
-        merged["tag"] = merged["tag"].map(FSDS_TAG_CANON).fillna(merged["tag"])
+        merged = _fsds_company_amounts(merged)
+        if merged.empty:
+            continue
         bal = merged[merged["tag"].isin(BAL_TAGS)].copy()
         flow = merged[merged["tag"].isin(FLOW_TAGS)].copy()
 
