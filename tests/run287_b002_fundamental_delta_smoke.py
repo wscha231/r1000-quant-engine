@@ -2461,6 +2461,55 @@ class NativeFinancialContextTests(unittest.TestCase):
             self.assertEqual(view.op_income.iat[0], 20.)
             self.assertEqual(view.op_income_ttm.tolist()[1:], [100., 135.])
 
+    def test_rebuild_complete_derivations_after_earlier_amendment(self):
+        from tempfile import TemporaryDirectory
+        import r1000_pipeline as p
+        from r1000_config import EngineConfig
+
+        cik = "0000000001"
+        facts = [dict(start=f"2024-0{1+3*i}-01", end=end, filed=filed, val=10. * (i+1),
+                      form="10-Q", fy=2024, fp=f"Q{i+1}", accn=f"0000000001-24-{i+1:06d}")
+                 for i, (end, filed) in enumerate([("2024-03-31", "2024-04-15"),
+                                                   ("2024-06-30", "2024-07-15"),
+                                                   ("2024-09-30", "2024-10-15")])]
+        amendment = dict(facts[0], filed="2024-08-15", val=15., accn="0000000001-24-000005")
+        req = pd.DataFrame(dict(cik10=cik, rebalance_date=pd.to_datetime(["2024-07-16", "2024-10-16"])))
+        with TemporaryDirectory() as tmp, patch.object(p, "companyfacts_bulk_sources", return_value=[]), \
+             patch.object(p, "panel_latest_flow_coverage", return_value=1.), \
+             patch.object(p, "select_fund_panel_refresh_ciks", return_value=[cik]), \
+             patch.object(p, "build_fund_panel_for_ciks", return_value=pd.DataFrame()):
+            def read(name, rows):
+                directory = Path(tmp) / name
+                directory.mkdir(exist_ok=True)
+                payload = {"facts": {"us-gaap": {"OperatingIncomeLoss": {"units": {"USD": rows}}}}}
+                with patch.object(p, "load_sec_companyfacts_json", return_value=payload):
+                    p.load_or_update_fund_panel(EngineConfig(), {"feature_store": directory}, [cik])
+                return pd.read_parquet(directory / "fund_panel_latest.parquet")
+
+            for mode, last, direct, total in (
+                ("quarter", facts[-1], 30., 65.),
+                ("ytd", dict(facts[-1], start="2024-01-01", val=90.), 55., 90.),
+            ):
+                initial = [*facts[:2], last]
+                revised = [*initial, amendment]
+                cache = read(mode, initial)
+                fresh = read(mode + "_fresh", revised)
+                self.assertEqual(cache.op_income_cum_value.iat[-1], 60. if mode == "quarter" else 90.)
+                self.assertEqual(cache.op_income.iat[-1], 30. if mode == "quarter" else 60.)
+                reverse = p.recompute_fund_panel_derived_columns(p.combine_fund_panels(cache, fresh))
+                for data in (reverse, read(mode, revised), read(mode, initial)):
+                    view = p.asof_join_fundamentals(req, data)
+                    self.assertEqual(view.op_income.tolist(), [20., direct])
+                    self.assertEqual(view.op_income_cum_value.tolist(), [30., total])
+                    proof = "op_income_" + ("cum" if mode == "quarter" else "flow") + "_provenance"
+                    self.assertEqual(data[proof].iat[-1], fresh[proof].iat[-1])
+                # Reject changes in a reported amount even with different parent histories.
+                changed = fresh.copy()
+                field = "op_income" if mode == "quarter" else "op_income_cum_value"
+                changed.loc[changed.period.eq(pd.Timestamp("2024-09-30")), field] += 1.
+                conflict = p.recompute_fund_panel_derived_columns(p.combine_fund_panels(cache, changed))
+                self.assertEqual(conflict.audit_status.iat[-1], "CONFLICT")
+
     def test_same_companyfacts_release_after_shorter_refresh(self):
         from tempfile import TemporaryDirectory
         import r1000_pipeline as p

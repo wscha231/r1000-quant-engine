@@ -3532,7 +3532,7 @@ def _guard_native_restatements(d: pd.DataFrame) -> pd.DataFrame:
     # amount can carry a derived quarter. A short refresh can lack the
     # prior inputs for one side. Keep an entire, fully evidenced row only
     # when the reported side, scope and original proof match. Never splice
-    # complementary rows or resolve competing non-null derivations.
+    # complementary rows or use cached totals to resolve parent changes.
     part = d.loc[repeated]
     by = [part[k] for k in key]
     prefer = pd.Series(True, index=part.index)
@@ -3554,7 +3554,7 @@ def _guard_native_restatements(d: pd.DataFrame) -> pd.DataFrame:
         ):
             prefix = field + "_" + side + "_"
             proof, reason = prefix + "provenance", prefix + "missing_reason"
-            if proof not in d or reason not in d or not counts[[value, reason]].gt(1).any().any():
+            if proof not in d or reason not in d or not counts[[value, reason, proof]].gt(1).any().any():
                 continue
             # Retain a specific prior refusal over a short refresh with no
             # parent. Both are missing, so the direct fact is still usable.
@@ -3567,12 +3567,40 @@ def _guard_native_restatements(d: pd.DataFrame) -> pd.DataFrame:
             select = (safe.groupby(by, dropna=False).transform("all")
                       & complete.groupby(by, dropna=False).transform("any")
                       & short.groupby(by, dropna=False).transform("any"))
-            if not select.any():
-                continue
             bundle = [value] + [base + "_" + side + "_" + suffix
                                 for base in (field, col)
                                 for suffix in ("start", "provenance", "missing_reason", "status")
                                 if base + "_" + side + "_" + suffix in counts]
+            # A parent amendment can change a *complete* derived value or
+            # its proof alone. Check every reported operand and context as
+            # before. Never accept competing amounts under the same proof.
+            # Discard only the secondary side. Rebuild it in fiscal order
+            # after the merged history selects each visible parent.
+            differing = counts[proof].gt(1)
+            if differing.any():
+                source = field + ("_flow_provenance" if side == "cum" else "_cum_provenance")
+                if source in part:
+                    known = complete & part[value].notna()
+                    bound = part[source].map(kind).eq("native_period_selection")
+                    same_proof = part[value].where(known).groupby(
+                        [*by, payload[proof]], dropna=False).transform("nunique").le(1)
+                    versions = payload[proof].where(known).groupby(
+                        by, dropna=False).transform("nunique")
+                    replay = (versions.gt(1) &
+                              (safe & bound & same_proof).groupby(by, dropna=False).transform("all"))
+                    if replay.any():
+                        rows = replay.index[replay]
+                        counts.loc[rows, bundle] = 1
+                        for name in bundle:
+                            if name.endswith("_missing_reason"):
+                                d.loc[rows, name] = "missing_previous_cumulative"
+                            elif name.endswith("_status"):
+                                d.loc[rows, name] = "UNKNOWN"
+                            else:
+                                d.loc[rows, name] = np.nan
+                        select &= ~replay
+            if not select.any():
+                continue
             observed = payload.loc[complete, bundle].groupby(
                 [k.loc[complete] for k in by], dropna=False).transform("nunique", dropna=False)
             contested = observed.gt(1).any(axis=1).reindex(part.index, fill_value=False)
