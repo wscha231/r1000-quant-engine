@@ -2067,6 +2067,25 @@ def _execution_source_readback_metadata(proof,scope,detail,catalog,commit_sha256
                 'hybrid_terminal_metadata')
 
 
+def _sql_keys(catalog):
+    return [k for k,d in catalog['datasets'].items() if k.startswith(('current/','alfred/','worldbank/'))
+            and d['status'] in ('COLLECTED','UNCHANGED')]
+
+
+def _legacy_commit_clock(commit,clock):
+    require(hybrid_clock(commit['created_at'])<=hybrid_clock(clock['consumption_cutoff_utc']),
+            'legacy_sql_before_commit')
+
+
+def _legacy_sql_clock(catalog,keys,clock):
+    # A receipt cannot claim knowledge before publication or retrieval. This
+    # also covers archived vintages whose individual rows have separate clocks.
+    sql_at=hybrid_clock(clock['consumption_cutoff_utc'])
+    require(hybrid_clock(catalog['created_at'])<=sql_at and all(
+            hybrid_clock(catalog['datasets'][k]['retrieved_at'])<=sql_at for k in keys),
+            'legacy_sql_before_retrieval_or_publication')
+
+
 def validate_execution_metadata(receipt,*,commit_sha256,commit,catalog,quality,report_values,validation_clock):
     """Shared pure raw-receipt consistency, not Lake/Drive or selected-body QA.
 
@@ -2093,8 +2112,21 @@ def validate_execution_metadata(receipt,*,commit_sha256,commit,catalog,quality,r
     detail=catalog.get('config',{}).get('hybrid_refresh')
     extended={'cycle_scope','source_cycle_readback','materialization_clock','study_consumption_cutoff_utc',
               'producer_cycle_complete','terminal_outcomes_complete'}&set(receipt)
-    if (not extended and 'cycle_scope' not in quality
-            and 'materialization_prepublication_clock' not in quality and detail is None):return
+    if detail is None and 'cycle_scope' not in quality and 'materialization_prepublication_clock' not in quality:
+        keys=_sql_keys(catalog)
+        if not extended:
+            # Date-only writers could never consume a next-day current vintage.
+            through=catalog.get('config',{}).get('through','')
+            require('materialization-clock.json' not in receipt['reports'] and not any(
+                    catalog['datasets'][k].get('evidence')=='current_only' and
+                    catalog['datasets'][k]['retrieved_at'][:10]>through for k in keys),
+                    'legacy_materialization_clock_missing')
+            return
+        require(extended<={'materialization_clock','study_consumption_cutoff_utc'}
+                and 'materialization_clock' in extended,'hybrid_execution_scope_mismatch')
+        _validate_consumption_clocks(receipt,catalog,quality,report_values,validation_clock,keys,legacy=True)
+        _legacy_commit_clock(commit,receipt['materialization_clock'])
+        return
     scope=receipt.get('cycle_scope')
     require(type(scope) is dict and type(detail) is dict and scope==quality.get('cycle_scope')
             and scope.get('schema')=='long-history-hybrid-cycle-scope-v1'
@@ -2121,6 +2153,22 @@ def validate_execution_metadata(receipt,*,commit_sha256,commit,catalog,quality,r
             require(providers[provider] is True,'hybrid_disabled_provider_consumption')
         require(providers['fred'] is not False or receipt['study_recomputed_from_drive'] is False,
                 'hybrid_source_scope_study_mismatch')
+    _validate_consumption_clocks(receipt,catalog,quality,report_values,validation_clock,keys)
+    terminal=False
+    if 'source_cycle_readback' in receipt:
+        _execution_source_readback_metadata(receipt['source_cycle_readback'],scope,detail,catalog,commit_sha256)
+        terminal=receipt['source_cycle_readback']['schema']=='long-history-hybrid-source-readback-v2'
+    if 'terminal_outcomes_complete' in scope:
+        require(type(receipt.get('producer_cycle_complete')) is bool
+                and type(receipt.get('terminal_outcomes_complete')) is bool
+                and receipt['producer_cycle_complete']==terminal and receipt['terminal_outcomes_complete']==terminal,
+                'hybrid_terminal_execution_mismatch')
+    else:
+        require('producer_cycle_complete' not in receipt and 'terminal_outcomes_complete' not in receipt,
+                'hybrid_old_partial_not_promoted')
+
+
+def _validate_consumption_clocks(receipt,catalog,quality,report_values,validation_clock,keys,*,legacy=False):
     created=hybrid_clock(receipt['created_at']);require(created<=hybrid_clock(validation_clock),'execution_future_clock')
     sql_at=None
     if 'materialization_clock' in receipt or 'materialization_prepublication_clock' in quality:
@@ -2137,6 +2185,10 @@ def validate_execution_metadata(receipt,*,commit_sha256,commit,catalog,quality,r
                 and report_values['materialization-clock.json']==clock,'materialization_execution_clock_mismatch')
         sql_at=hybrid_clock(clock['consumption_cutoff_utc'])
         require(sql_at<=created,'materialization_execution_clock_order')
+        if legacy:
+            _legacy_sql_clock(catalog,macro_keys,clock)
+            require(receipt['study_recomputed_from_drive']==('study_consumption_cutoff_utc' in receipt),
+                    'materialization_study_clock_missing')
         if 'materialization_prepublication_clock' in quality:
             pre=quality['materialization_prepublication_clock']
             require(pre==materialization_clock(view,macro_keys,catalog['config']['through'],pre['consumption_cutoff_utc'])
@@ -2148,18 +2200,6 @@ def validate_execution_metadata(receipt,*,commit_sha256,commit,catalog,quality,r
         study_at=hybrid_clock(study['as_of'])
         require(receipt.get('study_consumption_cutoff_utc')==study_at.isoformat()
                 and (sql_at is None or sql_at<=study_at) and study_at<=created,'materialization_study_clock_order')
-    terminal=False
-    if 'source_cycle_readback' in receipt:
-        _execution_source_readback_metadata(receipt['source_cycle_readback'],scope,detail,catalog,commit_sha256)
-        terminal=receipt['source_cycle_readback']['schema']=='long-history-hybrid-source-readback-v2'
-    if 'terminal_outcomes_complete' in scope:
-        require(type(receipt.get('producer_cycle_complete')) is bool
-                and type(receipt.get('terminal_outcomes_complete')) is bool
-                and receipt['producer_cycle_complete']==terminal and receipt['terminal_outcomes_complete']==terminal,
-                'hybrid_terminal_execution_mismatch')
-    else:
-        require('producer_cycle_complete' not in receipt and 'terminal_outcomes_complete' not in receipt,
-                'hybrid_old_partial_not_promoted')
 
 
 def materialization_clock(lake,keys,through,decision_time):
@@ -2265,16 +2305,24 @@ def complete_consumer(consumer, result, reports, workspace, *, run_id, macro_sta
     transport=consumer.transport
     require(consumer.parent==result['commit_sha256'] and digest(encoded(consumer.catalog))==result['catalog_sha256'],
             'consumer_generation_mismatch')
-    keys=[k for k,d in consumer.catalog['datasets'].items() if k.startswith(('current/','alfred/','worldbank/'))
-          and d['status'] in ('COLLECTED','UNCHANGED')]
+    keys=_sql_keys(consumer.catalog)
     if cycle is not None:
         keys=[k for k in keys if k in cycle['checked_keys']]
-        require(not keys or through==consumer.catalog['config']['through'],
-                'materialization_observation_catalog_mismatch')
+    require(not keys or through==consumer.catalog['config']['through'],
+            'materialization_observation_catalog_mismatch')
     source_only=cycle is not None and cycle['summary'].get('standing_auto',{}).get(
         'provider_scope',{}).get('fred') is False
-    consumption_at=utc_now() if cycle is not None and keys else None
+    if cycle is None and keys:
+        # The commit is published after the catalog. Authenticate the exact
+        # head before capturing the SQL clock and before any report writes.
+        commit=json.loads(consumer.read_hash('commits',consumer.parent))
+        require(commit['catalog']==result['catalog_sha256'] and
+                commit['run_id']==run_id==consumer.catalog['run_id'],'consumer_generation_mismatch')
+    consumption_at=utc_now() if keys else None
     sql_clock=(materialization_clock(consumer,keys,through,consumption_at) if consumption_at else None)
+    if cycle is None and sql_clock:
+        _legacy_commit_clock(commit,sql_clock)
+        _legacy_sql_clock(consumer.catalog,keys,sql_clock)
     with _history_phase('SQL_MATERIALIZATION', datasets=len(keys)) as phase_counts:
         consumer_rows=(0 if source_only and not keys else
                        materialize(consumer,Path(workspace)/'macro.sqlite',keys,through,
@@ -2304,7 +2352,7 @@ def complete_consumer(consumer, result, reports, workspace, *, run_id, macro_sta
                 (reports/'macro-evaluation.json').write_bytes(encoded(study_result))
                 (reports/'engine-context.json').write_bytes(encoded(context))
             result.update(study_recomputed_from_drive=True,study_tests=study_result['tests_declared'])
-            if cycle is not None and 'as_of' in study_result:
+            if (cycle is not None or sql_clock) and 'as_of' in study_result:
                 result['study_consumption_cutoff_utc']=hybrid_clock(study_result['as_of']).isoformat()
             if cycle is not None and cycle['summary'].get('terminal_outcomes_complete') is True:
                 result['source_cycle_readback']=hybrid_source_scope_readback(consumer,cycle['summary'])
@@ -2321,6 +2369,14 @@ def complete_consumer(consumer, result, reports, workspace, *, run_id, macro_sta
         with _history_phase('FINALIZATION_RECHECK', commit_sha256=result['commit_sha256'], catalog_sha256=result['catalog_sha256']):
             require(consumer.restore_catalog()[0]==result['commit_sha256'],'finalization_head_changed')
             require(consumer.verified_execution(allow_missing=True) is None,'finalization_execution_changed')
+    if cycle is None and sql_clock:
+        # Reject inconsistent report clocks before publishing even one object.
+        audit_at=utc_now()
+        values={name:json.loads((reports/name).read_bytes())
+                for name in ('materialization-clock.json','macro-evaluation.json')
+                if (reports/name).is_file()}
+        _validate_consumption_clocks(dict(result,created_at=audit_at),consumer.catalog,
+                                     report,values,audit_at,keys,legacy=True)
     durable_reports={}
     with _history_phase('REPORT_PUBLICATION') as phase_counts:
         for path in sorted(reports.glob('*.json')):
