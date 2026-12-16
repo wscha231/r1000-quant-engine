@@ -44,7 +44,7 @@ class BridgeTests(unittest.TestCase):
         self.publish_reader()
 
     def publish_reader(self):
-        self.publication = self.lake.publish("fixture", {})
+        self.publication = self.lake.publish("fixture", dict(through="2026-11-06"))
         quality = source.encoded(dict(schema="long-history-quality-v1", eligible_for_selector=False,
                                      status="COLLECTED_NOT_PIT_CERTIFIED"))
         qsha = source.digest(quality)

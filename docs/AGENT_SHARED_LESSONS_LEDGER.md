@@ -13054,6 +13054,8 @@ price grid and cannot establish future suspensions.
   A partial study still needs the clock report alongside its quality report.
   Authenticate the later commit timestamp before SQL and publication as
   well as during readback. A future commit must leave zero report objects.
+  The A4 bridge also consumes the shared receipt validator. Its fixture
+  must carry the dated source window so head-change tests reach that gate.
 
 - SEC FSDS quarterly archives can include prior-quarter acceptance times
   and missing periods outside domestic 10-K/Q forms. Preserve both clocks,
