@@ -55,7 +55,7 @@ UNMETERED_DEBIT_ORIGINS = {
         parent_reservation_sha256="5ee5e7869fe3a97984f0718431b8ec46a433a38a25e36f655fac3427ef4af700",
         parent_checkpoint_sha256="afc20d7cc72a68777d90b71b28581efdd3e2ba5c2c209f9fc548fb0350cd7dfa",
         head_sha="97e5ec9b0af31c7005e234eac0b18676b55a3a08",
-        history_sha256="ef8039a726da3352c82bd64ac791f2dacf02b369b001a9be51f466ec44baafff",
+        history_sha256="c3749567cee7d8d89476d7208d3d4ac7c6e62090b82f4615d60579e43655b45c",
         refusals=(
             ("97e5ec9b0af31c7005e234eac0b18676b55a3a08", dict(
                 run_id=48814093482, job_id=150084997337, artifact_id=16538046189,
@@ -68,6 +68,10 @@ UNMETERED_DEBIT_ORIGINS = {
             ("cbf174cd954c056f40a229e27da6a06dcd8e4bc2", dict(
                 run_id=49630566741, job_id=152850207845, artifact_id=16922279961,
                 artifact_sha256="a1069e23b69e2825e3a945291ea79e72037571dbfd57b3925a8f94b23ce28acc",
+            )),
+            ("7d0b1ff1f81ca01b7067442244b77cb8e5d29988", dict(
+                run_id=49789720407, job_id=153393889864, artifact_id=16994198766,
+                artifact_sha256="fdffba35b56edf5bba93da3837e1d7e86989b227db789c49e59915ae363e0d98",
             )),
         ),
     ),
