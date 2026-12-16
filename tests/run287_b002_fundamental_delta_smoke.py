@@ -780,6 +780,35 @@ class NativeFinancialContextTests(unittest.TestCase):
             self.assertTrue(joined.iloc[1:3]["audit_status"].eq("CONFLICT").all())
             self.assertEqual(joined.iloc[3]["revenues"], 16)
 
+        from tempfile import TemporaryDirectory
+        from r1000_config import EngineConfig
+        # Replaying an already filled balance must not erase its flag.
+        other = pd.DataFrame(dict(cik="0000000002", period=pd.to_datetime(["2024-12-31", "2025-03-31"]),
+                                  accepted=pd.to_datetime(["2025-02-15", "2025-04-12"]),
+                                  assets=[55., np.nan], asof_quarter=["2025Q1", "2025Q2"]))
+        other = pipe.recompute_fund_panel_derived_columns(other, 2, 4)
+        panel = pd.concat([panel, other], ignore_index=True)
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            for refresh in (panel, panel.iloc[::-1], pd.DataFrame()):
+                with (
+                    patch.object(pipe, "build_companyfacts_panel_for_ciks", return_value=pd.DataFrame()),
+                    patch.object(pipe, "build_fund_panel_for_ciks", return_value=refresh),
+                    patch.object(pipe, "select_fund_panel_refresh_ciks", return_value=["0000000001"]),
+                ):
+                    returned = pipe.load_or_update_fund_panel(
+                        EngineConfig(), {"feature_store": root}, ["0000000001"])
+                for stored in (returned, pd.read_parquet(root / "fund_panel_latest.parquet")):
+                    self.assertEqual(len(stored), 5)
+                    filled = stored.loc[stored.cik.eq("0000000002")].sort_values("period").iloc[-1]
+                    self.assertEqual(filled["fund_balance_backfill_used"], 1)
+                    self.assertEqual(filled["assets"], 55)
+                    replay = pipe.asof_join_fundamentals(base, stored)
+                    self.assertEqual(replay.iloc[0]["revenues"], 10)
+                    self.assertTrue(replay.iloc[1:3]["revenues"].isna().all())
+                    self.assertTrue(replay.iloc[1:3]["audit_status"].eq("CONFLICT").all())
+                    self.assertEqual(replay.iloc[3]["revenues"], 16)
+
     def test_fsds_late_parent_revision_does_not_roll_monthly_period_back(self):
         import r1000_pipeline as pipe
         from types import SimpleNamespace

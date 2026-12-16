@@ -2895,6 +2895,11 @@ def build_companyfacts_panel_for_ciks(cfg: EngineConfig, paths: dict[str, Path],
     return pd.concat([output, missing[~missing["cik"].isin(output["cik"])]], ignore_index=True, sort=False)
 
 
+def _fsds_archive_rows(panel: pd.DataFrame) -> pd.Series:
+    quarter = panel.get("asof_quarter", pd.Series(None, index=panel.index, dtype=object))
+    return quarter.astype("string").str.fullmatch(r"[0-9]{4}Q[1-4]", na=False).astype(bool) & ~financial_native_mask(panel)
+
+
 def combine_fund_panels(primary: pd.DataFrame, secondary: pd.DataFrame) -> pd.DataFrame:
     if primary is None or primary.empty:
         return pd.DataFrame() if secondary is None else secondary.copy()
@@ -2929,6 +2934,9 @@ def combine_fund_panels(primary: pd.DataFrame, secondary: pd.DataFrame) -> pd.Da
     same_rank = combo["_source_rank"].eq(first.map(combo["_source_rank"]))
     retain = chosen & (named | same_rank) & combo["accepted"].notna()
     retain |= native & combo["accepted"].notna() & combo["period"].isna()
+    # A date label identifies an FSDS archive, not a separate feed.
+    archive = _fsds_archive_rows(combo)
+    retain |= archive & first.map(archive) & combo["accepted"].notna()
     # Select an entire source row, including its nulls and evidence. groupby.first
     # silently spliced a secondary value onto primary unit/accession metadata.
     grouped = combo.loc[winner | retain].copy()
@@ -7901,11 +7909,31 @@ def load_or_update_fund_panel(
             panel = combine_fund_panels(panel, yf_panel)
     if panel.empty:
         return panel
-    panel = recompute_fund_panel_derived_columns(
-        panel,
-        ffill_quarters=cfg.fund_ttm_ffill_quarters,
-        balance_ffill_quarters=cfg.fund_balance_ffill_quarters,
-    )
+    # Preserve the FSDS producer's per-release calculations. Deriving a
+    # filled balance twice loses the imputation flag and creates a false
+    # same-clock conflict against the next identical refresh.
+    archive = _fsds_archive_rows(panel)
+    status = panel.get("financial_context_status", pd.Series(None, index=panel.index, dtype=object))
+    audit = panel.get("audit_status", pd.Series(None, index=panel.index, dtype=object))
+    keep = archive & (status.eq("UNVERIFIED").fillna(False) | audit.notna())
+    history = panel.loc[keep].copy()
+    rest = panel.loc[~keep]
+    if not rest.empty:
+        rest = recompute_fund_panel_derived_columns(
+            rest, ffill_quarters=cfg.fund_ttm_ffill_quarters,
+            balance_ffill_quarters=cfg.fund_balance_ffill_quarters,
+        )
+    if history.empty:
+        panel = rest
+    else:
+        # Only byte-equivalent logical releases can collapse on refresh.
+        # Conflicting equal-clock versions are barriers, never tie-breaks.
+        for flag in ("fund_ttm_ready", "fund_ttm_ready_raw"):
+            if flag in history:
+                history[flag] = 0.0
+        history = _monthly_ttm_history(history).drop(columns="_ttm_segment")
+        history = history.drop_duplicates(["cik", "period", "accepted"])
+        panel = pd.concat([rest, history], ignore_index=True) if not rest.empty else history
     panel.to_parquet(latest_path, index=False)
     return panel
 

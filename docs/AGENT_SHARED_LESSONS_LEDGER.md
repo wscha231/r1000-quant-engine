@@ -10736,6 +10736,11 @@ Actual POSIX signal delivery and product CI remain future deployment checks.
   Skip unchanged replays. Separate a changed value's visibility clock
   from the original statement age, including the fallback age limit.
   Retain the clock of an isolated YTD filing until a usable parent arrives.
+  Verify monthly visibility after incremental merge, Parquet write and
+  reload. A second reduction by period alone erased both earlier releases
+  and intervening rejections even when the producer was correct. Reusing
+  a filled balance as a raw value can also clear its fill flag and turn
+  an identical refresh into a false conflict. Check the default policy.
 
 ## 2026-11-06 — Batch one verified Form345 generation into the existing review store
 
