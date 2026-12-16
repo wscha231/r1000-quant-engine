@@ -10729,6 +10729,10 @@ Actual POSIX signal delivery and product CI remain future deployment checks.
   Reject an unusable parent only for subtraction. Test direct quarter
   survival and monthly reads before, at and after a rejected amendment
   across submission archives. Preserve the rejection until a valid release.
+  Simultaneous submissions must agree independently of accession order.
+  Retain amendment status across the group before collapsing rows.
+  Replay the latest fiscal period at a late correction. Preserve direct
+  amounts and recompute dependent deltas with only parents then known.
 
 ## 2026-11-06 — Batch one verified Form345 generation into the existing review store
 

@@ -763,18 +763,60 @@ class NativeFinancialContextTests(unittest.TestCase):
         cfg = SimpleNamespace(fund_ttm_ffill_quarters=2, fund_balance_ffill_quarters=4)
         base = pd.DataFrame(dict(cik10="0000000001", rebalance_date=pd.to_datetime(
             ["2025-07-31", "2025-08-05", "2025-08-29", "2025-10-05"])))
-        for order in [(2, 3, 4), (4, 3, 2)]:
+        # Identical release timestamps must not inherit the form of
+        # whichever conflicting row happened to arrive first.
+        parts[5] = archive("d", "2025-08-05", [15])
+        parts[5][0]["form"] = "10-Q"
+        for order in [(2, 3, 4), (4, 3, 2), (2, 5, 3, 4), (4, 3, 5, 2)]:
             with (
                 patch.object(pipe, "quarter_list_last_n", return_value=[(2025, q) for q in order]),
                 patch.object(pipe, "download_fsds_zip", side_effect=lambda cfg, paths, y, q: q),
                 patch.object(pipe, "read_fsds_tables", side_effect=parts.get),
             ):
-                panel = pipe.build_fund_panel_for_ciks(cfg, {}, ["0000000001"], 3)
+                panel = pipe.build_fund_panel_for_ciks(cfg, {}, ["0000000001"], len(order))
             joined = pipe.asof_join_fundamentals(base, panel)
             self.assertEqual(joined.iloc[0]["revenues"], 10)
             self.assertTrue(joined.iloc[1:3]["revenues"].isna().all())
             self.assertTrue(joined.iloc[1:3]["audit_status"].eq("CONFLICT").all())
             self.assertEqual(joined.iloc[3]["revenues"], 16)
+
+    def test_fsds_late_parent_revision_does_not_roll_monthly_period_back(self):
+        import r1000_pipeline as pipe
+        from types import SimpleNamespace
+
+        cfg = SimpleNamespace(fund_ttm_ffill_quarters=0, fund_balance_ffill_quarters=0)
+        base = pd.DataFrame(dict(cik10="0000000001", rebalance_date=pd.to_datetime(
+            ["2025-07-31", "2025-08-29"])))
+        sub = pd.DataFrame([
+            dict(adsh=a, cik=1, period=period, fy=2025, fp=fp, accepted=clock,
+                 form="10-Q/A" if a == "c" else "10-Q", name="Test")
+            for a, period, fp, clock in [("a", 20250331, "Q1", "2025-04-05"),
+                                          ("b", 20250630, "Q2", "2025-07-15"),
+                                          ("c", 20250331, "Q1", "2025-08-05")]
+        ])
+        for duration in (1, 2):
+            for correction in ([13], [13, 14]):
+                num = pd.DataFrame([
+                    dict(adsh=a, tag="Revenues", ddate=20250630 if a == "b" else 20250331,
+                         qtrs=duration if a == "b" else 1, uom="USD", value=v)
+                    for a, v in [("a", 10), ("b", 30), *(("c", v) for v in correction)]
+                ])
+                with (
+                    patch.object(pipe, "quarter_list_last_n", return_value=[(2025, 3)]),
+                    patch.object(pipe, "download_fsds_zip", return_value=Path("unused.zip")),
+                    patch.object(pipe, "read_fsds_tables", return_value=(sub, num)),
+                ):
+                    panel = pipe.build_fund_panel_for_ciks(cfg, {}, ["0000000001"], 1)
+                joined = pipe.asof_join_fundamentals(base, panel)
+                self.assertTrue(joined.period.eq(pd.Timestamp("2025-06-30")).all())
+                if duration == 1:
+                    self.assertEqual(joined.revenues.tolist(), [30, 30])
+                else:
+                    self.assertEqual(joined.iloc[0]["revenues"], 20)
+                    if len(correction) == 1:
+                        self.assertEqual(joined.iloc[1]["revenues"], 17)
+                    else:
+                        self.assertTrue(pd.isna(joined.iloc[1]["revenues"]))
 
     def test_fsds_integer_report_dates_keep_filing_clock(self):
         import r1000_pipeline as pipe

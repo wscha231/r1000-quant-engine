@@ -6835,7 +6835,7 @@ def prep_num(num: pd.DataFrame) -> pd.DataFrame:
     return out
 
 
-def quarterly_flow_from_ytd(df: pd.DataFrame) -> pd.DataFrame:
+def quarterly_flow_from_ytd(df: pd.DataFrame, *, vintage=None) -> pd.DataFrame:
     """Subtract only a known, earlier cumulative period of the same concept."""
     d = df.copy()
     d["flow"] = d["value"].where(d["qtrs"].eq(1))
@@ -6853,7 +6853,7 @@ def quarterly_flow_from_ytd(df: pd.DataFrame) -> pd.DataFrame:
             parents = facts.loc[
                 facts["qtrs"].eq(row["qtrs"] - 1)
                 & facts["period"].lt(row["period"])
-                & facts["accepted"].le(row["accepted"])
+                & facts["accepted"].le(row["accepted"] if vintage is None else max(row["accepted"], vintage))
             ]
             if parents["period"].nunique() != 1:
                 continue
@@ -6875,15 +6875,57 @@ def _fsds_consistent(d: pd.DataFrame, amount: str) -> pd.DataFrame:
     key = ["cik", "period", "accepted", "tag"]
     grouped = d.groupby(key, sort=False)
     agree = grouped[amount].transform("nunique").eq(1) & grouped["uom"].transform("nunique").eq(1)
+    # A tie can span multiple accession numbers or archives. Reduce
+    # release evidence before selecting a representative physical row.
     resolved = d.copy()
+    resolved["_revision"] = grouped["_revision"].transform("any")
+    resolved["asof_quarter"] = grouped["asof_quarter"].transform("min")
     resolved[amount] = d[amount].where(agree & ~grouped["_ambiguous"].transform("any"))
     return resolved.drop_duplicates(key)
 
 
-def _fsds_release_panel(panel: pd.DataFrame, cfg: EngineConfig) -> pd.DataFrame:
+def _fsds_amount_panel(facts: pd.DataFrame, *, vintage=None) -> pd.DataFrame:
+    """Resolve each original filing using parents known at this vintage."""
+    bal = facts.loc[facts["tag"].isin(BAL_TAGS) & facts["qtrs"].eq(0)]
+    flow = facts.loc[facts["tag"].isin(FLOW_TAGS) & facts["qtrs"].isin([1, 2, 3, 4])]
+    bal = _fsds_consistent(bal, "value")
+    if not flow.empty:
+        flow = quarterly_flow_from_ytd(flow, vintage=vintage)
+        flow = _fsds_consistent(flow.loc[np.isfinite(flow["flow"]) | flow["_ambiguous"]], "flow")
+        flow = flow.assign(value=flow["flow"])
+    amounts = pd.concat([bal, flow], ignore_index=True)
+    if amounts.empty:
+        return pd.DataFrame()
+    clock = ["cik", "period", "accepted"]
+    amounts = amounts.sort_values(clock)
+    groups = amounts.groupby(clock, sort=False)
+    contributing = groups["value"].transform("count").gt(0)
+    # No usable amount from an initial filing is not a new observation.
+    # An explicit amendment with only rejected values must interrupt the
+    # monthly reader and its fallback chain at exactly this acceptance.
+    earlier = amounts.groupby(["cik", "period"])["accepted"].transform("min")
+    keep = contributing | amounts["_revision"] | amounts["accepted"].gt(earlier)
+    amounts = amounts.loc[keep].copy()
+    if amounts.empty:
+        return pd.DataFrame()
+    wide = amounts.pivot(index=clock, columns="tag", values="value").rename_axis(columns=None)
+    wide["asof_quarter"] = amounts.groupby(clock)["asof_quarter"].min()
+    empty = amounts.groupby(clock)["value"].count().eq(0)
+    if empty.any():
+        wide.loc[empty, "audit_status"] = "CONFLICT"
+    panel = wide.reset_index().rename(columns={v: k for k, v in FSDS_TAGS.items()})
+    return panel
+
+
+def _fsds_release_panel(facts: pd.DataFrame, cfg: EngineConfig) -> pd.DataFrame:
     """Keep pre-amendment results and compute a revision only at its clock."""
+    panel = _fsds_amount_panel(facts)
+    if panel.empty:
+        return panel
     panel = panel.sort_values(["cik", "accepted", "period"]).reset_index(drop=True)
-    amendments = panel.duplicated(["cik", "period"])
+    # A late first filing for an older period also changes the history.
+    amendments = panel.duplicated(["cik", "period"]) | panel["period"].lt(
+        panel.groupby("cik")["period"].cummax())
     changing = panel.loc[amendments, "cik"].unique()
 
     def derive(frame):
@@ -6896,14 +6938,29 @@ def _fsds_release_panel(panel: pd.DataFrame, cfg: EngineConfig) -> pd.DataFrame:
         return derive(panel)
     changed = panel["cik"].isin(changing)
     parts = [] if changed.all() else [derive(panel.loc[~changed])]
-    for _, group in panel.loc[changed].groupby("cik"):
+    for issuer, group in panel.loc[changed].groupby("cik"):
         lower = None
         for upper in [*group.loc[amendments.loc[group.index], "accepted"].unique(), None]:
             prefix = group if upper is None else group.loc[group["accepted"].lt(upper)]
             if not prefix.empty:
+                if lower is not None:
+                    # Rebuild dependent deltas at this cutoff. A correction
+                    # to an old quarter cannot replace the latest statement.
+                    items = facts.loc[facts["cik"].eq(issuer)]
+                    if upper is not None:
+                        items = items.loc[items["accepted"].lt(upper)]
+                    updated = _fsds_amount_panel(items, vintage=lower)
+                    keys = ["cik", "period", "accepted"]
+                    prefix = prefix[keys].merge(updated, on=keys, how="left", indicator=True)
+                    # A previously usable YTD-only row can lose its parent.
+                    lost = prefix.pop("_merge").eq("left_only")
+                    if lost.any():
+                        prefix.loc[lost, "audit_status"] = "CONFLICT"
                 result = derive(prefix.drop_duplicates("period", keep="last").copy())
                 if lower is not None:
-                    result = result.loc[result["accepted"].ge(lower)]
+                    current = result.loc[result["accepted"].le(lower), "period"].max()
+                    result = result.loc[result["accepted"].gt(lower) | result["period"].eq(current)].copy()
+                    result.loc[result["period"].eq(current), "accepted"] = lower
                 parts.append(result)
             lower = upper
     return pd.concat(parts, ignore_index=True).sort_values(
@@ -7608,34 +7665,8 @@ def build_fund_panel_for_ciks(
     # Submission archives are not fiscal calendars. Resolve across files
     # while preserving each acceptance, including a rejected amendment.
     facts = pd.concat(all_rows, ignore_index=True)
-    bal = facts.loc[facts["tag"].isin(BAL_TAGS) & facts["qtrs"].eq(0)]
-    flow = facts.loc[facts["tag"].isin(FLOW_TAGS) & facts["qtrs"].isin([1, 2, 3, 4])]
-    bal = _fsds_consistent(bal, "value")
-    if not flow.empty:
-        flow = quarterly_flow_from_ytd(flow)
-        flow = _fsds_consistent(flow.loc[np.isfinite(flow["flow"]) | flow["_ambiguous"]], "flow")
-        flow = flow.assign(value=flow["flow"])
-    amounts = pd.concat([bal, flow], ignore_index=True)
-    if amounts.empty:
-        return pd.DataFrame()
-    clock = ["cik", "period", "accepted"]
-    amounts = amounts.sort_values(clock)
-    groups = amounts.groupby(clock, sort=False)
-    contributing = groups["value"].transform("count").gt(0)
-    # No usable amount from an initial filing is not a new observation.
-    # An explicit amendment with only rejected values must interrupt the
-    # monthly reader and its fallback chain at exactly this acceptance.
-    keep = contributing | amounts["form"].str.endswith("/A")
-    amounts = amounts.loc[keep].copy()
-    if amounts.empty:
-        return pd.DataFrame()
-    wide = amounts.pivot(index=clock, columns="tag", values="value").rename_axis(columns=None)
-    wide["asof_quarter"] = amounts.groupby(clock)["asof_quarter"].min()
-    empty = amounts.groupby(clock)["value"].count().eq(0)
-    if empty.any():
-        wide.loc[empty, "audit_status"] = "CONFLICT"
-    panel = wide.reset_index().rename(columns={v: k for k, v in FSDS_TAGS.items()})
-    return _fsds_release_panel(panel, cfg)
+    facts["_revision"] = facts["form"].str.endswith("/A")
+    return _fsds_release_panel(facts, cfg)
 
 
 def build_yfinance_quarterly_panel(
