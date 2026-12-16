@@ -2333,6 +2333,393 @@ class NativeFinancialContextTests(unittest.TestCase):
             pd.testing.assert_frame_equal(*results)
         self.assertEqual(p.asof_join_fundamentals(ask, raw).op_income_ttm.tolist(), [12., 12., 16., 16.])
 
+    def test_annual_ttm_survives_repeated_direct_quarter(self):
+        from tempfile import TemporaryDirectory
+        import r1000_pipeline as p
+        from r1000_config import EngineConfig
+        cik = "0000000001"
+        facts = []
+        for i, (year, quarter, value) in enumerate([
+            (2024, 1, 10.), (2024, 2, 20.), (2024, 4, 100.), (2025, 1, 20.), (2025, 2, 25.)
+        ]):
+            annual = quarter == 4
+            q = pd.Period(f"{year}Q{quarter}", freq="Q")
+            facts.append(dict(start=f"{year}-01-01" if annual else str(q.start_time.date()),
+                              end=str(q.end_time.date()), val=value, fy=year,
+                              filed=str((q.end_time + pd.Timedelta(days=45 if annual else 15)).date()),
+                              form="10-K" if annual else "10-Q", fp="FY" if annual else f"Q{quarter}",
+                              accn=f"0000000001-25-{i+1:06d}"))
+        req = pd.DataFrame(dict(cik10=[cik], rebalance_date=[pd.Timestamp("2025-07-15")]))
+        with TemporaryDirectory() as tmp, patch.object(p, "companyfacts_bulk_sources", return_value=[]), \
+             patch.object(p, "panel_latest_flow_coverage", return_value=1.), \
+             patch.object(p, "select_fund_panel_refresh_ciks", return_value=[cik]), \
+             patch.object(p, "build_fund_panel_for_ciks", return_value=pd.DataFrame()):
+            path = Path(tmp) / "fund_panel_latest.parquet"
+            for batch in (facts, facts[-1:], facts[-1:], facts):
+                payload = {"facts": {"us-gaap": {"OperatingIncomeLoss": {"units": {"USD": batch}}}}}
+                with patch.object(p, "load_sec_companyfacts_json", return_value=payload):
+                    p.load_or_update_fund_panel(EngineConfig(), {"feature_store": path.parent}, [cik])
+                data = pd.read_parquet(path)
+                view = p.asof_join_fundamentals(req, data)
+                self.assertEqual(view.op_income.iat[0], 25.)
+                self.assertEqual(view.op_income_cum_value.iat[0], 45.)
+                self.assertEqual(view.op_income_ttm.iat[0], 115.)
+                self.assertEqual(view.op_income_ttm_cum_fallback_used.iat[0], 1.)
+            # A second, valid YTD observation for the same release must
+            # not veto the selected standalone quarter in the bridge.
+            mixed = path.parent / "mixed"
+            mixed.mkdir()
+            extra = [dict(facts[1], start="2024-01-01", val=30.),
+                     dict(facts[-1], start="2025-01-01", val=45.)]
+            payload = {"facts": {"us-gaap": {"OperatingIncomeLoss": {"units": {"USD": facts + extra}}}}}
+            with patch.object(p, "load_sec_companyfacts_json", return_value=payload):
+                p.load_or_update_fund_panel(EngineConfig(), {"feature_store": mixed}, [cik])
+            view = p.asof_join_fundamentals(req, pd.read_parquet(mixed / path.name))
+            self.assertEqual(view.op_income.iat[0], 25.)
+            self.assertEqual(view.op_income_cum_value.iat[0], 45.)
+            self.assertEqual(view.op_income_ttm.iat[0], 115.)
+            # Competing observed sums and changed raw proof still fail closed.
+            last = data.iloc[[-1]].copy()
+            for field, value in [("op_income_cum_value", 47.), ("op_income_fact_provenance", "[]")]:
+                changed = last.copy()
+                changed[field] = value
+                for frames in ((last, changed), (changed, last)):
+                    result = p.recompute_fund_panel_derived_columns(pd.concat(frames))
+                    self.assertEqual(result.audit_status.iat[0], "CONFLICT")
+                    self.assertTrue(pd.isna(result.op_income.iat[0]))
+            # A shortened refresh must not validate a corrupted auxiliary
+            # sum just because the direct statement itself is unchanged.
+            corrupted = data.copy()
+            corrupted.loc[corrupted.period.eq(pd.Timestamp("2025-06-30")), "op_income_cum_value"] = 95.
+            bad = path.parent / "bad"
+            bad.mkdir()
+            corrupted.to_parquet(bad / path.name, index=False)
+            for _ in range(2):
+                payload = {"facts": {"us-gaap": {"OperatingIncomeLoss": {"units": {"USD": facts[-1:]}}}}}
+                with patch.object(p, "load_sec_companyfacts_json", return_value=payload):
+                    p.load_or_update_fund_panel(EngineConfig(), {"feature_store": bad}, [cik])
+                view = p.asof_join_fundamentals(req, pd.read_parquet(bad / path.name))
+                self.assertEqual(view.op_income.iat[0], 25.)
+                self.assertEqual(view.op_income_ttm.iat[0], 115.)
+            changed = data.copy()
+            changed.loc[changed.period.eq(pd.Timestamp("2025-03-31")), "op_income_cum_value"] = 95.
+            repaired = p.recompute_fund_panel_derived_columns(changed)
+            view = p.asof_join_fundamentals(req, repaired)
+            self.assertEqual(view.op_income.iat[0], 25.)
+            self.assertEqual(view.op_income_cum_value.iat[0], 45.)
+            self.assertEqual(view.op_income_ttm.iat[0], 115.)
+            # Pre-audited parents are unavailable to later filings even
+            # when the cached raw statement still carries their amounts.
+            for status in ("NO_COMPONENT", "CONFLICT"):
+                audited = data.copy()
+                audited["audit_status"] = pd.Series(None, index=audited.index, dtype=object)
+                audited.loc[audited.period.eq(pd.Timestamp("2025-03-31")), "audit_status"] = status
+                flagged = p.recompute_fund_panel_derived_columns(audited)
+                view = p.asof_join_fundamentals(req, flagged)
+                self.assertEqual(view.op_income.iat[0], 25.)
+                self.assertTrue(pd.isna(view.op_income_cum_value.iat[0]))
+                self.assertTrue(pd.isna(view.op_income_ttm.iat[0]))
+            # A refused Q1 may not survive inside the Q2 cumulative proof.
+            for _ in range(2):
+                conflict = dict(facts[3], val=99.)
+                payload = {"facts": {"us-gaap": {"OperatingIncomeLoss": {"units": {"USD": [conflict]}}}}}
+                with patch.object(p, "load_sec_companyfacts_json", return_value=payload):
+                    p.load_or_update_fund_panel(EngineConfig(), {"feature_store": path.parent}, [cik])
+                data = pd.read_parquet(path)
+                view = p.asof_join_fundamentals(req, data)
+                self.assertEqual(view.op_income.iat[0], 25.)
+                self.assertTrue(pd.isna(view.op_income_cum_value.iat[0]))
+                self.assertTrue(pd.isna(view.op_income_ttm.iat[0]))
+            # Mirror case: Q2 reports only a YTD amount. Its standalone
+            # quarter is derived, and must survive Q2-only refreshes.
+            separate = path.parent / "cumulative"
+            separate.mkdir()
+            ytd = dict(facts[1], start="2024-01-01", val=30.)
+            for batch in ([facts[0], ytd], [ytd], [ytd]):
+                payload = {"facts": {"us-gaap": {"OperatingIncomeLoss": {"units": {"USD": batch}}}}}
+                with patch.object(p, "load_sec_companyfacts_json", return_value=payload):
+                    p.load_or_update_fund_panel(EngineConfig(), {"feature_store": separate}, [cik])
+                row = pd.read_parquet(separate / path.name).iloc[-1]
+                self.assertEqual(row.op_income, 20.)
+                self.assertEqual(row.op_income_cum_value, 30.)
+            # July retains the original Q2 standalone value. Recompute its
+            # difference for later totals once amended Q1 becomes visible.
+            later = [
+                dict(facts[0], filed="2024-08-14", val=15., accn="0000000001-24-000098"),
+                dict(facts[1], start="2024-07-01", end="2024-09-30", filed="2024-10-15",
+                     fp="Q3", val=30., accn="0000000001-24-000099"),
+                dict(facts[1], start="2024-10-01", end="2024-12-31", filed="2025-01-15",
+                     fp="Q4", val=40., accn="0000000001-25-000101"),
+                dict(facts[3], val=50.),
+            ]
+            payload = {"facts": {"us-gaap": {"OperatingIncomeLoss": {"units": {"USD": later}}}}}
+            with patch.object(p, "load_sec_companyfacts_json", return_value=payload):
+                p.load_or_update_fund_panel(EngineConfig(), {"feature_store": separate}, [cik])
+            cut = pd.DataFrame(dict(cik10=cik, rebalance_date=pd.to_datetime(
+                ["2024-07-15", "2025-01-15", "2025-04-15"])))
+            view = p.asof_join_fundamentals(cut, pd.read_parquet(separate / path.name))
+            self.assertEqual(view.op_income.iat[0], 20.)
+            self.assertEqual(view.op_income_ttm.tolist()[1:], [100., 135.])
+
+    def test_rebuild_complete_derivations_after_earlier_amendment(self):
+        from tempfile import TemporaryDirectory
+        import r1000_pipeline as p
+        from r1000_config import EngineConfig
+
+        cik = "0000000001"
+        facts = [dict(start=f"2024-0{1+3*i}-01", end=end, filed=filed, val=10. * (i+1),
+                      form="10-Q", fy=2024, fp=f"Q{i+1}", accn=f"0000000001-24-{i+1:06d}")
+                 for i, (end, filed) in enumerate([("2024-03-31", "2024-04-15"),
+                                                   ("2024-06-30", "2024-07-15"),
+                                                   ("2024-09-30", "2024-10-15")])]
+        amendment = dict(facts[0], filed="2024-08-15", val=15., accn="0000000001-24-000005")
+        req = pd.DataFrame(dict(cik10=cik, rebalance_date=pd.to_datetime(["2024-07-16", "2024-10-16"])))
+        with TemporaryDirectory() as tmp, patch.object(p, "companyfacts_bulk_sources", return_value=[]), \
+             patch.object(p, "panel_latest_flow_coverage", return_value=1.), \
+             patch.object(p, "select_fund_panel_refresh_ciks", return_value=[cik]), \
+             patch.object(p, "build_fund_panel_for_ciks", return_value=pd.DataFrame()):
+            def read(name, rows):
+                directory = Path(tmp) / name
+                directory.mkdir(exist_ok=True)
+                payload = {"facts": {"us-gaap": {"OperatingIncomeLoss": {"units": {"USD": rows}}}}}
+                with patch.object(p, "load_sec_companyfacts_json", return_value=payload):
+                    p.load_or_update_fund_panel(EngineConfig(), {"feature_store": directory}, [cik])
+                return pd.read_parquet(directory / "fund_panel_latest.parquet")
+
+            for mode, last, direct, total in (
+                ("quarter", facts[-1], 30., 65.),
+                ("ytd", dict(facts[-1], start="2024-01-01", val=90.), 55., 90.),
+            ):
+                initial = [*facts[:2], last]
+                revised = [*initial, amendment]
+                cache = read(mode, initial)
+                fresh = read(mode + "_fresh", revised)
+                self.assertEqual(cache.op_income_cum_value.iat[-1], 60. if mode == "quarter" else 90.)
+                self.assertEqual(cache.op_income.iat[-1], 30. if mode == "quarter" else 60.)
+                reverse = p.recompute_fund_panel_derived_columns(p.combine_fund_panels(cache, fresh))
+                cold = read(mode + "_reverse", list(reversed(revised)))
+                for data in (fresh, cold, reverse, read(mode, revised), read(mode, initial)):
+                    view = p.asof_join_fundamentals(req, data)
+                    self.assertEqual(view.op_income.tolist(), [20., direct])
+                    self.assertEqual(view.op_income_cum_value.tolist(), [30., total])
+                    proof = "op_income_" + ("cum" if mode == "quarter" else "flow") + "_provenance"
+                    self.assertEqual(data[proof].iat[-1], fresh[proof].iat[-1])
+                # A stale refresh cannot undo a refused parent. Nor can
+                # its non-null cached sum turn a descendant into a conflict.
+                rejected = read(mode, [dict(facts[0], val=99.)])
+                # The original Q1 is conflicted. The August amendment is
+                # still valid, so only July must lose its parent.
+                for data in (p.recompute_fund_panel_derived_columns(
+                        p.combine_fund_panels(cache, rejected)), read(mode, initial)):
+                    view = p.asof_join_fundamentals(req, data)
+                    self.assertEqual(view.op_income.tolist(), [20., direct])
+                    self.assertTrue(pd.isna(view.op_income_cum_value.iat[0]))
+                    self.assertEqual(view.op_income_cum_value.iat[1], total)
+                # Without an amendment the refusal must propagate to Q3.
+                read(mode + "_denied", initial)
+                denied = read(mode + "_denied", [dict(facts[0], val=99.)])
+                for data in (p.recompute_fund_panel_derived_columns(
+                        p.combine_fund_panels(cache, denied)), read(mode + "_denied", initial),
+                        read(mode + "_denied", initial)):
+                    view = p.asof_join_fundamentals(req, data)
+                    self.assertEqual(view.op_income.iat[0], 20.)
+                    self.assertTrue(pd.isna(view.op_income_cum_value.iat[0]))
+                    if mode == "quarter":
+                        self.assertEqual(view.op_income.iat[1], 30.)
+                        self.assertTrue(pd.isna(view.op_income_cum_value.iat[1]))
+                    else:
+                        self.assertTrue(pd.isna(view.op_income.iat[1]))
+                        self.assertEqual(view.op_income_cum_value.iat[1], 90.)
+                # Reject changes in a reported amount even with different parent histories.
+                changed = fresh.copy()
+                field = "op_income" if mode == "quarter" else "op_income_cum_value"
+                changed.loc[changed.period.eq(pd.Timestamp("2024-09-30")), field] += 1.
+                conflict = p.recompute_fund_panel_derived_columns(p.combine_fund_panels(cache, changed))
+                self.assertEqual(conflict.audit_status.iat[-1], "CONFLICT")
+
+    def test_same_companyfacts_release_after_shorter_refresh(self):
+        from tempfile import TemporaryDirectory
+        import r1000_pipeline as p
+        from r1000_config import EngineConfig
+        cfg = EngineConfig()
+        cik = "0000000001"
+        periods = pd.date_range("2024-03-31", periods=5, freq="QE-DEC")
+        facts = [dict(end=str(day.date()), filed=str((day + pd.Timedelta(days=10)).date()),
+                      val=100. + 10. * i, form="10-Q", fy=day.year, fp="Q1",
+                      accn=f"0000000001-25-{i+1:06d}") for i, day in enumerate(periods)]
+        def payload(rows):
+            stocks, flows = [], []
+            for row in rows:
+                end = pd.Timestamp(row["end"])
+                stocks.append(dict(row, fp=f"Q{end.quarter}"))
+                start = end.to_period("Q").start_time
+                flows.append(dict(stocks[-1], start=str(start.date()), val=20.))
+            return {"facts": {"us-gaap": {
+                "Assets": {"units": {"USD": stocks}},
+                "Liabilities": {"units": {"USD": [dict(r, val=40.) for r in stocks]}},
+                "OperatingIncomeLoss": {"units": {"USD": flows}},
+                "Revenues": {"units": {"USD": [dict(r, val=100.) for r in flows]}},
+                "CostOfRevenue": {"units": {"USD": [dict(r, val=40.) for r in flows]}},
+            }}}
+        req = pd.DataFrame(dict(cik10=cik, rebalance_date=pd.to_datetime(["2025-04-09", "2025-04-10"])))
+        with TemporaryDirectory() as tmp, patch.object(p, "companyfacts_bulk_sources", return_value=[]), \
+             patch.object(p, "panel_latest_flow_coverage", return_value=1.), \
+             patch.object(p, "select_fund_panel_refresh_ciks", return_value=[cik]), \
+             patch.object(p, "build_fund_panel_for_ciks", return_value=pd.DataFrame()):
+            path = Path(tmp) / "fund_panel_latest.parquet"
+            for rows in (facts, facts[-1:], facts[-1:], facts):
+                with patch.object(p, "load_sec_companyfacts_json", return_value=payload(rows)):
+                    p.load_or_update_fund_panel(cfg, {"feature_store": path.parent}, [cik])
+                view = p.asof_join_fundamentals(req, pd.read_parquet(path))
+                self.assertEqual(view.assets.tolist(), [130., 140.])
+                self.assertAlmostEqual(view.asset_growth_yoy.iat[-1], .4)
+                self.assertEqual(view.op_income_ttm.iat[-1], 80.)
+                self.assertAlmostEqual(view.roic_approx.iat[-1], 80. * .79 / 128.)
+                self.assertAlmostEqual(view.op_margin_ttm.iat[-1], .2)
+                self.assertEqual(view.gross_profit_ttm.iat[-1], 240.)
+            # A later amendment to the first quarter changes the refresh's
+            # available lag. It cannot change the April decision in cache.
+            revised = dict(facts[0], filed="2025-07-15", val=80., accn="0000000001-25-000099")
+            with patch.object(p, "load_sec_companyfacts_json", return_value=payload([revised, *facts[1:]])):
+                p.load_or_update_fund_panel(cfg, {"feature_store": path.parent}, [cik])
+            readback = pd.read_parquet(path)
+            self.assertTrue(readback.accepted.eq(pd.Timestamp("2025-07-15")).any())
+            view = p.asof_join_fundamentals(req, readback)
+            self.assertEqual(view.assets.tolist(), [130., 140.])
+            self.assertAlmostEqual(view.asset_growth_yoy.iat[-1], .4)
+            other = dict(facts[-1], val=141.)
+            with patch.object(p, "load_sec_companyfacts_json", return_value=payload([other])):
+                p.load_or_update_fund_panel(cfg, {"feature_store": path.parent}, [cik])
+            view = p.asof_join_fundamentals(req, pd.read_parquet(path))
+            self.assertEqual(view.assets.iat[0], 130.)
+            self.assertTrue(pd.isna(view.assets.iat[1]))
+            self.assertEqual(view.audit_status.iat[1], "CONFLICT")
+
+    def test_native_refresh_preserves_same_clock_conflict_and_prior_vintages(self):
+        from tempfile import TemporaryDirectory
+        import r1000_pipeline as p
+        from r1000_config import EngineConfig
+        cik = "0000000001"
+        days = pd.to_datetime(["2025-01-15", "2025-04-10", "2025-07-15"])
+        ask = pd.DataFrame(dict(cik10=cik, rebalance_date=days))
+        def record(i, value, axis="Consolidated"):
+            raw = pd.DataFrame([dict(cik=cik, accepted=days[i], field_name="assets",
+                period=pd.Timestamp("2025-03-31" if i else "2024-12-31"), value=value,
+                context_dimensions={"BusinessSegmentsAxis": axis})])
+            return p.pivot_companyfacts_fields(raw, "value").assign(
+                accepted=days[i], source="companyfacts", financial_metadata_version="native-unit-fiscal-v1")
+        prior, original, correction = record(0, 75.), record(1, 100.), record(2, 130.)
+        for variant, rejected in [(original, False), (record(1, 120.), True),
+                                  (record(1, 100., "Other"), True)]:
+            for cached, refreshed in [(original, variant), (variant, original)]:
+                with TemporaryDirectory() as tmp:
+                    path = Path(tmp) / "fund_panel_latest.parquet"
+                    pd.concat([prior, cached], ignore_index=True).to_parquet(path, index=False)
+                    with patch.object(p, "panel_latest_flow_coverage", return_value=1.), \
+                         patch.object(p, "select_fund_panel_refresh_ciks", return_value=[cik]), \
+                         patch.object(p, "build_companyfacts_panel_for_ciks", return_value=refreshed), \
+                         patch.object(p, "build_fund_panel_for_ciks", return_value=pd.DataFrame()):
+                        p.load_or_update_fund_panel(EngineConfig(), {"feature_store": path.parent}, [cik])
+                        before = p.asof_join_fundamentals(ask, pd.read_parquet(path))
+                        # Repeating a refresh now compares raw and derived
+                        # statements and can change the batch-local ordinal.
+                        with patch.object(p, "build_companyfacts_panel_for_ciks",
+                                          return_value=refreshed.assign(candidate_ordinal=7)):
+                            p.load_or_update_fund_panel(EngineConfig(), {"feature_store": path.parent}, [cik])
+                        again = p.asof_join_fundamentals(ask, pd.read_parquet(path))
+                        with patch.object(p, "build_companyfacts_panel_for_ciks", return_value=correction):
+                            p.load_or_update_fund_panel(EngineConfig(), {"feature_store": path.parent}, [cik])
+                        after = p.asof_join_fundamentals(ask, pd.read_parquet(path))
+                for view in (before, again, after):
+                    self.assertEqual(view.assets.iat[0], 75.)
+                    if rejected:
+                        self.assertTrue(pd.isna(view.assets.iat[1]))
+                        self.assertEqual(view.audit_status.iat[1], "CONFLICT")
+                    else:
+                        self.assertEqual(view.assets.iat[1], 100.)
+                self.assertEqual(after.assets.iat[2], 130.)
+
+    def test_partial_ytd_refresh_rebuilds_generated_gross_and_skips_instant_dates(self):
+        from r1000_config import EngineConfig
+        import r1000_pipeline as p
+        cik = "0000000001"
+        def fact(q, value):
+            return dict(start="2025-01-01", end=("2025-03-31" if q == 1 else "2025-06-30"),
+                        val=value, fy=2025, fp="Q" + str(q), form="10-Q",
+                        filed=("2025-04-10" if q == 1 else "2025-07-15"),
+                        accn=f"0000000001-25-00000{q}")
+        def build(index, instant):
+            facts = {name: {"units": {"USD": [fact(i, v[i - 1]) for i in index]}} for name, v in (
+                ("Revenues", (100., 250.)), ("CostOfRevenue", (40., 100.)),
+                ("OperatingIncomeLoss", (10., 30.)))}
+            doc = {"us-gaap": facts}
+            if instant:
+                shares = dict(fact(1, 123.), end="2025-04-30", filed="2025-05-01")
+                shares.pop("start")
+                doc["dei"] = {"EntityCommonStockSharesOutstanding": {"units": {"shares": [shares]}}}
+            with patch.object(p, "companyfacts_bulk_sources", return_value=[]), \
+                    patch.object(p, "load_sec_companyfacts_json", return_value={"facts": doc}):
+                return p.build_companyfacts_panel_for_ciks(EngineConfig(), {}, [cik])
+        complete, recent = build((1, 2), False), build((2,), False)
+        self.assertEqual(complete.gross_profit.iat[-1], 90.)
+        self.assertTrue(pd.isna(recent.gross_profit.iat[-1]))
+        for one, two in ((complete, recent), (recent, complete)):
+            result = p.recompute_fund_panel_derived_columns(p.combine_fund_panels(one, two))
+            self.assertEqual(result.revenues_cum_value.iat[-1], 250.)
+            self.assertEqual(result.gross_profit.iat[-1], 90.)
+        extra = build((1, 2), True)
+        self.assertEqual(len(extra), 3)
+        self.assertEqual(extra.shares.iat[1], 123.)
+        self.assertEqual(extra.op_income.iat[-1], 20.)
+        self.assertEqual(extra.gross_profit.iat[-1], 90.)
+
+    def test_undated_audit_survives_later_amendment(self):
+        import r1000_pipeline as p
+        base = dict(cik="0000000001", period="2024-12-31", accepted="2025-01-15", assets=75.,
+                    financial_metadata_version="native-unit-fiscal-v1", source="companyfacts")
+        inputs = [base, dict(base, period=None, accepted="2025-04-15", audit_status="CONFLICT"),
+                  dict(base, accepted="2025-07-15", assets=95.)]
+        request = pd.DataFrame(dict(cik10=[base["cik"]] * 3, rebalance_date=pd.to_datetime(
+            ["2025-02-01", "2025-05-01", "2025-08-01"])))
+        for seq in (inputs, inputs[::-1]):
+            hist = p.recompute_fund_panel_derived_columns(pd.DataFrame(seq))
+            view = p.asof_join_fundamentals(request, hist)
+            self.assertEqual(view.assets.iat[0], 75.)
+            self.assertEqual(view.audit_status.iat[1], "CONFLICT")
+            self.assertTrue(pd.isna(view.assets.iat[1]))
+            self.assertEqual(view.assets.iat[2], 95.)
+
+    def test_native_release_context_conflict_survives_recompute_and_readback(self):
+        import io
+        import r1000_pipeline as p
+        from r1000_features import recompute_fund_panel_derived_columns
+        day = pd.Timestamp("2025-04-10")
+        ask = pd.DataFrame(dict(cik10=["0000000001"], rebalance_date=[day]))
+        def statement(segment):
+            raw = pd.DataFrame([dict(cik="0000000001", period=pd.Timestamp("2025-03-31"),
+                accepted=day, field_name="assets", value=100.,
+                context_dimensions={"BusinessSegmentsAxis": segment})])
+            return p.pivot_companyfacts_fields(raw, "value").assign(
+                accepted=day, source="companyfacts", financial_metadata_version="native-unit-fiscal-v1")
+        first = statement("Consolidated")
+        for other, conflict in [(first, False), (statement("Other"), True),
+                                (first.assign(assets=200.), True)]:
+            pair = pd.concat([first, other], ignore_index=True)
+            for rows in (pair, pair.iloc[::-1]):
+                rebuilt = recompute_fund_panel_derived_columns(rows)
+                self.assertEqual(len(rebuilt), 1)
+                saved = pd.read_parquet(io.BytesIO(rebuilt.to_parquet(index=False)))
+                got = p.asof_join_fundamentals(ask, saved)
+                if conflict:
+                    self.assertEqual(rebuilt.audit_status.iat[0], "CONFLICT")
+                    self.assertTrue(pd.isna(rebuilt.assets.iat[0]))
+                    self.assertEqual(got.audit_status.iat[0], "CONFLICT")
+                    self.assertTrue(pd.isna(got.assets.iat[0]))
+                    self.assertEqual(got.fund_ttm_ready.iat[0], 0.)
+                else:
+                    self.assertEqual(got.assets.iat[0], 100.)
+                    self.assertEqual(got.assets_context_dimensions.iat[0], {"BusinessSegmentsAxis": "Consolidated"})
+
     def test_monthly_native_parquet_struct_duplicates_compare_by_content(self):
         import io
         import r1000_pipeline as p
@@ -2873,6 +3260,19 @@ class NativeFinancialContextTests(unittest.TestCase):
                     rows.append(self.row(**common, start=fy_start, value=cumulative,
                         duration_days=(period-fy_start).days+1, semantic_rank=0 if quarter == 4 else 1))
         panel = build_exact_fundamental_panel(select_accession_field_records(pd.DataFrame(rows)))
+        # Changing just the selected start must not promote an alternate
+        # YTD fact into the quarter or its descendants.
+        altered = panel.copy()
+        chosen = altered.index[altered.period.eq(pd.Timestamp("2026-06-30"))][0]
+        doc = json.loads(altered.at[chosen, "revenues_flow_provenance"])
+        doc["period_start"] = "2026-01-01"
+        altered.at[chosen, "revenues_flow_provenance"] = json.dumps(doc, sort_keys=True)
+        rejected = f.recompute_fund_panel_derived_columns(altered)
+        affected = rejected.loc[rejected.period.between("2026-06-30", "2026-09-30")]
+        self.assertTrue(pd.isna(affected.revenues.iat[0]))
+        self.assertTrue(affected.revenues_ttm.isna().all())
+        self.assertEqual(affected.revenues.iat[1], 240.)
+        self.assertEqual(panel.revenues_ttm.iloc[-3:-1].tolist(), [750., 790.])
         latest = panel.iloc[-1]
         self.assertAlmostEqual(latest["revenues_ttm"], 840.0)
         self.assertIsNotNone(f.native_financial_context(latest, "revenues_ttm"))

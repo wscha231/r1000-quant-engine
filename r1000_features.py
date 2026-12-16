@@ -36,7 +36,7 @@ import re
 import time
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Iterable, Optional
+from typing import Any, Iterable, Mapping, Optional
 
 import numpy as np
 import pandas as pd
@@ -1068,6 +1068,18 @@ def _native_margin_stability(frame: pd.DataFrame) -> pd.Series:
     return result
 
 
+def _native_flow_positions(frame: pd.DataFrame, field: str) -> pd.Series:
+    """Only this flow's reporting dates and explicit barriers are fiscal inputs."""
+    status = frame.get("audit_status", pd.Series(None, index=frame.index, dtype=object))
+    keep = status.notna() & ~status.isin(["RECONCILED"])
+    for suffix in ("", "_cum_value", "_start", "_fact_provenance", "_flow_provenance",
+                   "_cum_provenance", "_flow_missing_reason", "_cum_missing_reason"):
+        col = field + suffix
+        if col in frame:
+            keep |= frame[col].notna()
+    return keep
+
+
 def native_flow_ttm_context(group: pd.DataFrame, field_name: str) -> pd.DataFrame:
     """Return compatible native TTM values and persistent, field-bound lineage."""
     flow = pd.to_numeric(group[field_name], errors="coerce")
@@ -1118,7 +1130,7 @@ def native_flow_ttm_context(group: pd.DataFrame, field_name: str) -> pd.DataFram
                 "cumulative_proof": column("_cum_value_cum_provenance", "[]").loc[source]})
         result.loc[idx, "provenance"] = json.dumps(proofs, sort_keys=True, default=str)
         return True
-    indices = list(group.index)
+    indices = list(group.index[_native_flow_positions(group, field_name)])
     for pos, idx in enumerate(indices):
         window = indices[max(0, pos - 3):pos + 1]
         if len(window) == 4 and flow.loc[window].notna().all() and compatible(window):
@@ -3316,6 +3328,315 @@ def _cagr_from_lag(current: pd.Series, lag: pd.Series, actual_q: pd.Series,
     return cagr
 
 
+def _monthly_cell_key(value: object) -> object:
+    """Compare cached Parquet structs and lists without stringifying evidence."""
+    if isinstance(value, Mapping):
+        return ("mapping", frozenset((_monthly_cell_key(k), _monthly_cell_key(v))
+                                     for k, v in value.items()))
+    if isinstance(value, np.ndarray):
+        value = value.tolist()
+    if isinstance(value, (tuple, list)):
+        return ("sequence", tuple(_monthly_cell_key(item) for item in value))
+    if isinstance(value, np.generic):
+        value = value.item()
+    if pd.api.types.is_scalar(value) and pd.isna(value):
+        return ("null",)
+    try:
+        hash(value)
+    except TypeError:
+        # An unsupported payload must not certify two filings as identical.
+        return object()
+    return (type(value), value)
+
+
+def _fund_history_outputs() -> list[str]:
+    carry_cols = [
+        "revenues_ttm",
+        "gross_profit_ttm",
+        "op_income_ttm",
+        "net_income_ttm",
+        "ocf_ttm",
+        "capex_ttm",
+        "asset_growth_yoy",
+        "shares_yoy",
+        "sales_growth_yoy",
+        "sales_cagr_1y",
+        "sales_cagr_2y",
+        "sales_cagr_3y",
+        "sales_cagr_5y",
+        "sales_cagr_best",
+        "op_income_growth_yoy",
+        "op_income_cagr_1y",
+        "op_income_cagr_2y",
+        "op_income_cagr_3y",
+        "op_income_cagr_5y",
+        "op_income_cagr_best",
+        "ocf_growth_yoy",
+        "ocf_cagr_1y",
+        "ocf_cagr_2y",
+        "ocf_cagr_3y",
+        "ocf_cagr_5y",
+        "ocf_cagr_best",
+        "gp_to_assets_ttm",
+        "op_margin_ttm",
+        "margin_stability_8q",
+        "accruals_to_assets",
+        "debt_to_equity",
+        "roe_proxy",
+        "net_income_growth_yoy",
+        "net_income_cagr_1y",
+        "net_income_cagr_2y",
+        "net_income_cagr_3y",
+        "net_income_cagr_5y",
+        "net_income_cagr_best",
+        "roe_trend_4q",
+        "debt_to_equity_delta_4q",
+        "eps_ttm",
+        "eps_growth_yoy",
+        "eps_cagr_1y",
+        "eps_cagr_2y",
+        "eps_cagr_3y",
+        "eps_cagr_5y",
+        "eps_cagr_best",
+        "fcf_ttm",
+        "fcf_growth_yoy",
+        "fcf_cagr_1y",
+        "fcf_cagr_2y",
+        "fcf_cagr_3y",
+        "fcf_cagr_5y",
+        "fcf_cagr_best",
+        "fund_history_quarters_available",
+        # Turnaround / loss-to-profit inflection panel features (Phase 1.1+1.2)
+        "op_income_sign_flip_pos",
+        "ocf_sign_flip_pos",
+        "fcf_sign_flip_pos",
+        "ni_sign_flip_pos",
+        "gp_sign_flip_pos",
+        "op_income_loss_narrowing_4q",
+        "ocf_loss_narrowing_4q",
+        "fcf_loss_narrowing_4q",
+        "ni_loss_narrowing_4q",
+        "ocf_under_loss_growth",
+        "fcf_under_loss_growth",
+        "op_income_under_loss_growth",
+        "any_profit_sign_flip_pos",
+        # Phase 9 C3: user-facing alias + ROE sign-flip (PHASE9_C3_TURNAROUND_COLUMNS)
+        "profit_turn_positive_4q",
+        "cashflow_turn_positive_4q",
+        "roe_turn_positive_4q",
+        "any_profitability_turn_positive_4q",
+        "roe_sign_flip_pos",
+        # SAGE derived metrics
+        "fcf_margin",
+        "net_margin",
+        "gross_margin_ttm",
+        "rule_of_40",
+        "sbc_to_revenue",
+        "rd_intensity",
+        "roic_approx",
+        "interest_coverage",
+        "dilution_penalty",
+    ]
+    return carry_cols
+
+
+def _quarantine_native_parents(d: pd.DataFrame) -> pd.DataFrame:
+    """Withhold refused statements before they can feed any descendant."""
+    status = d.get("audit_status", pd.Series(None, index=d.index, dtype=object))
+    denied = status.notna() & ~status.isin(["RECONCILED"])
+    refused = (denied | (d["period"].isna() & d["accepted"].notna())
+               | d["period"].dt.tz_localize(None).gt(d["accepted"].dt.tz_localize(None)))
+    tied = d.duplicated(["cik", "accepted"], keep=False)
+    if tied.any():
+        # As in the monthly reader, comparative periods sharing a clock
+        # must agree on the audit disposition of the entire disclosure.
+        keys = [d["cik"], d["accepted"]]
+        refused |= status.map(_monthly_cell_key).groupby(
+            keys, dropna=False).transform("nunique", dropna=False).gt(1)
+        refused = refused.groupby(keys, dropna=False).transform("any")
+    if not refused.any():
+        return d
+    hold = {"cik", "accepted", "period", "financial_metadata_version", "source",
+            "financial_source", "fundamental_source", "audit_status", "candidate_ordinal",
+            "fundamental_missing_reason"}
+    for col in d.columns.difference(list(hold)):
+        if col.lstrip("_") != "financial_input_ordinal":
+            d[col] = d[col].mask(refused)
+    d["audit_status"] = status.astype(object).where(~refused | (denied & ~tied), "CONFLICT")
+    return d
+
+
+def _guard_native_restatements(d: pd.DataFrame) -> pd.DataFrame:
+    """Preserve a rejection before same-clock duplicates can collapse."""
+    key = ["cik", "period", "accepted"]
+    repeated = d.duplicated(key, keep=False)
+    if not repeated.any():
+        return d
+    # This path already runs separately per native feed. The temporary
+    # partition ordinal describes physical order, not filing identity.
+    if not d.index.is_unique:
+        d = d.reset_index(drop=True)
+        repeated = repeated.reset_index(drop=True)
+    order = [c for c in d if c.lstrip("_") == "financial_input_ordinal" or c == "candidate_ordinal"]
+    # Strip batch products before comparing inputs. A one-quarter refresh
+    # and a five-quarter cache can agree on every filing while only one
+    # has YoY growth. Never select either cached growth by physical order.
+    # Preserve reported amounts and the full native source/context bundle.
+    if "financial_context_status" in d:
+        calculated = repeated & d["financial_context_status"].eq("NATIVE_TYPED_NOT_SOURCE_ADMISSION")
+        if calculated.any():
+            # A calculated quarter's gross profit is another batch
+            # product. Preserve any directly reported gross-profit fact.
+            if "gross_profit" in d and "gross_profit_derivation" in d:
+                empty = pd.Series(None, index=d.index, dtype=object)
+                reported = ~d.get("gross_profit_fact_provenance", empty).map(_native_optional_text_absent)
+                generated = d["gross_profit_derivation"].eq("revenues_minus_cost_of_revenue")
+                absent = d["gross_profit"].isna() & d.get("gross_profit_missing_reason", empty).map(
+                    _native_optional_text_absent)
+                rebuild = calculated & ~reported & (generated | absent)
+                for suffix in ("", "_unit", "_financial_context", "_provenance",
+                               "_derivation", "_fact_status", "_missing_reason"):
+                    col = "gross_profit" + suffix
+                    if col in d:
+                        d[col] = d[col].mask(rebuild)
+            outputs = set(_fund_history_outputs()) | {
+                "op_margin_calc_ttm", "fund_ttm_cum_fallback_used", "fund_ttm_ready_raw",
+                "fund_ttm_ready", "fund_ttm_backfill_used", "fund_balance_backfill_used",
+            }
+            for field in ("revenues", "op_income", "net_income", "ocf", "capex",
+                          "cost_of_revenue", "gross_profit", "eps", "fcf"):
+                ttm = field + "_ttm"
+                # Only clear generated TTM fields. A direct TTM observation
+                # without its underlying quarterly inputs remains evidence.
+                parents = {"eps": ("net_income_ttm", "shares"),
+                           "fcf": ("ocf_ttm", "capex_ttm")}.get(field, (field,))
+                if not all(col in d for col in parents):
+                    outputs.discard(ttm)
+                    continue
+                outputs.add(ttm)
+            # A computed ratio is one bundle. Retaining its old lineage,
+            # units or refusal reason would recreate the same false conflict.
+            # Never discard raw *_fact_provenance, dimensions or accession.
+            outputs.update(c + "_" + suffix for c in tuple(outputs) for suffix in (
+                "missing_reason", "unit", "financial_context", "provenance",
+                "cum_fallback_used", "derivation", "status", "fact_status"))
+            for col in d.columns.intersection(list(outputs)):
+                d[col] = d[col].mask(calculated)
+    cols = [c for c in d if c not in key and c not in order]
+    payload = d.loc[repeated, cols].copy()
+    for col in payload.select_dtypes(include="object"):
+        payload[col] = payload[col].map(_monthly_cell_key)
+    counts = payload.groupby([d.loc[repeated, k] for k in key],
+                             dropna=False).transform("nunique", dropna=False)
+    # A reported quarter can carry a derived cumulative total, or the
+    # other way around. Compare original disclosures, including their
+    # units, intervals and proofs. Never arbitrate parent history here:
+    # discard the secondary bundle and rebuild from the merged vintage.
+    part = d.loc[repeated]
+    by = [part[k] for k in key]
+
+    def kind(value):
+        try:
+            doc = json.loads(value) if isinstance(value, str) else value
+            return doc.get("derivation") if isinstance(doc, dict) else None
+        except ValueError:
+            return None
+
+    for col in [c for c in counts if c.endswith("_cum_value")]:
+        field = col[:-len("_cum_value")]
+        raw = field + "_fact_provenance"
+        if raw not in d or field not in d:
+            continue
+        for side, value, direct, derivation in (
+            ("cum", col, field, "native_quarter_plus_prior_ytd"),
+            ("flow", field, col, "native_ytd_minus_prior_ytd"),
+        ):
+            prefix = field + "_" + side + "_"
+            proof, reason = prefix + "provenance", prefix + "missing_reason"
+            source = field + ("_flow_provenance" if side == "cum" else "_cum_provenance")
+            if not {proof, reason, source}.issubset(d):
+                continue
+            bundle = [value] + [base + "_" + side + "_" + suffix
+                                for base in (field, col)
+                                for suffix in ("start", "provenance", "missing_reason", "status")
+                                if base + "_" + side + "_" + suffix in counts]
+            changed = counts[bundle].gt(1).any(axis=1)
+            if not changed.any():
+                continue
+            derived = part[proof].map(kind).eq(derivation) & part[value].notna()
+            unavailable = part[value].isna() & part[reason].isin((
+                "missing_previous_fiscal_quarter", "missing_previous_cumulative",
+                "invalid_native_flow_parent", "future_ytd_parent", "incompatible_ytd_unit",
+                "incompatible_ytd_context_parent", "incompatible_ytd_native_scope",
+                "incompatible_ytd_fiscal_start", "noncontiguous_direct_quarter", "incompatible_fiscal_grid"))
+            # Two observed values under exactly the same lineage indicate
+            # corruption. A missing sum under a refused parent is not an
+            # observation. It remains unavailable unless the replay can
+            # actually establish the compatible, disclosed parent.
+            consistent = part[value].where(derived).groupby(
+                [*by, payload[proof]], dropna=False).transform("nunique").le(1)
+            safe = (part[direct].notna() & ~part[raw].map(_native_optional_text_absent)
+                    & part[source].map(kind).eq("native_period_selection")
+                    & (derived | unavailable) & consistent)
+            rebuild = changed & safe.groupby(by, dropna=False).transform("all")
+            if not rebuild.any():
+                continue
+            rows = rebuild.index[rebuild]
+            counts.loc[rows, bundle] = 1
+            for name in bundle:
+                if name.endswith("_missing_reason"):
+                    d.loc[rows, name] = "invalid_native_flow_parent"
+                elif name.endswith("_status"):
+                    d.loc[rows, name] = "UNKNOWN"
+                else:
+                    d.loc[rows, name] = np.nan
+    reject = repeated.copy()
+    reject.loc[repeated] = counts.gt(1).any(axis=1).to_numpy()
+    if reject.any():
+        hold = {*key, *order, "financial_metadata_version", "source", "financial_source",
+                "fundamental_source"}
+        for col in d.columns.difference(list(hold)):
+            d[col] = d[col].mask(reject)
+        d.loc[reject, "audit_status"] = "CONFLICT"
+        d.loc[reject, "fundamental_missing_reason"] = "conflicting_native_release"
+    return d
+
+
+def _native_release_history(d: pd.DataFrame) -> Optional[pd.DataFrame]:
+    """Derive each native vintage from its own available prefixes.
+
+    Replay an issuer only for an amendment or out-of-order release.
+    Each calculation sees just one version per available period.
+    """
+    dated = d.dropna(subset=["cik", "period", "accepted"]).reset_index(drop=True)
+    events = dated.sort_values(["cik", "accepted", "period"], kind="stable").drop_duplicates(
+        ["cik", "period", "accepted"], keep="last")
+    # A late first filing for an older period is also a boundary.
+    amendments = events.duplicated(["cik", "period"]) | events["period"].lt(
+        events.groupby("cik", sort=False)["period"].cummax())
+    if not amendments.any():
+        return None
+    changing = events.loc[amendments, "cik"].unique()
+    stable = d.loc[~d["cik"].isin(changing)]
+    parts = []
+    if not stable.empty:
+        parts.append(recompute_fund_panel_derived_columns(stable, 0, 0))
+    for _, history in events[events["cik"].isin(changing)].groupby("cik", sort=False):
+        clocks = history.loc[amendments.loc[history.index], "accepted"].unique()
+        lower = None
+        for upper in [*clocks, None]:
+            prefix = history if upper is None else history[history["accepted"].lt(upper)]
+            selected = prefix.drop_duplicates("period", keep="last")
+            # Compute the segment from just the rows known at its start.
+            derived = _derive_fund_history(selected.copy(), True, 0, 0, lower)
+            if lower is not None:
+                derived = derived[derived["accepted"].ge(lower)]
+            parts.append(derived)
+            lower = upper
+    return pd.concat(parts, ignore_index=True).sort_values(
+        ["cik", "accepted", "period"], kind="stable").reset_index(drop=True)
+
+
 def recompute_fund_panel_derived_columns(
     panel: pd.DataFrame,
     ffill_quarters: int = 2,
@@ -3346,6 +3667,163 @@ def recompute_fund_panel_derived_columns(
         d.loc[unknown_identity, "fundamental_missing_reason"] = "unknown_issuer_identity"
     d["period"] = pd.to_datetime(d["period"], errors="coerce")
     d["accepted"] = pd.to_datetime(d["accepted"], errors="coerce")
+    if typed_native:
+        d = _quarantine_native_parents(_guard_native_restatements(d))
+        # A clock-only rejection must remain observable at every later
+        # cutoff, but it has no fiscal position in a restatement replay.
+        barrier = d["accepted"].notna() & d["period"].isna()
+        if barrier.any():
+            if barrier.all():
+                return d.reset_index(drop=True)
+            dated = recompute_fund_panel_derived_columns(d.loc[~barrier], 0, 0)
+            return pd.concat([dated, d.loc[barrier]], ignore_index=True).sort_values(
+                ["cik", "accepted", "period"], kind="stable").reset_index(drop=True)
+        history = _native_release_history(d)
+        if history is not None:
+            return history
+    return _derive_fund_history(d, typed_native, ffill_quarters, balance_ffill_quarters)
+
+
+def _rebuild_native_flows(d: pd.DataFrame, field: str, vintage_start) -> None:
+    """Rebuild derived quarters and YTD totals using this vintage's parents."""
+    cumulative = field + "_cum_value"
+    if not {field + "_flow_provenance", field + "_cum_provenance",
+            field + "_fact_provenance", "quarter_index", cumulative}.issubset(d):
+        return
+
+    def document(value):
+        try:
+            return json.loads(value) if isinstance(value, str) else value
+        except ValueError:
+            return None
+
+    def selected_values(idx, proof, raw, side):
+        if (not isinstance(raw, list) or not isinstance(proof, dict)
+                or proof.get("derivation") != "native_period_selection"
+                or proof.get("parents") != [raw]
+                or str(d.at[idx, "period"])[:10] != proof.get("period_end")):
+            return []
+        # Derive the role from the selected filing interval, never from
+        # the nested proof alone. A valid alternative in the same document
+        # is not permission to turn a quarterly amount into a YTD amount.
+        def cell(suffix):
+            col = field + "_" + suffix
+            return d.at[idx, col] if col in d else None
+
+        start = pd.to_datetime(cell("start"), errors="coerce")
+        end = d.at[idx, "period"]
+        if (pd.isna(start) or pd.isna(end) or str(start)[:10] != proof.get("period_start")
+                or pd.to_datetime(cell(side + "_start"), errors="coerce") != start):
+            return []
+        days = (end.date() - start.date()).days + 1
+        quarter = safe_float(d.at[idx, "quarter_index"])
+        if side == "flow" and not (70 <= days <= 120):
+            return []
+        if side == "cum" and ((quarter == 1 and not 70 <= days <= 120)
+                              or (quarter in (2, 3) and days <= 120)):
+            return []
+        if quarter not in (1, 2, 3, 4):
+            return []
+        # The panel can carry two copies of the same selection. Refuse
+        # disagreement rather than choosing an arbitrary copy.
+        for suffix in ("start", side + "_start", side + "_provenance", "fact_provenance"):
+            mirror = "cum_value_" + suffix
+            if field + "_" + mirror in d and not _native_optional_text_absent(cell(mirror)):
+                left, right = cell(suffix), cell(mirror)
+                if suffix.endswith("provenance"):
+                    left, right = document(left), document(right)
+                if _monthly_cell_key(left) != _monthly_cell_key(right):
+                    return []
+        # A disclosure can carry competing durations, tags or units.
+        # Keep all alternatives in the original audit document.
+        unit = cell("unit")
+        tag = cell("source_tag")
+        if not isinstance(unit, str) or not isinstance(tag, str):
+            return []
+        return [safe_float(x.get("value")) for x in raw if isinstance(x, dict)
+                and str(x.get("start"))[:10] == proof.get("period_start")
+                and str(x.get("period"))[:10] == proof.get("period_end")
+                and x.get("unit") == unit and x.get("source_tag") == tag
+                and all(_native_optional_text_absent(cell(k)) or str(x.get(k)) == str(cell(k))
+                        for k in ("accession_number", "source_namespace"))
+                and ("cik" not in x or str(x["cik"]).zfill(10) == str(d.at[idx, "cik"]).zfill(10))]
+
+    # Even a Q1 or annual cumulative amount can come from a cache.
+    # Re-read each reported operand from its selected source interval
+    # before processing any generated chain. Do not fill refused values.
+    for side, target in (("cum", cumulative), ("flow", field)):
+        tag = field + "_" + side + "_"
+        proofs = d[tag + "provenance"].map(document)
+        direct = proofs.map(lambda doc: isinstance(doc, dict) and doc.get("derivation") == "native_period_selection")
+        for idx in d.index[direct & d[target].notna()]:
+            proof = proofs.at[idx]
+            raw = document(d.at[idx, field + "_fact_provenance"])
+            amounts = selected_values(idx, proof, raw, side)
+            if amounts and np.isfinite(amounts[0]) and all(n == amounts[0] for n in amounts):
+                d.at[idx, target] = amounts[0]
+            else:
+                d.at[idx, target] = np.nan
+
+    # The outer join can insert a shares-only date between filings.
+    positions = d.index[_native_flow_positions(d, field)]
+    previous_position = dict(zip(positions[1:], positions[:-1]))
+    # Sorted within a single feed. Never carry a sum across a refused
+    # parent, or reuse a quarterly difference computed before an amendment.
+    one_day = pd.Timedelta(days=1)
+    missing = {"missing_previous_fiscal_quarter", "missing_previous_cumulative",
+               "invalid_native_flow_parent", "future_ytd_parent"}
+    for side, target, direct, rule in (
+        ("cum", cumulative, field, "native_quarter_plus_prior_ytd"),
+        ("flow", field, cumulative, "native_ytd_minus_prior_ytd"),
+    ):
+        tag = field + "_" + side + "_"
+        derived = d[tag + "provenance"].map(document).map(
+            lambda doc: isinstance(doc, dict) and doc.get("derivation") == rule)
+        if tag + "missing_reason" in d:
+            derived |= d[tag + "missing_reason"].isin(missing) & d[target].isna()
+        for idx in d.index[derived]:
+            row = d.loc[idx]
+            original = document(row.get(field + ("_flow_provenance" if side == "cum" else "_cum_provenance")))
+            raw = document(row.get(field + "_fact_provenance"))
+            prior = d.loc[previous_position[idx]] if idx in previous_position else None
+            amount = safe_float(row[direct])
+            selected = selected_values(idx, original, raw, "flow" if side == "cum" else "cum")
+            cutoff = row["accepted"] if vintage_start is None else max(row["accepted"], vintage_start)
+            ok = (prior is not None and pd.notna(row["cik"]) and pd.notna(prior["cik"])
+                  and row["cik"] == prior["cik"] and (pd.isna(prior.get("audit_status")) or prior.get("audit_status") == "RECONCILED")
+                  and prior["accepted"] <= cutoff
+                  and 70 <= (row["period"] - prior["period"]).days <= 120
+                  and safe_float(prior["quarter_index"]) + 1 == safe_float(row["quarter_index"])
+                  and bool(selected) and all(x == amount for x in selected)
+                  and isinstance(row.get(field + "_unit"), str)
+                  and row[field + "_unit"] == prior.get(field + "_unit")
+                  and isinstance(row.get(field + "_context_parent"), str)
+                  and row[field + "_context_parent"] == prior.get(field + "_context_parent")
+                  and native_financial_contexts_match(
+                      [native_financial_context(x, field) for x in (prior, row)], period_mode="scope"))
+            if ok:
+                prior_proof = document(prior.get(field + "_cum_provenance"))
+                previous = safe_float(prior[cumulative])
+                value = previous + amount if side == "cum" else amount - previous
+                start = prior.get(field + "_cum_start") if side == "cum" else prior["period"] + one_day
+                expected = prior["period"] + one_day if side == "cum" else prior.get(field + "_cum_start")
+                ok = (isinstance(prior_proof, dict) and pd.notna(start) and pd.notna(expected)
+                      and row.get(field + "_start") == expected and np.isfinite(value))
+            if not ok and pd.isna(row[target]):
+                continue  # retain why a short input had no parent
+            d.at[idx, target] = value if ok else np.nan
+            for prefix in (field, cumulative):
+                name = prefix + "_" + side + "_"
+                d.at[idx, name + "missing_reason"] = "" if ok else "invalid_native_flow_parent"
+                d.at[idx, name + "status"] = "OBSERVED_OR_COMPATIBLE_DERIVED" if ok else "UNKNOWN"
+                if ok:
+                    d.at[idx, name + "start"] = start
+                    d.at[idx, name + "provenance"] = json.dumps(
+                        {"derivation": rule, "parents": [original, prior_proof]}, sort_keys=True)
+
+
+def _derive_fund_history(d: pd.DataFrame, typed_native: bool,
+                         ffill_quarters: int, balance_ffill_quarters: int, vintage_start=None) -> pd.DataFrame:
     def same_units(*fields: str) -> pd.Series:
         units = pd.concat([d.get(f"{f}_unit", pd.Series(None, index=d.index, dtype=object)) for f in fields], axis=1)
         compatible = pd.Series([native_financial_contexts_match([native_financial_context(row, field) for field in fields])
@@ -3397,6 +3875,8 @@ def recompute_fund_panel_derived_columns(
     flow_ttm_fallback_cols = []
     for c in ["revenues", "cost_of_revenue", "gross_profit", "op_income", "net_income", "ocf", "capex"]:
         if c in d.columns:
+            if typed_native:
+                _rebuild_native_flows(d, c, vintage_start)
             ttm_parts = []
             fallback_parts = []
             for _, g in d.groupby("cik", sort=False):
@@ -3817,93 +4297,7 @@ def recompute_fund_panel_derived_columns(
         d["dilution_penalty"] = shares_yoy_col.clip(-0.05, 0.30)
 
     ttm_ready_cols = ["revenues_ttm", "net_income_ttm", "op_margin_ttm"]
-    carry_cols = [
-        "revenues_ttm",
-        "gross_profit_ttm",
-        "op_income_ttm",
-        "net_income_ttm",
-        "ocf_ttm",
-        "capex_ttm",
-        "asset_growth_yoy",
-        "shares_yoy",
-        "sales_growth_yoy",
-        "sales_cagr_1y",
-        "sales_cagr_2y",
-        "sales_cagr_3y",
-        "sales_cagr_5y",
-        "sales_cagr_best",
-        "op_income_growth_yoy",
-        "op_income_cagr_1y",
-        "op_income_cagr_2y",
-        "op_income_cagr_3y",
-        "op_income_cagr_5y",
-        "op_income_cagr_best",
-        "ocf_growth_yoy",
-        "ocf_cagr_1y",
-        "ocf_cagr_2y",
-        "ocf_cagr_3y",
-        "ocf_cagr_5y",
-        "ocf_cagr_best",
-        "gp_to_assets_ttm",
-        "op_margin_ttm",
-        "margin_stability_8q",
-        "accruals_to_assets",
-        "debt_to_equity",
-        "roe_proxy",
-        "net_income_growth_yoy",
-        "net_income_cagr_1y",
-        "net_income_cagr_2y",
-        "net_income_cagr_3y",
-        "net_income_cagr_5y",
-        "net_income_cagr_best",
-        "roe_trend_4q",
-        "debt_to_equity_delta_4q",
-        "eps_ttm",
-        "eps_growth_yoy",
-        "eps_cagr_1y",
-        "eps_cagr_2y",
-        "eps_cagr_3y",
-        "eps_cagr_5y",
-        "eps_cagr_best",
-        "fcf_ttm",
-        "fcf_growth_yoy",
-        "fcf_cagr_1y",
-        "fcf_cagr_2y",
-        "fcf_cagr_3y",
-        "fcf_cagr_5y",
-        "fcf_cagr_best",
-        "fund_history_quarters_available",
-        # Turnaround / loss-to-profit inflection panel features (Phase 1.1+1.2)
-        "op_income_sign_flip_pos",
-        "ocf_sign_flip_pos",
-        "fcf_sign_flip_pos",
-        "ni_sign_flip_pos",
-        "gp_sign_flip_pos",
-        "op_income_loss_narrowing_4q",
-        "ocf_loss_narrowing_4q",
-        "fcf_loss_narrowing_4q",
-        "ni_loss_narrowing_4q",
-        "ocf_under_loss_growth",
-        "fcf_under_loss_growth",
-        "op_income_under_loss_growth",
-        "any_profit_sign_flip_pos",
-        # Phase 9 C3: user-facing alias + ROE sign-flip (PHASE9_C3_TURNAROUND_COLUMNS)
-        "profit_turn_positive_4q",
-        "cashflow_turn_positive_4q",
-        "roe_turn_positive_4q",
-        "any_profitability_turn_positive_4q",
-        "roe_sign_flip_pos",
-        # SAGE derived metrics
-        "fcf_margin",
-        "net_margin",
-        "gross_margin_ttm",
-        "rule_of_40",
-        "sbc_to_revenue",
-        "rd_intensity",
-        "roic_approx",
-        "interest_coverage",
-        "dilution_penalty",
-    ]
+    carry_cols = _fund_history_outputs()
     for c in set(ttm_ready_cols + carry_cols):
         if c not in d.columns:
             d[c] = np.nan
