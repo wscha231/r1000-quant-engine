@@ -642,6 +642,8 @@ class ManagedCloseTests(unittest.TestCase):
 
         f.sign_fixture, f.account = sign_fixture, account
         sign_fixture()
+        if "history_sha256" in origin:
+            f.debit_origins[target_session]["history_sha256"] = renewal["parent_reservations_sha256"]
         return f
 
     def test_unmetered_full_debit_preserves_parent_and_only_adds_one_child_slot(self):
@@ -715,25 +717,50 @@ class ManagedCloseTests(unittest.TestCase):
                     with self.assertRaisesRegex(close.Refused, "^MANAGED_OWNER_SCOPE$"):
                         f.account()
 
-    def test_unmetered_two_refusals_cannot_be_omitted_reordered_or_mixed(self):
+    def test_unmetered_three_refusals_cannot_be_omitted_reordered_or_mixed(self):
         f = self.unmetered_debit_fixture("2026-12-10")
-        first, second = f.debits
+        first, second, third = f.debits
         renewal = f.child["budget_renewal"]
+        invalid_proofs = (
+            first,
+            [first, second],
+            [first, third, second],
+            [first, second, second],
+            [first, second, dict(third, artifact_id=second["artifact_id"])],
+        )
         with patch.dict(close.UNMETERED_DEBIT_ORIGINS, f.debit_origins):
-            for invalid in ([first], first, [second, first], [first, first],
-                            [first, dict(second, artifact_id=first["artifact_id"])]):
+            for invalid in invalid_proofs:
                 with self.subTest(invalid=invalid), patch.dict(renewal, post_parent_unmetered_debit=invalid):
                     with self.assertRaisesRegex(close.Refused, "^MANAGED_BUDGET_RENEWAL_UNMETERED_DEBIT$"):
                         f.account()
-            with patch.dict(f.archives, {second["artifact_id"]: f.archives[first["artifact_id"]]}):
+            with patch.dict(f.archives, {third["artifact_id"]: f.archives[second["artifact_id"]]}):
                 with self.assertRaisesRegex(close.Refused, "^A1_CLOSE_METER_HASH$"):
                     f.account()
-            first_run, second_run = f.refusals
-            overlapped = dict(second_run, created_at=first_run["created_at"])
-            f.history.update(workflow_runs=[f.run, first_run, overlapped], total_count=3)
-            f.sign_fixture()
-            with self.assertRaisesRegex(close.Refused, "^MANAGED_BUDGET_RENEWAL_ACCOUNTING$"):
-                f.account()
+
+            first_run, second_run, third_run = f.refusals
+            premature = dict(third_run, created_at="2026-12-10T14:55:00Z",
+                             updated_at="2026-12-10T15:00:00Z")
+            overlapping = dict(third_run, created_at=second_run["created_at"])
+            for misplaced in (premature, overlapping):
+                with self.subTest(created_at=misplaced["created_at"]):
+                    f.history.update(workflow_runs=[f.run, first_run, second_run, misplaced], total_count=4)
+                    f.sign_fixture()
+                    with self.assertRaisesRegex(close.Refused, "^MANAGED_BUDGET_RENEWAL_ACCOUNTING$"):
+                        f.account()
+
+    def test_unmetered_pinned_history_rejects_changed_clock_after_resigning(self):
+        session = "2026-12-10"
+        f = self.unmetered_debit_fixture(session)
+        origin = f.debit_origins[session]
+        last = f.refusals[-1]
+        with patch.dict(close.UNMETERED_DEBIT_ORIGINS, f.debit_origins):
+            f.account()
+            with patch.dict(last, updated_at="2026-12-10T16:51:37Z"):
+                f.sign_fixture()
+                self.assertNotEqual(f.child["budget_renewal"]["parent_reservations_sha256"],
+                                    origin["history_sha256"])
+                with self.assertRaisesRegex(close.Refused, "^MANAGED_BUDGET_RENEWAL_ACCOUNTING$"):
+                    f.account()
 
     def test_renewal_through_native_complete_parent_owner_meter_and_lifecycle(self):
         f = self.renewal_complete_fixture()
