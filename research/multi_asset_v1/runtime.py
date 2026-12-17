@@ -9,7 +9,7 @@ from .contracts import (ContractError, ER_HORIZONS, HORIZONS, day, digest, ident
                         load_json, metadata, number, pinned, registry_rows, require, stamp, unique)
 from .prices import BASE_RS_WEIGHTS, admit_prices, cross_section, grid, one_asset
 from .decisions import (COMPONENTS, STOCK_COMPARISON_START, classify, evaluation, event_memory, lookthrough, propose,
-                        stock_decision_scope, stock_research_profile, stock_er_suffix)
+                        stock_decision_scope, stock_research_profile, stock_er_suffix, alpha_cash_selection_shadow)
 from .fundamentals import receipt_blockers
 
 
@@ -416,6 +416,17 @@ def run(payload, registry, policy, *, artifact_resolver=None, review_root=None, 
         except (ContractError,KeyError,ValueError,TypeError) as exc:
             stock_scope=dict(status="BLOCKED",reason=str(exc),asset_ids=[],records=[],
                              full_roster_count=len(rows),global_ranking_certified=False)
+    # Compute before proposal mutation. Shadow only; preserve canonical decisions.
+    alpha_cash_shadow = None
+    if stock_mode and policy["stock_cash_research"].get("alpha_cash_shadow") is True:
+        try:
+            alpha_cash_shadow = alpha_cash_selection_shadow(
+                rows, assets, {aid:r["weight"] for aid,r in positions.items()}, events, cutoff, policy,
+                (payload.get("risk") or {}).get("stock_cash_allocation",{}).get("decision_asset_ids"),
+                global_ranking_ready=global_ranking_ready)
+        except (ContractError, KeyError, ValueError, TypeError) as exc:
+            alpha_cash_shadow = dict(status="BLOCKED", reason=str(exc), ranked_asset_ids=None,
+                accepted_target=False, orders_generated=False)
     proposal={"status":"BLOCKED","reasons":["missing_reviewed_risk_packet"],"proposed_weights":None,"orders_generated":False}
     if payload.get("risk") is not None:
         try:
@@ -547,6 +558,8 @@ def run(payload, registry, policy, *, artifact_resolver=None, review_root=None, 
             "incremental_recompute_asset_ids":sorted({a for e in events for a in e["affected_asset_ids"]}),
             "historical_replay":historical_readiness(payload),"orders_generated":False,
             "accepted_target_written":False,"production_activation_allowed":False}
+    if alpha_cash_shadow is not None:
+        result["alpha_cash_selection_research"] = alpha_cash_shadow
     if price_admission is not None:
         bound_assets={aid for aid,_ in price_admission.asset_sha256s}
         result["retained_price_research"]=dict(

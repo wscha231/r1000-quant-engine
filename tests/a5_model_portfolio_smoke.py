@@ -1272,4 +1272,174 @@ class ModelTests(unittest.TestCase):
         for first,second in zip(ending,ending[1:]):self.assertGreater(first,second)
 
 
+
+class AlphaCashSelectionResearch(unittest.TestCase):
+    """Opt-in research comparison; synthetic fixtures never issue ER approval."""
+
+    def inputs(self, *, session63=False):
+        if session63:
+            return ModelTests('runTest').stock63_inputs()
+        from tests.multi_asset_leadership_smoke import StockCashResearch
+        owner=StockCashResearch('runTest')
+        p,r,policy=owner.inputs()
+        return p,r,policy,owner.memory
+
+    def invoke(self,p,r,policy,memory):
+        return runtime.run(p,r,policy,artifact_resolver=memory)
+
+    def canonical_fields(self,result,policy):
+        value=copy.deepcopy(result)
+        result_hash=value.pop('result_sha256')
+        self.assertEqual(result_hash,digest(value))
+        self.assertEqual(value.pop('policy_sha256'),digest(policy))
+        self.assertEqual(value['stock_research']['comparison_plan']['shared'].pop('policy_sha256'),
+                         digest(policy))
+        value.pop('alpha_cash_selection_research',None)
+        return value
+
+    def test_alpha_cash_default_deterministic_full_result_and_no_mutation(self):
+        p,r,policy,memory=self.inputs()
+        original=copy.deepcopy((p,r,policy))
+        first=self.invoke(p,r,policy,memory)
+        second=self.invoke(p,r,policy,memory)
+        self.assertEqual(digest(first),digest(second))
+        self.assertEqual((p,r,policy),original)
+        self.assertNotIn('alpha_cash_selection_research',first)
+        disabled=copy.deepcopy(policy)
+        disabled['stock_cash_research']['alpha_cash_shadow']=False
+        off=self.invoke(p,r,disabled,memory)
+        self.assertNotIn('alpha_cash_selection_research',off)
+        # An explicit policy flag changes the policy hash, not decisions.
+        self.assertEqual(self.canonical_fields(first,policy),self.canonical_fields(off,disabled))
+
+    def test_alpha_cash_only_adds_shadow_and_declared_hash_changes(self):
+        p,r,policy,memory=self.inputs()
+        baseline=self.invoke(p,r,policy,memory)
+        flagged=copy.deepcopy(policy)
+        flagged['stock_cash_research']['alpha_cash_shadow']=True
+        before=copy.deepcopy((p,r,flagged))
+        out=self.invoke(p,r,flagged,memory)
+        shadow=out['alpha_cash_selection_research']
+        self.assertGreater(shadow['admitted_score_count'],0)
+        self.assertFalse(shadow['canonical_rank_changed'])
+        self.assertFalse(shadow['formal_er_created'])
+        self.assertFalse(shadow['accepted_target'])
+        self.assertFalse(shadow['orders_generated'])
+        self.assertEqual(self.canonical_fields(baseline,policy),self.canonical_fields(out,flagged))
+        self.assertEqual((p,r,flagged),before)
+
+    def test_alpha_cash_missing_or_unreviewed_er_never_supplies_global_rank(self):
+        for mode in ('missing','changed'):
+            with self.subTest(mode=mode):
+                p,r,policy,memory=self.inputs()
+                policy['stock_cash_research']['alpha_cash_shadow']=True
+                if mode=='missing':
+                    p['evaluations'].pop()
+                else:
+                    p['evaluations'][0]['signal_confidence']=.01
+                out=self.invoke(p,r,policy,memory)
+                shadow=out['alpha_cash_selection_research']
+                self.assertEqual(shadow['status'],'SHADOW_QUEUE_ONLY')
+                self.assertIsNone(shadow['ranked_asset_ids'])
+                self.assertIsNone(shadow['scores'])
+                self.assertEqual(out['proposal']['status'],'BLOCKED')
+
+    def test_alpha_cash_63_session_original_cannot_use_12_month_substitute(self):
+        p,r,policy,memory=self.inputs(session63=True)
+        policy['stock_cash_research']['alpha_cash_shadow']=True
+        out=self.invoke(p,r,policy,memory)
+        self.assertEqual(out['alpha_cash_selection_research']['horizon'],'63s')
+        self.assertEqual(out['allocation_horizon'],'63_NYSE_SESSIONS')
+        er=p['evaluations'][0]
+        er.pop('expected_return_63s')
+        er['expected_return_12m']=.06
+        policy['reviewed_pins']['evaluation'].append(digest(er))
+        refused=self.invoke(p,r,policy,memory)
+        self.assertIsNone(refused['alpha_cash_selection_research']['ranked_asset_ids'])
+        self.assertEqual(refused['proposal']['status'],'BLOCKED')
+
+    def test_alpha_cash_optin_requires_boolean_true(self):
+        p,r,policy,memory=self.inputs()
+        baseline=self.invoke(p,r,policy,memory)
+        expected=self.canonical_fields(baseline,policy)
+        for value in (False,1,'true','false',{},[]):
+            with self.subTest(value=value):
+                candidate=copy.deepcopy(policy)
+                candidate['stock_cash_research']['alpha_cash_shadow']=value
+                out=self.invoke(p,r,candidate,memory)
+                self.assertNotIn('alpha_cash_selection_research',out)
+                self.assertEqual(self.canonical_fields(out,candidate),expected)
+
+    def test_alpha_cash_score_excludes_drawdown_and_preserves_negative_alpha(self):
+        from research.multi_asset_v1.contracts import ContractError
+        from research.multi_asset_v1.decisions import alpha_only_research_score
+        row=dict(asset_id='US:TEST',portfolio_status='CANDIDATE',
+            data_quality='PRICE_OBSERVED_RESEARCH_ONLY',evaluation_sha256='a'*64,
+            net_of_costs=True,expected_alpha_63s=.30,expected_return_63s=.35,
+            signal_confidence=.8,thesis_confidence=.9,expected_drawdown=.60)
+        score=alpha_only_research_score(row,'63s')
+        row['expected_drawdown']=.01
+        self.assertEqual(alpha_only_research_score(row,'63s'),score)
+        row.update(expected_alpha_63s=-.30,signal_confidence=.01)
+        self.assertEqual(alpha_only_research_score(row,'63s'),-.30)
+        with self.assertRaises(ContractError):alpha_only_research_score(row,'252s')
+        row['net_of_costs']=False
+        with self.assertRaises(ContractError):alpha_only_research_score(row,'63s')
+
+    def test_alpha_cash_queue_preserves_held_event_unknown_and_full_roster(self):
+        from research.multi_asset_v1.decisions import alpha_cash_selection_shadow,stock_decision_scope
+        _,_,policy,_=self.inputs(session63=True)
+        rows=[];assets={}
+        for i in range(45):
+            aid='US:S%03d'%i
+            rows.append(dict(asset_id=aid,portfolio_status='CANDIDATE',
+                data_quality='PRICE_OBSERVED_RESEARCH_ONLY',evaluation_sha256=digest({'fixture':i}),
+                net_of_costs=True,expected_alpha_63s=.01+i*.001,expected_return_63s=.03+i*.001,
+                signal_confidence=.8,thesis_confidence=.9,expected_drawdown=.20,
+                risk_adjusted_expected_alpha=(.01+i*.001)/.20,discovery_rank=i+1,blockers=[]))
+            assets[aid]={'asset_class':'US_EQUITY'}
+        # Strong alpha but large downside must enter only the alternate queue.
+        rows[1].update(expected_alpha_63s=.06,expected_return_63s=.08,expected_drawdown=.95,
+                       risk_adjusted_expected_alpha=.06/.95)
+        rows[-1].update(evaluation_sha256=None,expected_return_63s=None,
+                        risk_adjusted_expected_alpha=None,blockers=['MISSING_ORIGINAL_ER'])
+        rows.append(dict(asset_id='US:UNKNOWN',data_quality='BLOCKED',portfolio_status='BLOCKED',
+                         evaluation_sha256=None,blockers=['UNMAPPED_SECURITY_IDENTITY']))
+        held={'US:S000':.1}
+        events=[dict(confirmed=True,materiality=.9,affected_asset_ids=['US:S044'])]
+        declared=['US:UNKNOWN']
+        before=copy.deepcopy((rows,assets,held,events,declared))
+        baseline=stock_decision_scope(rows,assets,held,events,CUTOFF,policy,declared)
+        explicit=stock_decision_scope(rows,assets,held,events,CUTOFF,policy,declared,
+                                      score_field='risk_adjusted_expected_alpha')
+        self.assertEqual(digest(baseline),digest(explicit))
+        self.assertNotIn('US:S001',{r['asset_id'] for r in baseline['records']})
+        shadow=alpha_cash_selection_shadow(rows,assets,held,events,CUTOFF,policy,declared,
+                                           global_ranking_ready=False)
+        queue=shadow['queue'];by_id={row['asset_id']:row for row in queue['records']}
+        self.assertEqual(queue['full_roster_count'],baseline['full_roster_count'])
+        self.assertEqual(queue['full_roster_count'],46)
+        self.assertEqual(queue['unknown_roster_count'],baseline['unknown_roster_count'])
+        self.assertEqual(queue['decision_asset_ids'],declared)
+        self.assertIn('TOP40',by_id['US:S001']['reasons'])
+        self.assertIn('HELD',by_id['US:S000']['reasons'])
+        self.assertIn('IMPORTANT_EVENT',by_id['US:S044']['reasons'])
+        self.assertEqual(by_id['US:S044']['status'],'UNKNOWN')
+        self.assertEqual(by_id['US:UNKNOWN']['status'],'UNKNOWN')
+        self.assertIsNone(shadow['ranked_asset_ids'])
+        self.assertIsNone(shadow['scores'])
+        self.assertEqual((rows,assets,held,events,declared),before)
+
+    def test_alpha_cash_policy_change_requires_new_current_a3_review(self):
+        owner=ModelTests('runTest')
+        original,case,_,code=owner.baseline_originals()
+        self.addCleanup(owner.doCleanups)
+        # Existing full original graph is bound before this proposed policy flag.
+        original.policy['stock_cash_research']['alpha_cash_shadow']=True
+        out=runtime.run(original.p,original.r,original.policy,
+            artifact_resolver=original.memory(),review_root=case.root,code_sha=code)
+        self.assertEqual(out['proposal']['status'],'BLOCKED')
+        self.assertIsNone(out['alpha_cash_selection_research']['ranked_asset_ids'])
+        self.assertEqual(out['a3_reference_coverage']['current_review']['status'],'BLOCKED')
+
 if __name__=="__main__":unittest.main()
