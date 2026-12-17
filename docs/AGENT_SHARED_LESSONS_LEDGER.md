@@ -13272,3 +13272,14 @@ round-trip precision for the as-traded path.
   one-run window. Check the full workflow inventory from the proposed start
   alongside the journal before approval and dispatch. Keep a full debit for
   each verified unmetered failure. [December 16 run](https://github.com/wscha231/r1000-quant-engine/actions/runs/49789720407)
+
+### 2026-12-17 KST — Reconcile recurring delayed December 10 refusals
+
+- NYSE December 10 recovery. Scheduled attempt 49990549378/1 registered at
+  15:16 KST in the proposed one-slot window. Its pinned result-only ZIP
+  (SHA-256 `3f1d0531f33b86a1b756b0b1caec40757af4c52b0762fb7084391066d4b45c2b`)
+  records `MANAGED_WINDOW` without a meter. Recheck the full hosted census,
+  preserve the reviewed parent and five-run prefix, and require each newly
+  signed refusal to prove its protected producer, job and original archive.
+  Carry one full reservation per refusal. Keep the one-child limit, manual
+  event and clock checks. [Hosted refusal](https://github.com/wscha231/r1000-quant-engine/actions/runs/49990549378)

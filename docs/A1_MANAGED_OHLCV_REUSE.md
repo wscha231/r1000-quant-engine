@@ -861,18 +861,24 @@ from the same parent, a changed artifact, a refund or an extra debit all
 block this path. The failed run retains its original result alongside the
 separate accounting debit.
 
-The December 10 continuation requires the exact 12/09 parent 48783988268/1
-and an ordered list of four records in `post_parent_unmetered_debit`. Bind
-48814093482/1, 48988412679/1, 49630566741/1 and 49789720407/1 to their
-respective hosted jobs, producer SHAs and result-only artifacts 16538046189,
-16622024746, 16922279961 and 16994198766. Verify each archived
-`MANAGED_WINDOW` result independently.
-The verifier pins the five-run history SHA-256
-`c3749567cee7d8d89476d7208d3d4ac7c6e62090b82f4615d60579e43655b45c`.
-The opening usage includes one full debit for each refusal and the parent's
-full reservation. The child still adds a single unchanged allowance under
-a new immutable OWNER grant. The December 8 continuation keeps its
-single-object encoding.
+The December 10 continuation requires the exact 12/09 parent 48783988268/1.
+The ordered `post_parent_unmetered_debit` list begins with 48814093482/1,
+48988412679/1, 49630566741/1 and 49789720407/1, each bound to its reviewed
+producer, hosted job and result-only artifact. The five-run prefix retains
+SHA-256 `c3749567cee7d8d89476d7208d3d4ac7c6e62090b82f4615d60579e43655b45c`.
+
+For any additional refusal, the same list appends its unique run, job and
+artifact IDs and ZIP SHA-256, in observed creation order. Each must be a
+completed attempt-1 failure of the scheduled managed job after the prior run
+finished. Its producer must be on the protected master history and its
+workflow and worker Git blobs must match the reviewed #928 implementation.
+Verify each hosted checkout, failure and upload step and the original
+single-member `MANAGED_WINDOW` result. The first example is run 49990549378/1,
+job 154092883853, artifact 17086996754. Include every run in the newly signed
+history digest and reserve the full parent allowance once per refusal.
+Missing, changed, rerun or overlapping history still blocks. The child adds
+one unchanged reservation under a fresh immutable OWNER grant. The December
+8 continuation keeps its single-object encoding.
 
 Check the live workflow inventory twice, before signing and immediately before
 dispatch. Query the same workflow and creation-time boundary as `run_history`.
