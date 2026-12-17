@@ -56,6 +56,11 @@ UNMETERED_DEBIT_ORIGINS = {
         parent_checkpoint_sha256="afc20d7cc72a68777d90b71b28581efdd3e2ba5c2c209f9fc548fb0350cd7dfa",
         head_sha="97e5ec9b0af31c7005e234eac0b18676b55a3a08",
         history_sha256="c3749567cee7d8d89476d7208d3d4ac7c6e62090b82f4615d60579e43655b45c",
+        # Exact #928 workflow and worker that report MANAGED_WINDOW before capture.
+        repeatable_producer_blobs={
+            ".github/workflows/free_data_daily_update.yml": "f6f55e0eada372f9acbe1c6b49f376593ab0e541",
+            "tools/alpaca_sip_managed_refresh.py": "acf3cee0e25db0cf33d4f3381b1c9952fb1928ab",
+        },
         refusals=(
             ("97e5ec9b0af31c7005e234eac0b18676b55a3a08", dict(
                 run_id=48814093482, job_id=150084997337, artifact_id=16538046189,
@@ -509,8 +514,12 @@ def validate_unmetered_debit(renewal, spec):
     require(origin is not None, reason)
     expected = [proof for _, proof in origin["refusals"]]
     debit = renewal["post_parent_unmetered_debit"]
-    require(debit == (expected[0] if len(expected) == 1 else expected)
-            and renewal["parent_control_sha256"] == origin["parent_control_sha256"]
+    if "repeatable_producer_blobs" in origin:
+        require(isinstance(debit, list) and len(debit) < 100
+                and debit[:len(expected)] == expected, reason)
+    else:
+        require(debit == (expected[0] if len(expected) == 1 else expected), reason)
+    require(renewal["parent_control_sha256"] == origin["parent_control_sha256"]
             and spec["parent_reservation"]["sha256"] == origin["parent_reservation_sha256"]
             and spec["parent_checkpoint"]["sha256"] == origin["parent_checkpoint_sha256"], reason)
     return debit if isinstance(debit, list) else [debit]
@@ -522,10 +531,13 @@ def renewal_history_sha256(runs):
     return managed.sha(rows)
 
 
-def verify_unmetered_debit_history(chronological, original, parent_run_id, origin):
+def verify_unmetered_debit_history(chronological, original, parent_run_id, origin, *, additional=()):
     reason = "MANAGED_BUDGET_RENEWAL_ACCOUNTING"
     refusals = origin["refusals"]
-    require(len(chronological) == 1 + len(refusals) and original["max_runs"] == 1
+    fixed_count = len(refusals)
+    proofs = [proof for _, proof in refusals] + list(additional)
+    require((not additional or "repeatable_producer_blobs" in origin)
+            and len(chronological) == 1 + len(proofs) and original["max_runs"] == 1
             and parent_run_id == origin["parent_run_id"]
             and all(isinstance(run.get(k), str) for run in chronological for k in ("created_at", "updated_at")),
             reason)
@@ -537,15 +549,34 @@ def verify_unmetered_debit_history(chronological, original, parent_run_id, origi
             < parent_expires, reason)
     previous_end = parent_expires
     verified = []
-    for run, (head, proof) in zip(chronological[1:], refusals, strict=True):
+    for index, (run, proof) in enumerate(zip(chronological[1:], proofs, strict=True)):
         require(run["id"] == proof["run_id"] and run["event"] == "schedule"
-                and run["conclusion"] == "failure" and run["head_sha"] == head
+                and run["conclusion"] == "failure"
+                and (index >= fixed_count or run["head_sha"] == refusals[index][0])
                 and previous_end <= utc(run["created_at"]) <= utc(run["updated_at"]), reason)
         previous_end = utc(run["updated_at"])
         verified.append((run, proof))
     if "history_sha256" in origin:
-        require(renewal_history_sha256(chronological) == origin["history_sha256"], reason)
+        require(renewal_history_sha256(chronological[:1 + fixed_count]) == origin["history_sha256"], reason)
     return verified
+
+
+def verify_repeated_refusal_producers(gh, verified, blobs):
+    reason = "MANAGED_BUDGET_RENEWAL_REFUSAL_PRODUCER"
+    branch = gh(f"{REPO}/branches/master")
+    current = branch.get("commit", {}).get("sha")
+    require(branch.get("protected") is True
+            and isinstance(current, str) and GIT_SHA.fullmatch(current), reason)
+    heads = [run.get("head_sha") for run, _ in verified]
+    require(all(isinstance(head, str) and GIT_SHA.fullmatch(head) for head in heads), reason)
+    for head in sorted(set(heads)):
+        compare = gh(f"{REPO}/compare/{head}...{current}?per_page=1")
+        require(compare.get("status") in {"identical", "ahead"}
+                and compare.get("merge_base_commit", {}).get("sha") == head, reason)
+        for path, expected in blobs.items():
+            item = gh(f"{REPO}/contents/{path}?ref={head}")
+            require(item.get("type") == "file" and item.get("path") == path
+                    and item.get("sha") == expected, reason)
 
 
 def continuation_accounting(control, original, gh, parent_run_id, *, now=None, read_artifact=None):
@@ -579,11 +610,16 @@ def continuation_accounting(control, original, gh, parent_run_id, *, now=None, r
     chronological = sorted(prior, key=lambda run: (run["created_at"], run["id"]))
     reserved_count = len(prior)
     unmetered_runs = []
+    repeated_refusals = []
     if debit is not None:
         require(read_artifact is not None, "MANAGED_BUDGET_RENEWAL_ACCOUNTING")
         target = control["reviewed_close_continuation"]["target_session"]
+        origin = UNMETERED_DEBIT_ORIGINS[target]
+        fixed_count = len(origin["refusals"])
+        proofs = debit if isinstance(debit, list) else [debit]
         unmetered_runs = verify_unmetered_debit_history(
-            chronological, original, parent_run_id, UNMETERED_DEBIT_ORIGINS[target])
+            chronological, original, parent_run_id, origin, additional=proofs[fixed_count:])
+        repeated_refusals = unmetered_runs[fixed_count:]
         reserved_count = 1
     elif refusal is None:
         require(chronological[-1]["id"] == parent_run_id, "MANAGED_BUDGET_RENEWAL_ACCOUNTING")
@@ -631,6 +667,8 @@ def continuation_accounting(control, original, gh, parent_run_id, *, now=None, r
     if followups is not None:
         verify_scheduled_refusal(gh, window, followups["window_refusal"], read_artifact, rejection="MANAGED_WINDOW")
         verify_lifecycle_only_skip(gh, lifecycle, followups["lifecycle_only"], read_artifact)
+    if repeated_refusals:
+        verify_repeated_refusal_producers(gh, repeated_refusals, origin["repeatable_producer_blobs"])
     for run, debit_proof in unmetered_runs:
         verify_scheduled_refusal(gh, run, debit_proof, read_artifact, rejection="MANAGED_WINDOW")
 
