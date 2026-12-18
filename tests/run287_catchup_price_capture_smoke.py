@@ -329,9 +329,13 @@ def test_split_conversion_rejects_ambiguous_sessions() -> None:
         return normalize_download_frame(frame, "AAA", "AAA", paper_split_basis=True)
 
     days = ["2026-11-19", "2026-11-20"]
-    for ambiguous in ("2026-11-20 12:00", "2026-11-20", "bad-date", None):
+    for ambiguous in (
+        pd.Timestamp("2026-11-20 12:00"), "2026-11-20", "bad-date", None,
+        20261120, 20261120.0, "20261120", "2026-11", "today",
+    ):
         assert sample(days + [ambiguous], [0, 8, 8]).empty
     assert sample(days, [0, float("nan")]).empty
+    assert not sample(pd.to_datetime(days).tz_localize("America/New_York"), [0, 8]).empty
     for ratio in (8.0, 0.125):
         bars = sample(days, [0, ratio])
         assert bars["Close"].tolist() == [100 * ratio, 100]
