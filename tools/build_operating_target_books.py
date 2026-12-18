@@ -8,7 +8,9 @@ normally the latest available close across target tickers.
 from __future__ import annotations
 
 import argparse
+import io
 import json
+import math
 import sys
 from datetime import datetime, timezone
 from pathlib import Path
@@ -20,6 +22,7 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
+from tools.run_broker_ledger_replay import CASH_TICKERS
 from tools.run_weekly_evaluation import load_price_series
 
 
@@ -266,7 +269,7 @@ def fill_latest_concentrated_filter_metadata(
     if portfolio != "concentrated" or latest_rows.empty:
         return latest_rows
     out = latest_rows.copy()
-    selected_names = int(out["ticker"].map(clean_ticker).replace("", pd.NA).nunique())
+    selected_names = len(set(out["ticker"].map(clean_ticker)) - CASH_TICKERS - {""})
     if selected_names > 3:
         raise ValueError(
             "latest concentrated target exceeds registered N=3 contract: "
@@ -296,6 +299,75 @@ def add_missing_columns(frame: pd.DataFrame, columns: list[str]) -> pd.DataFrame
     return out[columns].copy()
 
 
+def original_signal_day(latest: pd.DataFrame) -> pd.Timestamp | None:
+    """Require one original selection date for every positive-weight row."""
+    if latest.empty:
+        return None
+    # An appended book may itself become the next input. Never substitute
+    # the valuation date, a feature timestamp or a scheduled rebalance.
+    day = None
+    for field in ("operating_signal_source_date", "rebalance_date"):
+        if field not in latest:
+            continue
+        dates = pd.to_datetime(latest[field], format="%Y-%m-%d", errors="coerce")
+        if dates.isna().any() or dates.nunique() != 1:
+            return None
+        value = pd.Timestamp(dates.iloc[0]).normalize()
+        if day is not None and value != day:
+            return None
+        day = value
+    return day
+
+
+def has_session_close(price_cache: Path, ticker: str, day: pd.Timestamp) -> bool:
+    px = load_price_series(price_cache, ticker)
+    if px.empty or "close" not in px:
+        return False
+    close = px.loc[px.index.normalize() == day, "close"]
+    return len(close) == 1 and math.isfinite(close.iloc[0]) and close.iloc[0] > 0
+
+
+def bootstrap_agrees(book: pd.DataFrame, selected: pd.DataFrame, portfolio: str, day: str) -> bool:
+    # Run the actual selection and cash normalization on the serialized input.
+    # A later filter can discard a holding even with identical raw weights.
+    from tools.run_account_order_preview import normalize_target
+
+    parsed = pd.read_csv(io.StringIO(book.to_csv(index=False)), low_memory=False)
+    actual = normalize_target(parsed, portfolio, day)
+    stocks = actual[~actual["ticker"].isin(CASH_TICKERS)].rename(columns={"target_weight": "weight"})
+    intended = selected[~selected["ticker"].isin(CASH_TICKERS)]
+    cash = float(actual.loc[actual["ticker"].isin(CASH_TICKERS), "target_weight"].sum())
+    reserve = 1.0 - float(intended["weight"].sum())
+    return (
+        matches_selection(stocks, intended)
+        and float(selected["weight"].sum()) <= 1.0 + 1e-9
+        and math.isclose(cash, reserve, rel_tol=0, abs_tol=1e-9)
+    )
+
+
+def consistent_weights(rows: pd.DataFrame) -> bool:
+    # The account preview prefers target_weight, while the book uses weight.
+    if rows.empty or "weight" not in rows:
+        return False
+    weights = pd.to_numeric(rows["weight"], errors="coerce")
+    target = pd.to_numeric(rows.get("target_weight", weights), errors="coerce")
+    return all(
+        math.isfinite(a) and a >= 0 and math.isclose(a, b, rel_tol=0, abs_tol=1e-12)
+        for a, b in zip(weights, target)
+    )
+
+
+def matches_selection(current: pd.DataFrame, latest: pd.DataFrame) -> bool:
+    def weights(rows: pd.DataFrame) -> dict[str, float]:
+        return rows.groupby("ticker")["weight"].sum().to_dict()
+
+    actual, expected = weights(current), weights(latest)
+    return actual.keys() == expected.keys() and all(
+        math.isclose(value, expected[key], rel_tol=0, abs_tol=1e-12)
+        for key, value in actual.items()
+    )
+
+
 def build_book(
     *,
     portfolio: str,
@@ -305,8 +377,9 @@ def build_book(
     max_signal_date: str | None = None,
 ) -> tuple[pd.DataFrame, dict[str, Any]]:
     history = read_csv(history_path)
-    latest = normalize_latest_target(read_csv(latest_target_path), portfolio)
-    latest_target_date = latest_date_from_columns(latest, ["rebalance_date", "feature_date", "as_of_date", "last_trade_date"])
+    raw_latest = read_csv(latest_target_path)
+    latest = normalize_latest_target(raw_latest, portfolio)
+    latest_target_date = original_signal_day(latest)
     latest, sec_metadata = attach_sec_evidence_features(
         latest_target_path.parent,
         latest,
@@ -331,7 +404,8 @@ def build_book(
         history["operating_decision_semantics"] = history.get("operating_decision_semantics", "historical_research_target_book")
     if "operating_appended" not in history.columns:
         history["operating_appended"] = False
-    if "operating_signal_source_date" not in history.columns:
+    has_history_source = "operating_signal_source_date" in history.columns
+    if not has_history_source:
         history["operating_signal_source_date"] = ""
     if "operating_latest_price_date" not in history.columns:
         history["operating_latest_price_date"] = ""
@@ -342,13 +416,17 @@ def build_book(
     # Do not use recommended_next_run_date here. It is a future scheduling hint,
     # not an observable signal date. Operating books must be dated to a price
     # close or an already-known feature/rebalance/as-of date.
-    observed_price_close = latest_price_close_date(price_cache, latest["ticker"].astype(str).tolist()) if not latest.empty else None
+    securities = sorted(set(latest["ticker"]) - CASH_TICKERS) if not latest.empty else []
+    observed_price_close = latest_price_close_date(price_cache, securities) if securities else None
     approved_max_raw = pd.to_datetime(max_signal_date, errors="coerce") if max_signal_date else pd.NaT
     approved_max = pd.Timestamp(approved_max_raw).normalize() if pd.notna(approved_max_raw) else None
     price_close = observed_price_close
     if approved_max is not None and price_close is not None and pd.Timestamp(price_close).normalize() > approved_max:
         price_close = approved_max
+    if max_signal_date and approved_max is None:
+        raise ValueError("invalid approved signal date")
     signal_date = price_close or latest_target_date
+    same_selection = True
     appended = False
     append_reason = "latest target unavailable"
     latest_rows = pd.DataFrame()
@@ -384,12 +462,16 @@ def build_book(
                 current_mask = history["rebalance_date"].eq(
                     pd.Timestamp(price_close).normalize()
                 )
+                existing = history.loc[current_mask]
+                same_selection = matches_selection(existing, latest) and (
+                    not has_history_source or original_signal_day(existing) == price_close
+                )
                 history.loc[
                     current_mask, "operating_latest_price_date"
                 ] = date_text(price_close)
                 history.loc[
                     current_mask, "operating_evidence_end_eligible"
-                ] = True
+                ] = same_selection
 
     all_cols = list(dict.fromkeys(list(history.columns) + list(latest_rows.columns)))
     parts = [add_missing_columns(part, all_cols) for part in (history, latest_rows) if not part.empty]
@@ -414,17 +496,29 @@ def build_book(
         approved_max is not None
         and (not approved_source_session_match or not approved_output_session_ok)
     )
+    # A valuation at a later close may be retained for research. It cannot
+    # stand in for a fresh selection in the strict daily consumer.
+    source_current = bool(
+        latest_target_date is not None
+        and same_selection
+        and consistent_weights(raw_latest)
+        and latest_target_date == price_close
+        and (approved_max is None or price_close == approved_max)
+    )
     operating_book_current = bool(
         not latest.empty
         and signal_date is not None
         and output_max is not None
-        and pd.Timestamp(output_max).normalize() >= pd.Timestamp(signal_date).normalize()
+        and source_current
+        and pd.Timestamp(output_max).normalize() == pd.Timestamp(signal_date).normalize()
     )
     freshness_error = ""
     if latest.empty:
         freshness_error = "latest target file is empty"
     elif signal_date is None:
         freshness_error = "could not infer an observable latest signal date from price cache or target dates"
+    elif not source_current:
+        freshness_error = "BLOCKED_STALE_TARGET: original selection and valuation session must match"
     elif not operating_book_current:
         freshness_error = "operating target book does not reach the latest observable signal date"
 
@@ -500,6 +594,7 @@ def build(args: argparse.Namespace) -> dict[str, Any]:
     ]
     summaries: list[dict[str, Any]] = []
     outputs: dict[str, str] = {}
+    pending = []
     for portfolio, history_path, latest_target_path in specs:
         book, summary = build_book(
             portfolio=portfolio,
@@ -508,8 +603,25 @@ def build(args: argparse.Namespace) -> dict[str, Any]:
             price_cache=price_cache,
             max_signal_date=getattr(args, "max_signal_date", None),
         )
+        if getattr(args, "require_current_latest_target", False) and summary["operating_book_current"]:
+            day = pd.Timestamp(summary["operating_signal_date"])
+            rows = book.loc[book["rebalance_date"] == date_text(day)]
+            securities = set(rows["ticker"]) - CASH_TICKERS
+            if not securities or not all(
+                has_session_close(price_cache, ticker, day) for ticker in securities
+            ):
+                summary["operating_book_current"] = False
+                summary["freshness_error"] = "BLOCKED_STALE_TARGET: missing or invalid exact close"
+            elif portfolio == "concentrated" and len(securities) > 3:
+                summary["operating_book_current"] = False
+                summary["freshness_error"] = "BLOCKED_STALE_TARGET: too many concentrated names"
+            elif not consistent_weights(rows) or not bootstrap_agrees(
+                book, rows, portfolio, date_text(day)
+            ):
+                summary["operating_book_current"] = False
+                summary["freshness_error"] = "BLOCKED_STALE_TARGET: conflicting consumer weights"
         out_path = output_dir / str(summary["output_name"])
-        book.to_csv(out_path, index=False)
+        pending.append((out_path, book))
         summary["output_path"] = str(out_path)
         outputs[f"{portfolio}_operating_target_book"] = str(out_path)
         summaries.append(summary)
@@ -522,6 +634,11 @@ def build(args: argparse.Namespace) -> dict[str, Any]:
             and not bool(row.get("operating_book_current"))
         )
     ]
+    if not blocked_books:
+        for out_path, book in pending:
+            book.to_csv(out_path, index=False)
+    else:
+        outputs.clear()
     payload = {
         "status": "blocked" if blocked_books else "completed",
         "blocked_reason": (

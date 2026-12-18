@@ -13307,3 +13307,13 @@ as nanoseconds in 1970 and evade the required-session price check.
 An identical typo in the standing policy and its fixture passed offline tests.
 Check exchange suspensions against the issuer's EDGAR entity record separately
 from the exchange filing agent. Reject a wrong issuer even with a matching asset.
+
+## 2026-12-18 - Separate target selection from valuation
+
+A later quote or feature timestamp can make a held target appear current.
+Verify each portfolio's original signal against the requested NYSE close
+before publishing either book. Stop the daily path before bootstrap when the
+builder refuses or times out, even if earlier CSVs still exist. Keep historical
+marking and the explicit catch-up route separate from new selections.
+Check the serialized output with the bootstrap reader. A second weight
+column or mixed selection counts can silently transfer a holding to cash.
