@@ -49,7 +49,7 @@ BENCHMARK_GAP_TICKERS = {"QQQ", "SPY"}
 BENCHMARK_GAP_PARENT = "2026-11-17"
 BENCHMARK_GAP_SESSIONS = ("2026-11-18", "2026-11-19", "2026-11-20", "2026-11-23", "2026-11-24")
 BENCHMARK_GAP_END = "2026-11-25"  # exclusive
-STANDING_SUSPENSIONS = {"AES": ("NYSE", "0000876661"), "TECH": ("Nasdaq", "0000842023")}
+STANDING_SUSPENSIONS = {"AES": ("NYSE", "0000874761"), "TECH": ("Nasdaq", "0000842023")}
 BENCHMARK_GAP_CAPS = dict(provider_gets=4, drive_requests=256,
                           drive_bytes=32 * 1024**2, storage_bytes=2 * 1024**2)
 

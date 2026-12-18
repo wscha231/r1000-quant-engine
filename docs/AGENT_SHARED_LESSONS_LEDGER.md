@@ -13292,3 +13292,9 @@ before every provider request and the final Drive create. Preserve reserved
 usage and avoid a second POST after an uncertain response. The five-session
 simulation verifies chaining only. Real capture still requires a bound control,
 an effective OWNER grant, a verified predecessor and original daily evidence.
+
+### 2026-12-18 - Independently verify issuer keys in standing witnesses
+
+An identical typo in the standing policy and its fixture passed offline tests.
+Check exchange suspensions against the issuer's EDGAR entity record separately
+from the exchange filing agent. Reject a wrong issuer even with a matching asset.

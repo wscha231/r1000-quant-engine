@@ -350,7 +350,7 @@ class ComponentHoldTests(unittest.TestCase):
             witnesses[session] = dict(schema="a1-managed-standing-lifecycle-v1", session=session,
                 observed_at="2026-12-10T20:00:00Z", expires_at="2026-12-17T12:00:00Z", lifecycle={})
         for ordinal, (symbol, venue, cik) in enumerate(
-                (("AES", "NYSE", "0000876661"), ("TECH", "Nasdaq", "0000842023")), 2):
+                (("AES", "NYSE", "0000874761"), ("TECH", "Nasdaq", "0000842023")), 2):
             record = dict(asset(symbol), exchange=venue.upper(), status="inactive",
                           id=f"00000000-0000-0000-0000-{ordinal:012}")
             self.identities[symbol] = self.seed_standing(record)
@@ -487,6 +487,7 @@ class ComponentHoldTests(unittest.TestCase):
         day = "2026-12-10"
         cases = [
             ("IDENTITY", "AES", "provider_security_id", witnesses[day]["lifecycle"]["TECH"]["provider_security_id"]),
+            ("IDENTITY", "AES", "issuer_cik", "0000876661"),
             ("IDENTITY", "AES", "asof", "2026-12-09"),
             ("IDENTITY", "AES", "identity_sha256", "9" * 64),
             ("CLOCK", None, "observed_at", "2026-12-11T00:31:00Z"),
@@ -499,6 +500,11 @@ class ComponentHoldTests(unittest.TestCase):
                 data = deepcopy(witnesses[day])
                 target = data if symbol is None else data["lifecycle"][symbol]
                 target[field] = value
+                if field == "issuer_cik":
+                    # A self-consistent URL for the wrong issuer passes URL validation.
+                    target["evidence"] = [
+                        url.replace("/874761/", "/876661/") for url in target["evidence"]
+                    ]
                 refs[day] = self.seed_standing(data)
                 with self.assertRaisesRegex(runtime.Refused, "^MANAGED_STANDING_LIFECYCLE_" + code + "$"):
                     self.execute_standing(roster)
