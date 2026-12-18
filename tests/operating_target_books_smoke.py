@@ -417,6 +417,13 @@ def test_daily_source_age_and_two_book_refusal() -> None:
             assert build(args)["status"] == "completed"
         with patch.object(operating_books, "load_price_series", side_effect=lambda _, ticker:
                           pd.DataFrame() if ticker in {"CASH", "__CASH__"} else close):
+            conflicting = [dict(good, ticker=ticker, weight=1 / 3, target_stock_names=count)
+                           for ticker, count in zip(("AAA", "BBB", "CCC"), (5, 3, 3))]
+            write_csv(second, conflicting)
+            holdings = out / "concentrated_strategy_holdings.csv"
+            write_csv(holdings, conflicting)
+            assert build(args)["status"] == "blocked"
+            holdings.unlink()
             for reserve in ("CASH", "__CASH__"):
                 write_csv(second, [dict(good, ticker=ticker, weight=0.25)
                                    for ticker in ("AAA", "BBB", "CCC", reserve)])

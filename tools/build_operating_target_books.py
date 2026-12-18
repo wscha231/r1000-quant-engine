@@ -8,6 +8,7 @@ normally the latest available close across target tickers.
 from __future__ import annotations
 
 import argparse
+import io
 import json
 import math
 import sys
@@ -326,6 +327,24 @@ def has_session_close(price_cache: Path, ticker: str, day: pd.Timestamp) -> bool
     return len(close) == 1 and math.isfinite(close.iloc[0]) and close.iloc[0] > 0
 
 
+def bootstrap_agrees(book: pd.DataFrame, selected: pd.DataFrame, portfolio: str, day: str) -> bool:
+    # Run the actual selection and cash normalization on the serialized input.
+    # A later filter can discard a holding even with identical raw weights.
+    from tools.run_account_order_preview import normalize_target
+
+    parsed = pd.read_csv(io.StringIO(book.to_csv(index=False)), low_memory=False)
+    actual = normalize_target(parsed, portfolio, day)
+    stocks = actual[~actual["ticker"].isin(CASH_TICKERS)].rename(columns={"target_weight": "weight"})
+    intended = selected[~selected["ticker"].isin(CASH_TICKERS)]
+    cash = float(actual.loc[actual["ticker"].isin(CASH_TICKERS), "target_weight"].sum())
+    reserve = 1.0 - float(intended["weight"].sum())
+    return (
+        matches_selection(stocks, intended)
+        and float(selected["weight"].sum()) <= 1.0 + 1e-9
+        and math.isclose(cash, reserve, rel_tol=0, abs_tol=1e-9)
+    )
+
+
 def consistent_weights(rows: pd.DataFrame) -> bool:
     # The account preview prefers target_weight, while the book uses weight.
     if rows.empty or "weight" not in rows:
@@ -596,7 +615,9 @@ def build(args: argparse.Namespace) -> dict[str, Any]:
             elif portfolio == "concentrated" and len(securities) > 3:
                 summary["operating_book_current"] = False
                 summary["freshness_error"] = "BLOCKED_STALE_TARGET: too many concentrated names"
-            elif not consistent_weights(rows):
+            elif not consistent_weights(rows) or not bootstrap_agrees(
+                book, rows, portfolio, date_text(day)
+            ):
                 summary["operating_book_current"] = False
                 summary["freshness_error"] = "BLOCKED_STALE_TARGET: conflicting consumer weights"
         out_path = output_dir / str(summary["output_name"])
