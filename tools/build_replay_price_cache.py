@@ -409,12 +409,16 @@ def normalize_download_frame(
         return pd.DataFrame()
     out = frame[keep].copy()
     out.index = naive_datetime_index(out.index)
+    if paper_split_basis:
+        # A discarded event would silently rescale every earlier holding.
+        # Remove only empty union-calendar padding before validating dates.
+        out = out.dropna(how="all")
+        if out.index.hasnans:
+            return pd.DataFrame()
     out = out[out.index.notna()].sort_index()
     if paper_split_basis:
         try:
-            # Batch downloads may align complete ticker histories on a union of
-            # dates. Keep action-only rows and remove empty alignment rows.
-            out = yahoo_as_traded_prices(out.dropna(how="all"))
+            out = yahoo_as_traded_prices(out)
         except (TypeError, ValueError):
             return pd.DataFrame()
     return out.dropna(how="all")

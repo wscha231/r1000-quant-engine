@@ -13283,3 +13283,10 @@ round-trip precision for the as-traded path.
   signed refusal to prove its protected producer, job and original archive.
   Carry one full reservation per refusal. Keep the one-child limit, manual
   event and clock checks. [Hosted refusal](https://github.com/wscha231/r1000-quant-engine/actions/runs/49990549378)
+
+## 2026-12-18 - Validate corporate actions by trading session
+
+Distinct timestamps on one session can repeat a stock split. An undated action
+discarded during cleaning can also change all prior prices. In the as-traded
+Paper capture, reject both before conversion. Keep valid action-only rows and
+verify forward and reverse splits conserve value under a flat economic price.
