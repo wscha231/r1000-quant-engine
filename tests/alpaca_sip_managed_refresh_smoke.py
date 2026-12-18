@@ -2,6 +2,7 @@
 from contextlib import ExitStack
 from copy import deepcopy
 from datetime import date, datetime, timedelta
+from functools import lru_cache, partial
 import gzip
 import io
 import json
@@ -329,6 +330,297 @@ class ComponentHoldTests(unittest.TestCase):
         self.assertEqual(set(states), {"RESERVED", "BLOCKED"})
         self.assertEqual(states["BLOCKED"]["reason"], "MANAGED_RETAINED_QQQ_INCOMPLETE")
         self.assertEqual(states["BLOCKED"]["held"], {"QQQ": "NO_DATA"})
+
+    def standing_fixture(self):
+        self.now = runtime.campaign.utc("2026-12-11T00:30:00Z")
+        self.meter.deadline = self.now + timedelta(minutes=5)
+        self.meter.allowance.update(provider_gets=1000, drive_requests=6000,
+                                    drive_bytes=512 * 1024**2, storage_bytes=8 * 1024**2)
+        roster = ["AES", "TECH", "SPY", *(f"T{i:03}" for i in range(604))]
+        scope = sorted([*roster, "QQQ"])
+        self.control.update(
+            not_before="2026-12-10T00:00:00Z", expires_at="2026-12-18T00:00:00Z",
+            max_runs=10, max_symbols_per_run=608, authorized_tickers=scope,
+            execution_tickers=scope, retained_qqq_from_session="2026-12-10",
+            per_run_allowance=self.meter.allowance.copy(),
+        )
+        self.identities = {}
+        witnesses = {}
+        for session in ("2026-12-10", "2026-12-11", "2026-12-14", "2026-12-15", "2026-12-16"):
+            witnesses[session] = dict(schema="a1-managed-standing-lifecycle-v1", session=session,
+                observed_at="2026-12-10T20:00:00Z", expires_at="2026-12-17T12:00:00Z", lifecycle={})
+        for ordinal, (symbol, venue, cik) in enumerate(
+                (("AES", "NYSE", "0000874761"), ("TECH", "Nasdaq", "0000842023")), 2):
+            record = dict(asset(symbol), exchange=venue.upper(), status="inactive",
+                          id=f"00000000-0000-0000-0000-{ordinal:012}")
+            self.identities[symbol] = self.seed_standing(record)
+            for session, witness in witnesses.items():
+                witness["lifecycle"][symbol] = dict(session=session, asof=session, closing_bar=None,
+                    issuer_cik=cik, venue=venue, provider_security_id=record["id"],
+                    identity_sha256=self.identities[symbol]["sha256"],
+                    state="OFFICIAL_SUSPENSION_BEFORE_REGULAR_OPEN",
+                    evidence=[f"https://www.sec.gov/Archives/edgar/data/{int(cik)}/{'1' * 18}/fixture.htm"])
+        self.control["standing_lifecycle_refs"] = {day: self.seed_standing(w) for day, w in witnesses.items()}
+        return roster, scope, witnesses
+
+    def seed_standing(self, payload):
+        return self.drive.seed(self.control["evidence_folder_id"], runtime.encoded(payload))
+
+    def execute_standing(self, roster, groups=(), *, event="schedule", run_id=1, history=None):
+        return runtime.execute(
+            self.control, runtime.sha(self.control), dict(active_tickers=roster, watch_tickers=[]),
+            dict(groups=list(groups), asset_identity_refs=self.identities),
+            history if history is not None else [dict(id=run_id, head_sha="2" * 40)],
+            self.drive, self.meter, dict(event=event, run_id=run_id, head="2" * 40),
+            "fixture-key", "fixture-secret", lambda: self.now,
+            meter_verifier=lambda *_: None,
+            market_preflight=runtime.capture_market_gate(self.control, self.now),
+        )
+
+    def test_standing_608_source_from_origins_and_two_official_nontrades(self):
+        roster, scope, _ = self.standing_fixture()
+        session, previous = "2026-12-10", "2026-12-09"
+        priced = [ticker for ticker in scope if ticker not in ("AES", "TECH")]
+        groups = [self.scoped_baseline(dict.fromkeys(priced[i:i + cap.GROUP_SIZE], [previous]),
+                    start=previous, end=session) for i in range(0, len(priced), cap.GROUP_SIZE)]
+        # The protected code has no dated proof input: all 608 require a price baseline.
+        refs = self.control.pop("standing_lifecycle_refs")
+        fake_pages = partial(cap.request_pages, pause=lambda _: None)
+        with patch.object(runtime, "expected_sessions", lru_cache()(runtime.expected_sessions)), \
+                patch.object(cap, "request_pages", side_effect=fake_pages):
+            with self.assertRaisesRegex(runtime.Refused, "^MANAGED_RETAINED_QQQ_BASELINE$"):
+                self.execute_standing(roster, groups)
+            self.assertFalse(self.opener.urls)
+            # A separately empty synthetic journal represents a new, independently approved control.
+            self.control["journal_folder_id"] = "fixture-new-journal-123"
+            self.control["standing_lifecycle_refs"] = refs
+            self.meter.used.update(dict.fromkeys(self.meter.used, 0))
+            result = self.execute_standing(roster, groups)
+        coverage = result["session_coverage"]
+        self.assertEqual((coverage["execution_scoped"], coverage["current"], coverage["official_nontrading"],
+                          coverage["pending"], result["rows"], result["reused"]), (608, 606, 2, 0, 1212, 0))
+        self.assertIs(result["source_admission"], False)
+        rows = runtime.journal_rows(self.drive, self.control)
+        complete = next(value for _, value in rows if value["state"] == "COMPLETE")
+        self.assertEqual(set(complete["coverage_updates"]), set(priced))
+        self.assertEqual(len(complete["receipts"]), 152)
+        self.assertEqual(set(complete["standing_lifecycle"]["nontrading"]), {"AES", "TECH"})
+        self.assertEqual(complete["standing_lifecycle"]["target_lifecycle_sha256"], refs[session]["sha256"])
+        self.assertNotIn("reviewed_close_continuation", complete)
+        self.assertEqual(sum("/assets/" in url for url in self.opener.urls), 606)
+        self.assertEqual(sum("/bars?" in url for url in self.opener.urls), 304)
+        self.assertFalse(any("AES" in url or "TECH" in url for url in self.opener.urls))
+        for url in (url for url in self.opener.urls if "/bars?" in url):
+            query = parse_qs(urlsplit(url).query)
+            self.assertEqual((query["start"][0][:10], query["end"][0][:10], query["asof"][0]),
+                             (session, session, session))
+        before = len(self.opener.urls)
+        history = [dict(id=i, head_sha="2" * 40) for i in (1, 2)]
+        with self.assertRaisesRegex(runtime.Refused, "^MANAGED_RETAINED_QQQ_SESSION_REPLAY$"):
+            self.execute_standing(roster, groups, run_id=2, history=history)
+        self.assertEqual(len(self.opener.urls), before)
+        self.assertEqual(runtime.journal_rows(self.drive, self.control), rows)
+
+    def test_standing_five_dates_and_missing_or_cross_session_proof(self):
+        roster, scope, witnesses = self.standing_fixture()
+        refs = runtime.standing_lifecycle_refs(self.control, set(scope), "2026-12-10")
+        bootstrap = dict(asset_identity_refs=self.identities)
+        for session, ref in refs.items():
+            now = runtime.campaign.utc((date.fromisoformat(session) + timedelta(days=1)).isoformat()
+                                       + "T00:30:00Z")
+            self.assertIn(now.weekday(), range(1, 6))  # The existing 00:30 UTC Tue-Sat cron.
+            gate = runtime.capture_market_gate(self.control, now)
+            self.assertEqual((gate["ready"], gate["session_date"]), (True, session))
+            self.assertTrue(runtime.provider_endpoint_gate(session, now)["ready"])
+            proof = runtime.load_standing_lifecycle(self.drive, self.control, bootstrap, refs, session,
+                                                    lambda: now)
+            self.assertEqual(proof["target_lifecycle_sha256"], ref["sha256"])
+            self.assertEqual(proof["nontrading"], witnesses[session]["lifecycle"])
+        with self.assertRaisesRegex(runtime.Refused, "^MANAGED_STANDING_LIFECYCLE_EVENT$"):
+            self.execute_standing(roster, event="workflow_dispatch")
+        ref = refs.pop("2026-12-10")
+        with self.assertRaisesRegex(runtime.Refused, "^MANAGED_STANDING_LIFECYCLE_MISSING$"):
+            self.execute_standing(roster)
+        refs["2026-12-10"] = refs["2026-12-11"]
+        with self.assertRaisesRegex(runtime.Refused, "^MANAGED_STANDING_LIFECYCLE_REPLAY$"):
+            self.execute_standing(roster)
+        refs.pop("2026-12-11")
+        with self.assertRaisesRegex(runtime.Refused, "^MANAGED_STANDING_LIFECYCLE_SESSION$"):
+            self.execute_standing(roster)
+        refs["2026-12-10"] = ref
+        self.control["reviewed_close_continuation"] = {}
+        with self.assertRaisesRegex(runtime.Refused, "^MANAGED_STANDING_LIFECYCLE_SCOPE$"):
+            runtime.standing_lifecycle_refs(self.control, set(scope), "2026-12-10")
+        self.assertFalse(self.opener.urls)
+        self.assertFalse(runtime.journal_rows(self.drive, self.control))
+
+    def test_standing_control_pins_grant_and_unchanged_per_run_caps(self):
+        self.standing_fixture()
+        ref = next(iter(self.control["standing_lifecycle_refs"].values()))
+        self.control.update(
+            schema=runtime.SCHEMA, repository=runtime.REPO, policy_sha256="3" * 64,
+            private_noncommercial=True, supplier_rights_verified=True, source_admission=False,
+            rights_ref=ref, bootstrap_ref=ref, opening_evidence_ref=ref,
+            opening_evidence_sha256=ref["sha256"], source_history_sha256="4" * 64, deployment={},
+            opening_usage=dict.fromkeys(runtime.TOTAL_KEYS, 0),
+            cumulative_ceiling=dict({k: 10 * v for k, v in self.control["per_run_allowance"].items()},
+                                    active_seconds=54_000, dispatches=10),
+            code_pins=dict.fromkeys(runtime.required_code_pins(self.control), "5" * 64),
+        )
+        def validate():
+            return runtime.validate_control(self.control, "a" * 64, "3" * 64, self.now)
+        signed_digest = validate()
+        self.assertIn(runtime.RECONCILIATION_PIN, self.control["code_pins"])
+        self.control["standing_lifecycle_refs"].pop("2026-12-16")
+        self.assertNotEqual(validate(), signed_digest)
+        self.control["max_runs"] = 11
+        with self.assertRaises(runtime.Refused):
+            validate()
+        self.control["max_runs"] = 10
+        self.control["per_run_allowance"]["provider_gets"] += 1
+        self.control["cumulative_ceiling"]["provider_gets"] += 10
+        with self.assertRaisesRegex(runtime.Refused, "^MANAGED_RETAINED_QQQ_LIMIT$"):
+            validate()
+
+    def test_standing_modified_missing_and_duplicate_identity_and_clocks(self):
+        roster, _, witnesses = self.standing_fixture()
+        day = "2026-12-10"
+        cases = [
+            ("IDENTITY", "AES", "provider_security_id", witnesses[day]["lifecycle"]["TECH"]["provider_security_id"]),
+            ("IDENTITY", "AES", "issuer_cik", "0000876661"),
+            ("IDENTITY", "AES", "asof", "2026-12-09"),
+            ("IDENTITY", "AES", "identity_sha256", "9" * 64),
+            ("CLOCK", None, "observed_at", "2026-12-11T00:31:00Z"),
+            ("CLOCK", None, "expires_at", "2026-12-11T00:30:00Z"),
+            ("CLOCK", None, "observed_at", None),
+        ]
+        refs = self.control["standing_lifecycle_refs"]
+        for code, symbol, field, value in cases:
+            with self.subTest(field=field, value=value):
+                data = deepcopy(witnesses[day])
+                target = data if symbol is None else data["lifecycle"][symbol]
+                target[field] = value
+                if field == "issuer_cik":
+                    # A self-consistent URL for the wrong issuer passes URL validation.
+                    target["evidence"] = [
+                        url.replace("/874761/", "/876661/") for url in target["evidence"]
+                    ]
+                refs[day] = self.seed_standing(data)
+                with self.assertRaisesRegex(runtime.Refused, "^MANAGED_STANDING_LIFECYCLE_" + code + "$"):
+                    self.execute_standing(roster)
+        refs[day] = dict(self.seed_standing(witnesses[day]), sha256="f" * 64)
+        with self.assertRaisesRegex(runtime.Refused, "^MANAGED_OBJECT_HASH$"):
+            self.execute_standing(roster)
+        duplicate = runtime.encoded(witnesses[day]).replace(b'"AES":', b'"AES":{},"AES":')
+        refs[day] = self.drive.seed(self.control["evidence_folder_id"], duplicate)
+        with self.assertRaisesRegex(runtime.Refused, "^INVALID_JSON$"):
+            self.execute_standing(roster)
+        refs[day] = self.seed_standing(witnesses[day])
+        self.identities.pop("AES")
+        with self.assertRaisesRegex(runtime.Refused, "^MANAGED_STANDING_LIFECYCLE_IDENTITY$"):
+            self.execute_standing(roster)
+        self.assertFalse(self.opener.urls)
+        self.assertFalse(runtime.journal_rows(self.drive, self.control))
+
+    def test_standing_rejects_coverage_replay_gap_and_delayed_get(self):
+        self.standing_fixture()
+        session = "2026-12-10"
+        refs = self.control["standing_lifecycle_refs"]
+        proof = runtime.load_standing_lifecycle(self.drive, self.control,
+                    dict(asset_identity_refs=self.identities), refs, session, lambda: self.now)
+        for last in (session, "2026-12-08"):
+            with self.subTest(last=last), self.assertRaisesRegex(
+                    runtime.Refused, "^MANAGED_STANDING_LIFECYCLE_ADJACENCY$"):
+                runtime.collect_groups(self.drive, self.meter, self.control, dict(groups=[]),
+                    {"SPY"}, {"SPY": last}, {}, session, "fixture-key", "fixture-secret",
+                    lambda: self.now, standing_close=proof)
+        proof["expires_at"] = self.now.isoformat()
+        with self.assertRaisesRegex(runtime.Refused, "^MANAGED_STANDING_LIFECYCLE_CLOCK$"):
+            runtime.collect_groups(self.drive, self.meter, self.control, dict(groups=[]),
+                {"SPY"}, {}, {}, session, "fixture-key", "fixture-secret", lambda: self.now,
+                standing_close=proof,
+                verified_baseline=({"SPY": "2026-12-09"}, {"SPY": asset("SPY")["id"]}))
+        self.assertFalse(self.opener.urls)
+
+    def test_standing_expiry_during_meter_save_stops_provider_transport(self):
+        _, _, witnesses = self.standing_fixture()
+        session = "2026-12-10"
+        expiry = self.now + timedelta(seconds=1)
+        witness = witnesses[session]
+        witness["expires_at"] = expiry.isoformat()
+        refs = self.control["standing_lifecycle_refs"]
+        refs[session] = self.seed_standing(witness)
+        bootstrap = dict(groups=[], asset_identity_refs=self.identities)
+        proof = runtime.load_standing_lifecycle(self.drive, self.control, bootstrap, refs, session,
+                                                lambda: self.now)
+        save = self.meter.save
+
+        def delayed_accounting():
+            save()
+            if self.meter.used["provider_gets"]:
+                self.now = expiry
+
+        with patch.object(self.meter, "save", side_effect=delayed_accounting), \
+                self.assertRaisesRegex(runtime.Refused, "^MANAGED_STANDING_LIFECYCLE_CLOCK$"):
+            runtime.collect_groups(self.drive, self.meter, self.control, bootstrap,
+                {"SPY"}, {}, {}, session, "fixture-key", "fixture-secret", lambda: self.now,
+                standing_close=proof,
+                verified_baseline=({"SPY": "2026-12-09"}, {"SPY": asset("SPY")["id"]}))
+        self.assertEqual(self.now, expiry)
+        self.assertEqual(self.meter.used["provider_gets"], 1)  # Conservative pre-send debit.
+        self.assertIsNone(self.meter.last_transport_failure)
+        self.assertFalse(self.opener.urls)
+
+    def test_standing_expiry_after_complete_lookup_stops_drive_transport(self):
+        roster, scope, witnesses = self.standing_fixture()
+        session = "2026-12-10"
+        expiry = self.now + timedelta(seconds=1)
+        witness = witnesses[session]
+        witness["expires_at"] = expiry.isoformat()
+        self.control["standing_lifecycle_refs"][session] = self.seed_standing(witness)
+        origin_persist, lookup, write = cap.persist_object, self.drive.request, self.drive.write
+
+        def slow_lookup(url, **kwargs):
+            payload = lookup(url, **kwargs)
+            self.now = expiry
+            return payload
+
+        def persist(drive, folder, raw, extension):
+            if folder == self.control["journal_folder_id"] and runtime.decode(raw)["state"] == "COMPLETE":
+                with patch.object(self.drive, "request", side_effect=slow_lookup):
+                    return origin_persist(drive, folder, raw, extension)
+            return origin_persist(drive, folder, raw, extension)
+
+        def transport(folder, raw, extension):
+            if runtime.decode(raw)["state"] == "COMPLETE":
+                self.meter.perform("https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart",
+                                   method="POST", body=raw)
+            return write(folder, raw, extension)
+
+        coverage = dict.fromkeys(set(scope) - {"AES", "TECH"}, session)
+        with patch.object(cap, "persist_object", side_effect=persist), \
+                patch.object(self.drive, "write", side_effect=transport), \
+                patch.object(runtime, "collect_groups", return_value=(coverage, {}, [], [], 1212)), \
+                self.assertRaisesRegex(runtime.Refused, "^MANAGED_STANDING_LIFECYCLE_CLOCK$"):
+            self.execute_standing(roster)
+        rows = {row["state"]: row for _, row in runtime.journal_rows(self.drive, self.control)}
+        self.assertEqual(self.now, expiry)
+        self.assertFalse(self.opener.urls)
+        self.assertEqual(set(rows), {"RESERVED", "BLOCKED"})
+        self.assertEqual(rows["BLOCKED"]["reason"], "MANAGED_STANDING_LIFECYCLE_CLOCK")
+        self.assertNotIn("managed_checkpoint_sha256", self.meter.identity)
+        self.assertIsNone(self.meter.drive_create_check)
+
+    def test_standing_incomplete_grid_cannot_publish(self):
+        roster, scope, _ = self.standing_fixture()
+        session = "2026-12-10"
+        updates = dict.fromkeys(set(scope) - {"AES", "TECH", "QQQ"}, session)
+        with patch.object(runtime, "collect_groups", return_value=(updates, {"QQQ": "NO_DATA"}, [], [], 1210)):
+            with self.assertRaisesRegex(runtime.Refused, "^MANAGED_RETAINED_QQQ_INCOMPLETE$"):
+                self.execute_standing(roster)
+        rows = runtime.journal_rows(self.drive, self.control)
+        self.assertEqual({row["state"] for _, row in rows}, {"RESERVED", "BLOCKED"})
+        self.assertFalse(self.opener.urls)
 
     def test_reviewed_close_keeps_full_roster_and_two_nontrading_members(self):
         from tools import reconcile_a1_managed_close as close

@@ -13283,3 +13283,18 @@ round-trip precision for the as-traded path.
   signed refusal to prove its protected producer, job and original archive.
   Carry one full reservation per refusal. Keep the one-child limit, manual
   event and clock checks. [Hosted refusal](https://github.com/wscha231/r1000-quant-engine/actions/runs/49990549378)
+
+## 2026-12-17 - Scheduled A1 settlement and evidence expiry
+
+A valid suspension at the start of a job can expire during metering or while
+resolving the checkpoint destination. Recheck the dated witness immediately
+before every provider request and the final Drive create. Preserve reserved
+usage and avoid a second POST after an uncertain response. The five-session
+simulation verifies chaining only. Real capture still requires a bound control,
+an effective OWNER grant, a verified predecessor and original daily evidence.
+
+### 2026-12-18 - Independently verify issuer keys in standing witnesses
+
+An identical typo in the standing policy and its fixture passed offline tests.
+Check exchange suspensions against the issuer's EDGAR entity record separately
+from the exchange filing agent. Reject a wrong issuer even with a matching asset.
