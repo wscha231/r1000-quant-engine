@@ -13284,9 +13284,26 @@ round-trip precision for the as-traded path.
   Carry one full reservation per refusal. Keep the one-child limit, manual
   event and clock checks. [Hosted refusal](https://github.com/wscha231/r1000-quant-engine/actions/runs/49990549378)
 
+## 2026-12-17 - Scheduled A1 settlement and evidence expiry
+
+A valid suspension at the start of a job can expire during metering or while
+resolving the checkpoint destination. Recheck the dated witness immediately
+before every provider request and the final Drive create. Preserve reserved
+usage and avoid a second POST after an uncertain response. The five-session
+simulation verifies chaining only. Real capture still requires a bound control,
+an effective OWNER grant, a verified predecessor and original daily evidence.
+
 ## 2026-12-18 - Validate corporate actions by trading session
 
 Distinct timestamps on one session can repeat a stock split. An undated action
 discarded during cleaning can also change all prior prices. In the as-traded
 Paper capture, reject both before conversion. Keep valid action-only rows and
 verify forward and reverse splits conserve value under a flat economic price.
+Require a calendar date before conversion. Numeric dates can be interpreted
+as nanoseconds in 1970 and evade the required-session price check.
+
+### 2026-12-18 - Independently verify issuer keys in standing witnesses
+
+An identical typo in the standing policy and its fixture passed offline tests.
+Check exchange suspensions against the issuer's EDGAR entity record separately
+from the exchange filing agent. Reject a wrong issuer even with a matching asset.

@@ -492,7 +492,7 @@ class RuntimeMeter:
             self.drive_create_check = previous
 
     def perform(self, url, *, method="GET", headers=None, body=None,
-                limit=2_000_000, credentials=()):
+                limit=2_000_000, credentials=(), provider_send_check=None):
         endpoint = urlsplit(url)
         require(endpoint.scheme == "https" and endpoint.username is None
                 and endpoint.password is None and endpoint.port in (None, 443),
@@ -534,10 +534,12 @@ class RuntimeMeter:
         try:
             request = Request(url, data=body, method=method, headers=headers or {})
             timeout = min(25, self.remaining_seconds())
-            if (self.drive_create_check is not None and method == "POST"
-                    and endpoint.path == "/upload/drive/v3/files"):
+            send_check = provider_send_check if provider else None
+            if method == "POST" and endpoint.path == "/upload/drive/v3/files":
+                send_check = self.drive_create_check
+            if send_check is not None:
                 phase = "PRE_SEND_CHECK"
-                self.drive_create_check()
+                send_check()
                 phase = "HEADER_OPEN"
             with self.opener.open(request, timeout=timeout) as reply:
                 phase, status = "HEADERS", reply.status

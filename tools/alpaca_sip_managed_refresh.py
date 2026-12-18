@@ -49,6 +49,7 @@ BENCHMARK_GAP_TICKERS = {"QQQ", "SPY"}
 BENCHMARK_GAP_PARENT = "2026-11-17"
 BENCHMARK_GAP_SESSIONS = ("2026-11-18", "2026-11-19", "2026-11-20", "2026-11-23", "2026-11-24")
 BENCHMARK_GAP_END = "2026-11-25"  # exclusive
+STANDING_SUSPENSIONS = {"AES": ("NYSE", "0000874761"), "TECH": ("Nasdaq", "0000842023")}
 BENCHMARK_GAP_CAPS = dict(provider_gets=4, drive_requests=256,
                           drive_bytes=32 * 1024**2, storage_bytes=2 * 1024**2)
 
@@ -135,9 +136,85 @@ def retained_qqq_start(control, scope):
 
 
 def required_code_pins(control):
-    if "reviewed_close_continuation" in control:
+    if {"reviewed_close_continuation", "standing_lifecycle_refs"} & control.keys():
         return (*PIN_PATHS, RECONCILIATION_PIN)
     return PIN_PATHS
+
+
+def standing_lifecycle_refs(control, scope, retained_start):
+    if "standing_lifecycle_refs" not in control:
+        return None
+    refs = control["standing_lifecycle_refs"]
+    require(retained_start is not None and STANDING_SUSPENSIONS.keys() <= scope
+            and not ({"reviewed_close_continuation", "same_session_recovery", "budget_renewal",
+                      "benchmark_gap_recovery"} & control.keys()), "MANAGED_STANDING_LIFECYCLE_SCOPE")
+    require(isinstance(refs, dict) and 1 <= len(refs) <= control["max_runs"],
+            "MANAGED_STANDING_LIFECYCLE_REFS")
+    last_day = campaign.utc(control["expires_at"]).date().isoformat()
+    for session, ref in refs.items():
+        require(isinstance(session, str) and re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}", session),
+                "MANAGED_STANDING_LIFECYCLE_SESSION")
+        try:
+            through = (date.fromisoformat(session) + timedelta(days=1)).isoformat()
+        except (ValueError, OverflowError):
+            raise Refused("MANAGED_STANDING_LIFECYCLE_SESSION") from None
+        require(retained_start <= session <= last_day and expected_sessions(session, through) == {session},
+                "MANAGED_STANDING_LIFECYCLE_SESSION")
+        reference(ref, 65_536)
+    require(all(len({ref[key] for ref in refs.values()}) == len(refs) for key in ("file_id", "sha256")),
+            "MANAGED_STANDING_LIFECYCLE_REPLAY")
+    return refs
+
+
+def require_standing_schedule(control, context):
+    require("standing_lifecycle_refs" not in control or context.get("event") == "schedule",
+            "MANAGED_STANDING_LIFECYCLE_EVENT")
+
+
+def load_standing_lifecycle(drive, control, bootstrap, refs, session, clock):
+    from tools.reconcile_a1_managed_close import verify_suspension_evidence
+
+    require(session in refs, "MANAGED_STANDING_LIFECYCLE_MISSING")
+    folder = control["evidence_folder_id"]
+    ref = refs[session]
+    witness = decode(private_bytes(drive, folder, ref, 65_536))
+    require(isinstance(witness, dict)
+            and set(witness) == {"schema", "session", "observed_at", "expires_at", "lifecycle"}
+            and witness["schema"] == "a1-managed-standing-lifecycle-v1" and witness["session"] == session,
+            "MANAGED_STANDING_LIFECYCLE_SESSION")
+    names = witness["lifecycle"]
+    require(isinstance(names, dict) and names.keys() == STANDING_SUSPENSIONS.keys()
+            and all(isinstance(name, dict) and isinstance(name.get("evidence"), list)
+                    for name in names.values()), "MANAGED_STANDING_LIFECYCLE_MEMBERS")
+    verify_suspension_evidence(names, session)
+    identity_refs = bootstrap.get("asset_identity_refs")
+    require(isinstance(identity_refs, dict) and STANDING_SUSPENSIONS.keys() <= identity_refs.keys(),
+            "MANAGED_STANDING_LIFECYCLE_IDENTITY")
+    ids = set()
+    for ticker, (venue, cik) in STANDING_SUSPENSIONS.items():
+        detail = names[ticker]
+        asset_ref = identity_refs[ticker]
+        archived = capture.asset_record(private_bytes(drive, folder, asset_ref, 65_536), ticker)
+        provider_id = archived["id"].lower()
+        require(detail.get("identity_sha256") == asset_ref["sha256"]
+                and detail.get("provider_security_id") == provider_id and provider_id not in ids
+                and detail.get("asof") == session and detail.get("venue") == venue
+                and detail["issuer_cik"] == cik and archived["exchange"] == venue.upper(),
+                "MANAGED_STANDING_LIFECYCLE_IDENTITY")
+        ids.add(provider_id)
+    proof = dict(session=session, target_lifecycle_sha256=ref["sha256"], nontrading=names,
+                 observed_at=witness["observed_at"], expires_at=witness["expires_at"])
+    require_standing_lifecycle_clock(proof, control, clock())
+    return proof
+
+
+def require_standing_lifecycle_clock(proof, control, now):
+    require(isinstance(proof["observed_at"], str) and isinstance(proof["expires_at"], str),
+            "MANAGED_STANDING_LIFECYCLE_CLOCK")
+    observed = campaign.utc(proof["observed_at"])
+    expiry = min(campaign.utc(proof["expires_at"]), campaign.utc(control["expires_at"]))
+    require(observed <= now < expiry,
+            "MANAGED_STANDING_LIFECYCLE_CLOCK")
 
 
 def budget_renewal(control):
@@ -375,6 +452,7 @@ def validate_control(control, inventory_sha, policy_sha, now):
     scope = execution_scope(control)
     benchmark_gap_recovery(control, scope)
     retained_start = retained_qqq_start(control, scope)
+    standing_lifecycle_refs(control, scope, retained_start)
     if "reviewed_close_continuation" in control:
         require(retained_start is not None and runs == 1, "MANAGED_REVIEWED_CLOSE_SCOPE")
         from tools.reconcile_a1_managed_close import continuation_spec
@@ -893,14 +971,21 @@ def select_candidates(tracked, coverage, held, session, limit, scheduling=None):
 
 def collect_groups(drive, meter, control, bootstrap, tracked, prior_coverage,
                    prior_held, session, key, secret, clock=campaign.utc, *, scheduling=None,
-                   identity_evidence=None, verified_baseline=None):
+                   identity_evidence=None, verified_baseline=None, standing_close=None):
     first = first_capture_profile(control, clock())
     if first is not None:
         require(isinstance(identity_evidence, list) and not identity_evidence,
                 "MANAGED_FIRST_IDENTITY_EVIDENCE_SINK")
         first_capture_guard(control, meter, clock)
+    def standing_send_check():
+        require_standing_lifecycle_clock(standing_close, control, clock())
+
     def guarded_get(*args, **kwargs):
-        first_capture_guard(control, meter, clock)
+        if standing_close is not None:
+            standing_send_check()
+            kwargs["provider_send_check"] = standing_send_check
+        if first is not None:
+            first_capture_guard(control, meter, clock)
         return meter.perform(*args, **kwargs)
     # Oldest covered names first avoids starving the tail after a bounded run.
     candidates = select_candidates(tracked, prior_coverage, prior_held, session,
@@ -933,6 +1018,11 @@ def collect_groups(drive, meter, control, bootstrap, tracked, prior_coverage,
             if set(symbols) - {"QQQ"}:
                 require(expected_sessions(start, end) <= tail, "MANAGED_INCREMENTAL_WINDOW")
     held.update(missing)
+    if standing_close is not None:
+        require(not held and not reused and len(windows) == 1
+                and set(next(iter(windows.values()))) == tracked, "MANAGED_STANDING_LIFECYCLE_ADJACENCY")
+        start, end = next(iter(windows))
+        require(expected_sessions(start, end) == {session}, "MANAGED_STANDING_LIFECYCLE_ADJACENCY")
     retained_start = control.get("retained_qqq_from_session")
     gap = control.get("benchmark_gap_recovery") is True
     if gap:
@@ -973,6 +1063,10 @@ def collect_groups(drive, meter, control, bootstrap, tracked, prior_coverage,
         require(not held, "MANAGED_BENCHMARK_GAP_BASELINE")
     if retained_start is not None:
         require(not held, "MANAGED_RETAINED_QQQ_BASELINE")
+    if standing_close is not None:
+        suspended_ids = {row["provider_security_id"] for row in standing_close["nontrading"].values()}
+        require(not (suspended_ids & {identity.lower() for identity in identities.values()}),
+                "MANAGED_STANDING_LIFECYCLE_IDENTITY")
     if initial:
         # Verify every bound SDK original before any provider request. This
         # normalized shape is intentionally distinct from REST's `class`.
@@ -1023,7 +1117,8 @@ def collect_groups(drive, meter, control, bootstrap, tracked, prior_coverage,
             meter.asset_symbols = tuple(group)  # each existing metered asset scope stays <=4
             recheck_records = {}
             if first is None or not any(t in first for t in group):
-                evidence = capture.precheck_assets(group, key, secret, meter.perform)
+                get = guarded_get if standing_close is not None else meter.perform
+                evidence = capture.precheck_assets(group, key, secret, get)
             else:
                 evidence = []
                 for t in group:
@@ -1054,7 +1149,8 @@ def collect_groups(drive, meter, control, bootstrap, tracked, prior_coverage,
             objects, valid, no_data, count = capture.capture_one_group(
                 drive, control["private_data_folder_id"], eligible, start, end, key, secret,
                 control["inventory_sha256"], os.environ.get("GITHUB_SHA", ""),
-                get=guarded_get if recheck_records else meter.perform, scope=dict(task_key=control["task_key"],
+                get=guarded_get if recheck_records or standing_close is not None else meter.perform,
+                scope=dict(task_key=control["task_key"],
                     namespace="managed-refresh-v1", input_sha256=control["inventory_sha256"]),
                 asset_evidence=[r for r in evidence if r["symbol"] in eligible])
             receipt = decode(private_bytes(drive, control["private_data_folder_id"], objects[-1], MAX_STATE))
@@ -1102,6 +1198,7 @@ def load_cadence_roster(control, drive, now):
 def execute(control, control_sha, policy, bootstrap, history, drive, meter, context,
             key, secret, clock=campaign.utc, meter_verifier=None, *, market_preflight,
             gh=campaign.gh_json):
+    require_standing_schedule(control, context)
     policy_tracked = set(policy["active_tickers"]) | set(policy["watch_tickers"])
     if control.get("benchmark_gap_recovery") is not True:
         require(policy_tracked <= set(control["authorized_tickers"]), "MANAGED_POLICY_SCOPE_CHANGED")
@@ -1126,10 +1223,14 @@ def execute(control, control_sha, policy, bootstrap, history, drive, meter, cont
         if parent is not None:
             previous = next(row for sha256, row in prior if sha256 == parent)
             require(previous["session"] < target, "MANAGED_RETAINED_QQQ_SESSION_REPLAY")
+    refs = standing_lifecycle_refs(control, subset, retained_start)
+    standing_close = (load_standing_lifecycle(drive, control, bootstrap, refs,
+                                            market_preflight["session_date"], clock)
+                      if refs is not None else None)
     reviewed_close = None
     recovery = None
     parent_baseline = {}
-    collectible = tracked
+    collectible = tracked if standing_close is None else tracked - standing_close["nontrading"].keys()
     if "same_session_recovery" in control:
         from tools.reconcile_a1_managed_close import (
             managed_recovery_run, prepare_same_session_recovery,
@@ -1173,6 +1274,9 @@ def execute(control, control_sha, policy, bootstrap, history, drive, meter, cont
     if reviewed_close is not None:
         terminal["reviewed_close_continuation"] = reviewed_close
     identity_kwargs = {}
+    if standing_close is not None:
+        terminal["standing_lifecycle"] = standing_close
+        identity_kwargs["standing_close"] = standing_close
     if "first_capture_identity" in control:
         terminal["first_capture_identity_evidence"] = []
         identity_kwargs["identity_evidence"] = terminal["first_capture_identity_evidence"]
@@ -1219,7 +1323,9 @@ def execute(control, control_sha, policy, bootstrap, history, drive, meter, cont
                 raise Refused(terminal["reason"])
         elif retained_start is not None:
             if (terminal["held"] or terminal["coverage_updates"] != dict.fromkeys(collectible, gate["session_date"])
-                    or (reviewed_close is not None and terminal["rows"] != 2 * len(collectible))):
+                    or ((reviewed_close is not None or standing_close is not None)
+                        and terminal["rows"] != 2 * len(collectible))
+                    or (standing_close is not None and terminal["reused"])):
                 terminal["reason"] = "MANAGED_RETAINED_QQQ_INCOMPLETE"
                 raise Refused(terminal["reason"])
         elif not updates and (scheduling is None or any(
@@ -1227,15 +1333,32 @@ def execute(control, control_sha, policy, bootstrap, history, drive, meter, cont
                 and coverage.get(t, "") < gate["session_date"] for t in tracked)):
             terminal["reason"] = "MANAGED_ALL_COMPONENTS_HELD"
             raise Refused(terminal["reason"])
+        if standing_close is not None:
+            require_standing_lifecycle_clock(standing_close, control, clock())
         terminal.update(state="COMPLETE", reason=None)
     except BaseException as exc:
-        if isinstance(exc, Refused) and str(exc) == "MANAGED_RENEWAL_START_WINDOW":
+        if isinstance(exc, Refused) and str(exc) in {
+            "MANAGED_RENEWAL_START_WINDOW", "MANAGED_STANDING_LIFECYCLE_CLOCK",
+        }:
             terminal["reason"] = str(exc)
         terminal.update(completed_at=clock().isoformat())
         capture.persist_object(drive, control["journal_folder_id"], encoded(terminal), ".json")
         raise
     terminal["meter_usage_before_checkpoint_publication"] = dict(meter.used)
-    stored = capture.persist_object(drive, control["journal_folder_id"], encoded(terminal), ".json")
+    guarded_completion = (
+        meter.guard_drive_create(lambda: require_standing_lifecycle_clock(standing_close, control, clock()))
+        if standing_close is not None else nullcontext()
+    )
+    try:
+        with guarded_completion:
+            stored = capture.persist_object(drive, control["journal_folder_id"], encoded(terminal), ".json")
+    except Refused as exc:
+        if standing_close is not None and str(exc) == "MANAGED_STANDING_LIFECYCLE_CLOCK":
+            # The transport check refused the COMPLETE POST before it was sent.
+            terminal.pop("meter_usage_before_checkpoint_publication")
+            terminal.update(state="BLOCKED", reason=str(exc), completed_at=clock().isoformat())
+            capture.persist_object(drive, control["journal_folder_id"], encoded(terminal), ".json")
+        raise
     meter.identity["managed_checkpoint_sha256"] = stored["sha256"]
     meter.save()
     # An earlier slot can already cover this session even if this batch did not visit it.
@@ -1247,8 +1370,9 @@ def execute(control, control_sha, policy, bootstrap, history, drive, meter, cont
                             pending=len(tracked) - len(current) - len(held_in_scope),
                             outside_scope=len(policy_tracked - tracked),
                             all_tracked_same_session=policy_tracked <= current)
-    if reviewed_close is not None:
-        nontrading_count = len(reviewed_close["nontrading"])
+    disposition = reviewed_close if standing_close is None else standing_close
+    if disposition is not None:
+        nontrading_count = len(disposition["nontrading"])
         session_coverage.update(official_nontrading=nontrading_count,
                                 pending=session_coverage["pending"] - nontrading_count)
     result = dict(status="REFRESH_CHECKPOINT_VERIFIED", session=terminal["session"],
@@ -1312,6 +1436,7 @@ def run(args, *, gh=campaign.gh_json, drive_factory=OwnerDrive, clock=campaign.u
                    now + timedelta(seconds=control["max_active_seconds_per_run"]))
     gh = MetadataReader(gh, deadline, clock)
     ctx = context_from_env()
+    require_standing_schedule(control, ctx)
     require_dec10_renewal_start(control, ctx, lambda: now)
     require(not gap or ctx["event"] == "workflow_dispatch", "MANAGED_BENCHMARK_GAP_ROUTE")
     require("same_session_recovery" not in control or ctx["event"] == "workflow_dispatch",
