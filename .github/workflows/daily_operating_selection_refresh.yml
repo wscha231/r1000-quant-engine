@@ -1991,9 +1991,9 @@ jobs:
             --latest-run outputs \
             --price-cache cache_prices \
             --output-dir outputs/reports \
+            --max-signal-date "${LAST_NYSE_SESSION_DATE:?}" \
             --require-current-latest-target \
-            2>&1 | tee outputs/full_rebuild_logs/daily_operating_target_books.log || \
-            echo "[daily-operating] operating target book build failed or timed out; freshness contract will block selection" | tee -a outputs/full_rebuild_logs/daily_operating_target_books.log
+            2>&1 | tee outputs/full_rebuild_logs/daily_operating_target_books.log
 
       - name: Ensure review-only forward paper bootstrap
         if: steps.market.outputs.ready == 'yes' && steps.market.outputs.catchup_mode != 'yes'
