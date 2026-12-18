@@ -1217,9 +1217,12 @@ def retain_price_prefix(old_rows,new_rows,retrieved,window_start=None):
     return sorted(prefix+new_rows,key=lambda r:r['observation_date']),len(prefix)
 
 
+MACRO_REUSE_BYTES = 64 * 1024 * 1024
+
+
 class Lake:
     """Catalog chain and small immutable pack objects, independent of paper state."""
-    def __init__(self, transport, workspace):
+    def __init__(self, transport, workspace, *, reuse_macro=False):
         self.transport=transport
         self.workspace=Path(workspace)
         self.workspace.mkdir(parents=True,exist_ok=True)
@@ -1227,7 +1230,9 @@ class Lake:
         self._pack_cache=(None,None)
         self._sec_original_lock=threading.Lock()
         self.pack_batch_observations=[]
-        self.parent,self.catalog=self.restore_catalog()
+        self._verified_macro={}
+        self._consumer_reads=None
+        self.parent,self.catalog=self.restore_catalog(reuse_macro=reuse_macro)
         self.before=copy.deepcopy(self.catalog)
 
     def read_hash(self, folder, sha):
@@ -1290,7 +1295,7 @@ class Lake:
                     counts['application_bytes']=size
             yield from values
 
-    def restore_catalog(self):
+    def restore_catalog(self, *, reuse_macro=False):
         with _history_phase('COMMIT_INVENTORY') as phase_counts:
             names=self.transport.names(f'{PREFIX}/commits')
             phase_counts['commits']=len(names)
@@ -1323,17 +1328,32 @@ class Lake:
                 pack_dependencies.setdefault(pack_id,set()).add(obj)
         if last is None:
             return None,dict(schema=SCHEMA,generation=0,datasets={},locations={},eligible_for_selector=False)
-        self.verify_pack_dependencies(pack_dependencies)
+        # Retain only tip objects, and expose them only after the full restore succeeds.
+        wanted=set()
+        if reuse_macro:
+            for key in _sql_keys(catalog):
+                entry=catalog['datasets'][key]
+                wanted.add(entry['normalized'])
+                wanted.update(entry.get('raw_objects',()))
+                # analyze_restored also verifies historical source lineage.
+                if key.startswith('current/') and entry.get('retained_expired_provider_rows'):
+                    wanted.update(entry['retained_source_objects'])
+            self._verified_macro=self.verify_pack_dependencies(pack_dependencies,wanted=wanted)
+        else:
+            self.verify_pack_dependencies(pack_dependencies)
         return parent,catalog
 
-    def verify_pack_dependencies(self,dependencies):
+    def verify_pack_dependencies(self,dependencies,*,wanted=()):
         """Verify each remote pack once per restore, never substituting local cache.
 
         Source 304 responses and macro-only consumers do not prove financial
         recovery. Recheck remote bytes at publication boundaries as well, since
         a pack can disappear after this Lake was constructed.
         """
+        retained={}
+        remaining=MACRO_REUSE_BYTES
         def verify(raw, objects):
+            nonlocal remaining
             require(len(raw)<20*1024*1024,'pack_size')
             with zipfile.ZipFile(io.BytesIO(raw)) as archive:
                 names=archive.namelist()
@@ -1342,13 +1362,17 @@ class Lake:
                 for obj in sorted(objects):
                     info=archive.getinfo(obj)
                     require(0<info.file_size<=MAX_OBJECT,'pack_member_size')
-                    require(digest(archive.read(info))==obj,'pack_object_hash')
+                    body=archive.read(info)
+                    require(digest(body)==obj,'pack_object_hash')
+                    if obj in wanted and obj not in retained and len(body)<=remaining:
+                        retained[obj]=body
+                        remaining-=len(body)
         with _history_phase('PACK_DEPENDENCIES', packs=len(dependencies), objects=sum(map(len, dependencies.values()))):
             batch=getattr(self.transport,'read_pack_batch',None)
             if not callable(batch) or not dependencies:
                 for pack_id,objects in sorted(dependencies.items()):
                     verify(self.read_hash('packs',pack_id),objects)
-                return
+                return retained
             inventory=self.transport.names(f'{PREFIX}/packs')
             require(isinstance(inventory,list) and len(inventory)==len(set(inventory))
                     and len(inventory)<=20000,'pack_batch_inventory')
@@ -1371,6 +1395,8 @@ class Lake:
                     finally:
                         counts['staged_bytes']=observation.get('staged_bytes',0)
                         counts['subprocess_attempts']=observation.get('subprocess_attempts',0)
+
+        return retained
 
     def object(self, raw):
         require(0<len(raw)<=MAX_OBJECT,'object_size')
@@ -1408,6 +1434,12 @@ class Lake:
             raw=self.pending[sha].read_bytes()
         else:
             pack_id=self.catalog['locations'][sha]
+            if self._consumer_reads is not None:
+                self._consumer_reads.setdefault(pack_id,set()).add(sha)
+            if sha in self._verified_macro:
+                raw=self._verified_macro[sha]
+                require(digest(raw)==sha,'object_hash')
+                return raw
             if self._pack_cache[0]!=pack_id:
                 cache=self.workspace/'pack-cache'/pack_id
                 if not cache.exists():
@@ -2303,6 +2335,11 @@ def analyze_restored(lake, root, start, through):
 def complete_consumer(consumer, result, reports, workspace, *, run_id, macro_start, through, report,
                       recovery=None, cycle=None):
     transport=consumer.transport
+    # Only ordinary legacy completion needs this boundary. Record cache hits
+    # and misses alike, including lineage reads performed during the study.
+    dependencies={} if recovery is None and cycle is None else None
+    if dependencies is not None:
+        consumer._consumer_reads=dependencies
     require(consumer.parent==result['commit_sha256'] and digest(encoded(consumer.catalog))==result['catalog_sha256'],
             'consumer_generation_mismatch')
     keys=_sql_keys(consumer.catalog)
@@ -2377,6 +2414,13 @@ def complete_consumer(consumer, result, reports, workspace, *, run_id, macro_sta
                 if (reports/name).is_file()}
         _validate_consumption_clocks(dict(result,created_at=audit_at),consumer.catalog,
                                      report,values,audit_at,keys,legacy=True)
+    if dependencies is not None:
+        consumer._consumer_reads=None
+        if dependencies:
+            # Outside the study's partial-result handler. A failed fresh read
+            # must stop publication before the first durable report.
+            with _history_phase('CONSUMER_PACK_RECHECK',packs=len(dependencies)):
+                consumer.verify_pack_dependencies(dependencies)
     durable_reports={}
     with _history_phase('REPORT_PUBLICATION') as phase_counts:
         for path in sorted(reports.glob('*.json')):
@@ -2655,7 +2699,7 @@ def main():
     # SQL materialization is available on demand. Restore separately verifies
     # all retained pack dependencies, including financial and historical data.
     with _history_phase('CLEAN_CONSUMER_RESTORE', commit_sha256=result['commit_sha256'], catalog_sha256=result['catalog_sha256']):
-        consumer=Lake(transport,Path(args.workspace)/'clean-consumer')
+        consumer=Lake(transport,Path(args.workspace)/'clean-consumer',reuse_macro=True)
     return complete_consumer(consumer,result,reports,args.workspace,run_id=args.run_id,
                              macro_start=args.macro_start,through=through,report=report)
 

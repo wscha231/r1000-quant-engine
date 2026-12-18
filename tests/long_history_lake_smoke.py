@@ -2016,6 +2016,59 @@ class HistoryTest(unittest.TestCase):
         self.assertTrue(self.lake.pack_batch_observations[-1]['cleanup_failed'])
         self.assertTrue(all(not p.exists() for p in transport.stages))
 
+    def test_clean_consumer_retained_lineage_limit_and_damage(self):
+        key='current/SP500'
+        self.lake.dataset(key,[b'original'],[dict(value=1)],dict(rows=1))
+        self.lake.publish('one',{})
+        writer=Lake(self.t,self.root/'second')
+        prior=writer.catalog['datasets'][key]['raw_objects'][0]
+        original=writer.get_bytes(prior)
+        writer.dataset(key,[b'new'],[dict(value=2)],dict(rows=1,
+            retained_expired_provider_rows=1,retained_source_objects=[prior]))
+        writer.publish('two',{})
+        for limit,reads in [(len(original)-1,1),(1024,0)]:
+            transport=self.batch_transport()
+            with patch('tools.long_history_lake.MACRO_REUSE_BYTES',limit):
+                reader=Lake(transport,self.root/str(limit),reuse_macro=True)
+            self.assertLessEqual(sum(map(len,reader._verified_macro.values())),limit)
+            with patch.object(transport,'read',wraps=transport.read) as read:
+                self.assertEqual(reader.get_bytes(prior),original)
+                self.assertEqual(read.call_count,reads)
+        reader._verified_macro[prior]=b'damaged'
+        with self.assertRaisesRegex(ValueError,'object_hash'):
+            reader.get_bytes(prior)
+
+    def test_clean_consumer_macro_reuse_is_bounded_and_instance_local(self):
+        key='current/TEST'
+        self.lake.dataset(key,[b'page'],[dict(value=7)],dict(rows=1))
+        self.put()
+        self.lake.publish('one',{})
+        entry=self.lake.catalog['datasets'][key]
+        obj=entry['normalized']
+        for label,enabled,limit,expected in [('baseline',False,1024,1),
+                                             ('bounded',True,0,1),
+                                             ('reuse',True,1024,0)]:
+            transport=self.batch_transport()
+            with patch('tools.long_history_lake.MACRO_REUSE_BYTES',limit):
+                reader=Lake(transport,self.root/label,reuse_macro=enabled)
+            with patch.object(transport,'read',wraps=transport.read) as read:
+                self.assertEqual(reader.get_records(key),[dict(value=7)])
+                reader.get_bytes(entry['raw_objects'][0])
+                self.assertEqual(read.call_count,expected)
+        self.assertEqual(set(reader._verified_macro),set(entry['objects']))
+        self.assertFalse((reader.workspace/'pack-cache').exists())
+        reader._verified_macro[obj]=b'corrupt'
+        with self.assertRaisesRegex(ValueError,'object_hash'):
+            reader.get_records(key)
+        other=Lake(self.batch_transport(),reader.workspace,reuse_macro=True)
+        self.assertEqual(other.get_records(key),[dict(value=7)])
+        pack=other.catalog['locations'][obj]
+        (self.root/'remote'/PREFIX/'packs'/pack).write_bytes(b'changed')
+        with self.assertRaisesRegex(ValueError,'remote_hash'):
+            other.publish('two',{})
+        with self.assertRaisesRegex(ValueError,'remote_hash'):
+            Lake(self.t,reader.workspace,reuse_macro=True)
+
     def test_pack_batch_each_boundary_is_fresh_and_does_not_seed_consumption_cache(self):
         dependencies=self.pack_dependencies(1);transport=self.batch_transport();self.lake.transport=transport
         self.lake.verify_pack_dependencies(dependencies);self.lake.verify_pack_dependencies(dependencies)
@@ -3217,6 +3270,65 @@ class MaterializationClockTest(unittest.TestCase):
                 run_id='legacy-sql',macro_start='1996-01-01',through=through or self.through,report=report)
         self.assertEqual(status,2)
         return reader
+
+    def _legacy_recheck(self,damage):
+        from contextlib import contextmanager
+        key=self.put()
+        self.lake.publish('prior',dict(through=self.through))
+        writer=Lake(self.transport,self.root/'second')
+        prior=writer.catalog['datasets'][key]['normalized']
+        self.lake=writer
+        writer.dataset(key,[b'new'],[dict(observation_date='2026-11-09',value=5)],
+            dict(evidence='current_only',retrieved_at='2026-11-10T06:39:00Z',rows=1,
+                 earliest='2026-11-09',latest='2026-11-09'))
+        entry=writer.catalog['datasets'][key]
+        entry.update(retained_source_objects=[prior],retained_expired_provider_rows=1)
+        result=writer.publish('legacy-sql',dict(through=self.through))
+        reader=Lake(self.transport,self.root/'reader',reuse_macro=True)
+        locations=reader.catalog['locations']
+        packs={locations[prior],locations[entry['normalized']]}
+        self.assertEqual(len(packs),2)
+        reports=self.root/'reports';reports.mkdir()
+        report=self.h.diagnostics(reader);report['status']='PARTIAL'
+        (reports/'quality.json').write_bytes(encoded(report))
+        def corrupt(obj):
+            (self.transport.root/PREFIX/'packs'/locations[obj]).write_bytes(b'changed')
+        if damage=='sql':corrupt(entry['normalized'])
+        def study(lake,*args):
+            lake.get_bytes(entry['raw_objects'][0])
+            lake.get_bytes(prior)
+            lake.get_bytes(prior)
+            if damage=='lineage':corrupt(prior)
+            return dict(tests_declared=[],as_of=self.now),{}
+        batches=[]
+        @contextmanager
+        def batch(group,observation):
+            batches.append(list(group))
+            yield self.transport.root/PREFIX/'packs'
+        with patch.object(self.h,'analyze_restored',side_effect=study) as analyze, \
+             patch.object(self.transport,'read_pack_batch',batch,create=True), \
+             patch.object(self.transport,'write',wraps=self.transport.write) as writes:
+            def run():
+                return self.h.complete_consumer(reader,result,reports,self.root,
+                    run_id='legacy-sql',macro_start='1996-01-01',through=self.through,report=report)
+            if damage:
+                with self.assertRaisesRegex(ValueError,'remote_hash'):run()
+                writes.assert_not_called()
+            else:
+                self.assertEqual(run(),2)
+                self.assertEqual(writes.call_count,5)
+            analyze.assert_called_once()
+            self.assertTrue((self.root/'macro.sqlite').exists())
+            self.assertEqual(batches,[sorted(packs)])
+
+    def test_legacy_recheck_refuses_damaged_sql_before_publication(self):
+        self._legacy_recheck('sql')
+
+    def test_legacy_recheck_refuses_damaged_lineage_before_publication(self):
+        self._legacy_recheck('lineage')
+
+    def test_legacy_recheck_batches_distinct_packs_once(self):
+        self._legacy_recheck(None)
 
     def test_legacy_after_midnight_can_consume_without_changing_observations_or_promoting_partial(self):
         reader=self.run_legacy_sql()
