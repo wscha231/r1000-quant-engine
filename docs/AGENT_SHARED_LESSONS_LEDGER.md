@@ -8,6 +8,9 @@ after approval and immutable genesis. Verify every restored head and the
 distinct session sequence before checking the next gap. A seed-only bootstrap
 is not a complete parent. Keep seed inputs separate from committed snapshots.
 These checks cannot grant migration authority or establish A4 readiness.
+Rehashing a continuation without its parent can pass a calendar check.
+Verify both embedded seed accounts and the first equity rows. Reject Windows
+junctions as well as symlinks before reading a restored archive.
 
 ## 2026-12-15 — Isolate ticker-only snapshots before computing historical factors
 

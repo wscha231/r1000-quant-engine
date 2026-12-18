@@ -9,10 +9,12 @@ unverifiable remote head fails closed rather than accepting a cache date.
 from __future__ import annotations
 
 import argparse
+import csv
 import hashlib
 import json
 import os
 import re
+import stat
 import tempfile
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
@@ -125,6 +127,46 @@ def nyse_sessions(prior_date: date, requested: date) -> list[str]:
     return [day.strftime("%Y-%m-%d") for day in schedule.index]
 
 
+def _check_epoch_paths(root: Path) -> None:
+    """Reject aliases before the selector follows any archive entry."""
+    def reject_alias(path: Path) -> None:
+        attributes = path.lstat()
+        if (stat.S_ISLNK(attributes.st_mode)
+                or getattr(attributes, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT):
+            raise ValueError("epoch_path_redirect")
+
+    if not root.is_absolute() or ".." in root.parts:
+        raise ValueError("epoch_path_redirect")
+    for parent in root.parents:
+        reject_alias(parent)
+    stack = [root]
+    while stack:
+        current = stack.pop()
+        reject_alias(current)
+        if current.is_dir():
+            stack.extend(current.iterdir())
+
+
+def _check_epoch_genesis(root: Path, start: date) -> None:
+    """A rehashed continuation can have an empty parent but an old seed."""
+    day = start.isoformat()
+    identity = json.loads((root / "genesis_identity.json").read_bytes())
+    if (identity.get("schema_version") != "run287-paper-genesis-identity-v1"
+            or identity.get("seed_dates") != [day]
+            or set(identity.get("portfolios", {})) != {"main", "concentrated"}):
+        raise ValueError("epoch_genesis_identity_mismatch")
+    for name in ("main", "concentrated"):
+        raw = (root / "bootstrap" / (name + "_account.json")).read_bytes()
+        account = json.loads(raw)
+        if (identity["portfolios"][name]["bootstrap_account_sha256"] != hashlib.sha256(raw).hexdigest()
+                or account.get("portfolio_kind") != name
+                or account.get("as_of_date") != day or account.get("seed_as_of_date") != day):
+            raise ValueError("epoch_genesis_account_mismatch")
+        with (root / name / "equity_curve.csv").open(encoding="utf-8-sig", newline="") as stream:
+            if [row["date"] for row in csv.DictReader(stream)] != [day]:
+                raise ValueError("epoch_genesis_curve_mismatch")
+
+
 def assess_epoch2(
     *,
     manifest: bytes,
@@ -199,6 +241,7 @@ def assess_epoch2(
     heads = restored_archive / m["heads_root"]
     if not heads.is_dir() or not remote_head:
         raise ValueError("BLOCKED_EPOCH2_NOT_INITIALIZED")
+    _check_epoch_paths(heads)
     selected = integrity.select_verified_immutable_paper_head(heads)
     prior, _, _ = verified_frontier(selected, remote_head)
     chain = selected["chain_snapshot_hashes"]
@@ -216,6 +259,7 @@ def assess_epoch2(
             observed.append(day)
     if observed != days[:len(observed)] or observed[-1] != prior:
         raise ValueError("epoch_chain_calendar_mismatch")
+    _check_epoch_genesis(heads / chain[0], start)
     result = assess(
         selection=selected, remote_head=remote_head, requested_session=requested_session,
         completed_sessions=[d.isoformat() for d in days if prior < d <= requested],

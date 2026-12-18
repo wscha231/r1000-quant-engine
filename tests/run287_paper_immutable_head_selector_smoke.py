@@ -313,6 +313,34 @@ def test_epoch2_restored_ledger_boundary() -> None:
         blocked("epoch_chain_calendar_mismatch", days[1], remote_head=second,
                 execution_approved_at=datetime.fromisoformat(late),
                 manifest=json.dumps(wrong_date).encode())
+        # A continuation with a freshly hashed root still carries the old
+        # bootstrap and history. Even a matching boundary digest cannot admit it.
+        replay = root / "continuation"
+        rehashed = replay / "paper"
+        shutil.copytree(heads / second, rehashed)
+        new = write_integrity_manifest(rehashed, as_of_date=days[1])["snapshot_hash"]
+        shutil.copytree(rehashed, replay / heads.name / new)
+        bad = json.dumps({**wrong_date, "root_snapshot_hash": new,
+                          "frozen_terminal": first}).encode()
+        blocked("epoch_genesis_identity_mismatch", days[1], restored_archive=replay,
+                execution_approved_at=datetime.fromisoformat(late), frozen_terminal=first,
+                remote_head=new, manifest=bad)
+
+        alias = root / "alias"
+        alias.mkdir()
+        link = alias / heads.name
+        if sys.platform == "win32":
+            import _winapi
+            _winapi.CreateJunction(str(heads), str(link))
+        else:
+            link.symlink_to(heads, target_is_directory=True)
+        try:
+            blocked("epoch_path_redirect", days[1], restored_archive=alias, remote_head=second)
+        finally:
+            if sys.platform == "win32":
+                link.rmdir()
+            else:
+                link.unlink()
         (heads / first).rename(root / "unavailable-first")
         _expect_blocked("parent is missing", lambda: probe(days[2], remote_head=second))
 
