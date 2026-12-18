@@ -13283,3 +13283,11 @@ round-trip precision for the as-traded path.
   signed refusal to prove its protected producer, job and original archive.
   Carry one full reservation per refusal. Keep the one-child limit, manual
   event and clock checks. [Hosted refusal](https://github.com/wscha231/r1000-quant-engine/actions/runs/49990549378)
+
+## 2026-12-18 - Separate target selection from valuation
+
+A later quote or feature timestamp can make a held target appear current.
+Verify each portfolio's original signal against the requested NYSE close
+before publishing either book. Stop the daily path before bootstrap when the
+builder refuses or times out, even if earlier CSVs still exist. Keep historical
+marking and the explicit catch-up route separate from new selections.

@@ -370,7 +370,54 @@ def test_approved_session_caps_later_prices_and_rejects_stale_selector() -> None
             operating_books.latest_price_close_date = original
 
 
+def test_daily_source_age_and_two_book_refusal() -> None:
+    from unittest.mock import patch
+
+    day = "2026-12-16"
+    with TemporaryDirectory() as tmp, patch.object(
+        operating_books, "latest_price_close_date", return_value=pd.Timestamp(day)
+    ):
+        root = Path(tmp)
+        out = root / "reports"
+        args = Namespace(latest_run=str(root), price_cache=str(root / "prices"),
+                         output_dir=str(out), require_current_latest_target=True, max_signal_date=day)
+        good = {"ticker": "AAA", "weight": 1.0, "rebalance_date": day}
+        write_csv(root / "portfolio_latest.csv", [good])
+        second = root / "concentrated_portfolio_latest.csv"
+        for invalid in (
+            [dict(good, rebalance_date="2026-04-30", feature_date=day)],
+            [dict(good, operating_signal_source_date="2026-04-30")],
+            [dict(good, operating_signal_source_date="")],
+            [dict(good, rebalance_date="2026-12-17")],
+            [dict(good, rebalance_date="bad")],
+            [dict(good, rebalance_date="2026-12-17", operating_signal_source_date=day)],
+            [dict(good, weight=0.5), dict(good, ticker="BBB", weight=0.5,
+                                        rebalance_date="2026-04-30")],
+        ):
+            write_csv(second, invalid)
+            result = build(args)
+            assert result["status"] == "blocked"
+            assert not result["books"][1]["operating_book_current"]
+            assert not list(out.glob("operating_*_target_book.csv"))
+        write_csv(second, [good])
+        assert build(args)["status"] == "blocked"  # No exact price.
+        history = out / "main_monthly_weights.csv"
+        close = pd.DataFrame({"close": [1.0]}, index=pd.to_datetime([day]))
+        with patch.object(operating_books, "load_price_series", return_value=close):
+            for old in (dict(good, weight=0.3), dict(good, ticker="OLD"),
+                        dict(good, operating_signal_source_date="2026-04-30")):
+                write_csv(history, [old])
+                assert build(args)["status"] == "blocked"
+            write_csv(history, [good])
+            assert build(args)["status"] == "completed"
+        assert len(list(out.glob("operating_*_target_book.csv"))) == 2
+        args.max_signal_date = None
+        write_csv(second, [dict(good, rebalance_date="2026-04-30")])
+        assert build(args)["status"] == "blocked"
+
+
 if __name__ == "__main__":
+    test_daily_source_age_and_two_book_refusal()
     test_operating_books_append_latest_close_targets()
     test_operating_books_do_not_use_future_recommended_next_run_date()
     test_existing_latest_close_row_is_marked_evidence_end_eligible()

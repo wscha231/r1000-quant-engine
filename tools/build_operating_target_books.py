@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import sys
 from datetime import datetime, timezone
 from pathlib import Path
@@ -296,6 +297,45 @@ def add_missing_columns(frame: pd.DataFrame, columns: list[str]) -> pd.DataFrame
     return out[columns].copy()
 
 
+def original_signal_day(latest: pd.DataFrame) -> pd.Timestamp | None:
+    """Require one original selection date for every positive-weight row."""
+    if latest.empty:
+        return None
+    # An appended book may itself become the next input. Never substitute
+    # the valuation date, a feature timestamp or a scheduled rebalance.
+    day = None
+    for field in ("operating_signal_source_date", "rebalance_date"):
+        if field not in latest:
+            continue
+        dates = pd.to_datetime(latest[field], format="%Y-%m-%d", errors="coerce")
+        if dates.isna().any() or dates.nunique() != 1:
+            return None
+        value = pd.Timestamp(dates.iloc[0]).normalize()
+        if day is not None and value != day:
+            return None
+        day = value
+    return day
+
+
+def has_session_close(price_cache: Path, ticker: str, day: pd.Timestamp) -> bool:
+    px = load_price_series(price_cache, ticker)
+    if px.empty or "close" not in px:
+        return False
+    close = px.loc[px.index.normalize() == day, "close"]
+    return len(close) == 1 and math.isfinite(close.iloc[0]) and close.iloc[0] > 0
+
+
+def matches_selection(current: pd.DataFrame, latest: pd.DataFrame) -> bool:
+    def weights(rows: pd.DataFrame) -> dict[str, float]:
+        return rows.groupby("ticker")["weight"].sum().to_dict()
+
+    actual, expected = weights(current), weights(latest)
+    return actual.keys() == expected.keys() and all(
+        math.isclose(value, expected[key], rel_tol=0, abs_tol=1e-12)
+        for key, value in actual.items()
+    )
+
+
 def build_book(
     *,
     portfolio: str,
@@ -306,7 +346,7 @@ def build_book(
 ) -> tuple[pd.DataFrame, dict[str, Any]]:
     history = read_csv(history_path)
     latest = normalize_latest_target(read_csv(latest_target_path), portfolio)
-    latest_target_date = latest_date_from_columns(latest, ["rebalance_date", "feature_date", "as_of_date", "last_trade_date"])
+    latest_target_date = original_signal_day(latest)
     latest, sec_metadata = attach_sec_evidence_features(
         latest_target_path.parent,
         latest,
@@ -331,7 +371,8 @@ def build_book(
         history["operating_decision_semantics"] = history.get("operating_decision_semantics", "historical_research_target_book")
     if "operating_appended" not in history.columns:
         history["operating_appended"] = False
-    if "operating_signal_source_date" not in history.columns:
+    has_history_source = "operating_signal_source_date" in history.columns
+    if not has_history_source:
         history["operating_signal_source_date"] = ""
     if "operating_latest_price_date" not in history.columns:
         history["operating_latest_price_date"] = ""
@@ -348,7 +389,10 @@ def build_book(
     price_close = observed_price_close
     if approved_max is not None and price_close is not None and pd.Timestamp(price_close).normalize() > approved_max:
         price_close = approved_max
+    if max_signal_date and approved_max is None:
+        raise ValueError("invalid approved signal date")
     signal_date = price_close or latest_target_date
+    same_selection = True
     appended = False
     append_reason = "latest target unavailable"
     latest_rows = pd.DataFrame()
@@ -384,12 +428,16 @@ def build_book(
                 current_mask = history["rebalance_date"].eq(
                     pd.Timestamp(price_close).normalize()
                 )
+                existing = history.loc[current_mask]
+                same_selection = matches_selection(existing, latest) and (
+                    not has_history_source or original_signal_day(existing) == price_close
+                )
                 history.loc[
                     current_mask, "operating_latest_price_date"
                 ] = date_text(price_close)
                 history.loc[
                     current_mask, "operating_evidence_end_eligible"
-                ] = True
+                ] = same_selection
 
     all_cols = list(dict.fromkeys(list(history.columns) + list(latest_rows.columns)))
     parts = [add_missing_columns(part, all_cols) for part in (history, latest_rows) if not part.empty]
@@ -414,17 +462,28 @@ def build_book(
         approved_max is not None
         and (not approved_source_session_match or not approved_output_session_ok)
     )
+    # A valuation at a later close may be retained for research. It cannot
+    # stand in for a fresh selection in the strict daily consumer.
+    source_current = bool(
+        latest_target_date is not None
+        and same_selection
+        and latest_target_date == price_close
+        and (approved_max is None or price_close == approved_max)
+    )
     operating_book_current = bool(
         not latest.empty
         and signal_date is not None
         and output_max is not None
-        and pd.Timestamp(output_max).normalize() >= pd.Timestamp(signal_date).normalize()
+        and source_current
+        and pd.Timestamp(output_max).normalize() == pd.Timestamp(signal_date).normalize()
     )
     freshness_error = ""
     if latest.empty:
         freshness_error = "latest target file is empty"
     elif signal_date is None:
         freshness_error = "could not infer an observable latest signal date from price cache or target dates"
+    elif not source_current:
+        freshness_error = "BLOCKED_STALE_TARGET: original selection and valuation session must match"
     elif not operating_book_current:
         freshness_error = "operating target book does not reach the latest observable signal date"
 
@@ -500,6 +559,7 @@ def build(args: argparse.Namespace) -> dict[str, Any]:
     ]
     summaries: list[dict[str, Any]] = []
     outputs: dict[str, str] = {}
+    pending = []
     for portfolio, history_path, latest_target_path in specs:
         book, summary = build_book(
             portfolio=portfolio,
@@ -508,8 +568,16 @@ def build(args: argparse.Namespace) -> dict[str, Any]:
             price_cache=price_cache,
             max_signal_date=getattr(args, "max_signal_date", None),
         )
+        if getattr(args, "require_current_latest_target", False) and summary["operating_book_current"]:
+            day = pd.Timestamp(summary["operating_signal_date"])
+            rows = book.loc[book["rebalance_date"] == date_text(day)]
+            if rows.empty or not all(
+                has_session_close(price_cache, ticker, day) for ticker in rows["ticker"].unique()
+            ):
+                summary["operating_book_current"] = False
+                summary["freshness_error"] = "BLOCKED_STALE_TARGET: missing or invalid exact close"
         out_path = output_dir / str(summary["output_name"])
-        book.to_csv(out_path, index=False)
+        pending.append((out_path, book))
         summary["output_path"] = str(out_path)
         outputs[f"{portfolio}_operating_target_book"] = str(out_path)
         summaries.append(summary)
@@ -522,6 +590,11 @@ def build(args: argparse.Namespace) -> dict[str, Any]:
             and not bool(row.get("operating_book_current"))
         )
     ]
+    if not blocked_books:
+        for out_path, book in pending:
+            book.to_csv(out_path, index=False)
+    else:
+        outputs.clear()
     payload = {
         "status": "blocked" if blocked_books else "completed",
         "blocked_reason": (
