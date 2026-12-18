@@ -21,6 +21,7 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
+from tools.run_broker_ledger_replay import CASH_TICKERS
 from tools.run_weekly_evaluation import load_price_series
 
 
@@ -267,7 +268,7 @@ def fill_latest_concentrated_filter_metadata(
     if portfolio != "concentrated" or latest_rows.empty:
         return latest_rows
     out = latest_rows.copy()
-    selected_names = int(out["ticker"].map(clean_ticker).replace("", pd.NA).nunique())
+    selected_names = len(set(out["ticker"].map(clean_ticker)) - CASH_TICKERS - {""})
     if selected_names > 3:
         raise ValueError(
             "latest concentrated target exceeds registered N=3 contract: "
@@ -325,6 +326,18 @@ def has_session_close(price_cache: Path, ticker: str, day: pd.Timestamp) -> bool
     return len(close) == 1 and math.isfinite(close.iloc[0]) and close.iloc[0] > 0
 
 
+def consistent_weights(rows: pd.DataFrame) -> bool:
+    # The account preview prefers target_weight, while the book uses weight.
+    if rows.empty or "weight" not in rows:
+        return False
+    weights = pd.to_numeric(rows["weight"], errors="coerce")
+    target = pd.to_numeric(rows.get("target_weight", weights), errors="coerce")
+    return all(
+        math.isfinite(a) and a >= 0 and math.isclose(a, b, rel_tol=0, abs_tol=1e-12)
+        for a, b in zip(weights, target)
+    )
+
+
 def matches_selection(current: pd.DataFrame, latest: pd.DataFrame) -> bool:
     def weights(rows: pd.DataFrame) -> dict[str, float]:
         return rows.groupby("ticker")["weight"].sum().to_dict()
@@ -345,7 +358,8 @@ def build_book(
     max_signal_date: str | None = None,
 ) -> tuple[pd.DataFrame, dict[str, Any]]:
     history = read_csv(history_path)
-    latest = normalize_latest_target(read_csv(latest_target_path), portfolio)
+    raw_latest = read_csv(latest_target_path)
+    latest = normalize_latest_target(raw_latest, portfolio)
     latest_target_date = original_signal_day(latest)
     latest, sec_metadata = attach_sec_evidence_features(
         latest_target_path.parent,
@@ -383,7 +397,8 @@ def build_book(
     # Do not use recommended_next_run_date here. It is a future scheduling hint,
     # not an observable signal date. Operating books must be dated to a price
     # close or an already-known feature/rebalance/as-of date.
-    observed_price_close = latest_price_close_date(price_cache, latest["ticker"].astype(str).tolist()) if not latest.empty else None
+    securities = sorted(set(latest["ticker"]) - CASH_TICKERS) if not latest.empty else []
+    observed_price_close = latest_price_close_date(price_cache, securities) if securities else None
     approved_max_raw = pd.to_datetime(max_signal_date, errors="coerce") if max_signal_date else pd.NaT
     approved_max = pd.Timestamp(approved_max_raw).normalize() if pd.notna(approved_max_raw) else None
     price_close = observed_price_close
@@ -467,6 +482,7 @@ def build_book(
     source_current = bool(
         latest_target_date is not None
         and same_selection
+        and consistent_weights(raw_latest)
         and latest_target_date == price_close
         and (approved_max is None or price_close == approved_max)
     )
@@ -571,11 +587,18 @@ def build(args: argparse.Namespace) -> dict[str, Any]:
         if getattr(args, "require_current_latest_target", False) and summary["operating_book_current"]:
             day = pd.Timestamp(summary["operating_signal_date"])
             rows = book.loc[book["rebalance_date"] == date_text(day)]
-            if rows.empty or not all(
-                has_session_close(price_cache, ticker, day) for ticker in rows["ticker"].unique()
+            securities = set(rows["ticker"]) - CASH_TICKERS
+            if not securities or not all(
+                has_session_close(price_cache, ticker, day) for ticker in securities
             ):
                 summary["operating_book_current"] = False
                 summary["freshness_error"] = "BLOCKED_STALE_TARGET: missing or invalid exact close"
+            elif portfolio == "concentrated" and len(securities) > 3:
+                summary["operating_book_current"] = False
+                summary["freshness_error"] = "BLOCKED_STALE_TARGET: too many concentrated names"
+            elif not consistent_weights(rows):
+                summary["operating_book_current"] = False
+                summary["freshness_error"] = "BLOCKED_STALE_TARGET: conflicting consumer weights"
         out_path = output_dir / str(summary["output_name"])
         pending.append((out_path, book))
         summary["output_path"] = str(out_path)

@@ -408,8 +408,19 @@ def test_daily_source_age_and_two_book_refusal() -> None:
                         dict(good, operating_signal_source_date="2026-04-30")):
                 write_csv(history, [old])
                 assert build(args)["status"] == "blocked"
+            write_csv(history, [dict(good, target_weight=0.2)])
+            assert build(args)["status"] == "blocked"
             write_csv(history, [good])
+            write_csv(root / "portfolio_latest.csv", [dict(good, target_weight=0.4)])
+            assert build(args)["status"] == "blocked"
+            write_csv(root / "portfolio_latest.csv", [good])
             assert build(args)["status"] == "completed"
+        with patch.object(operating_books, "load_price_series", side_effect=lambda _, ticker:
+                          pd.DataFrame() if ticker in {"CASH", "__CASH__"} else close):
+            for reserve in ("CASH", "__CASH__"):
+                write_csv(second, [dict(good, ticker=ticker, weight=0.25)
+                                   for ticker in ("AAA", "BBB", "CCC", reserve)])
+                assert build(args)["status"] == "completed"
         assert len(list(out.glob("operating_*_target_book.csv"))) == 2
         args.max_signal_date = None
         write_csv(second, [dict(good, rebalance_date="2026-04-30")])
