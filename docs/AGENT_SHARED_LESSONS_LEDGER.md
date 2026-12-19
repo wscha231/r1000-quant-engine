@@ -13318,3 +13318,7 @@ Sort every dictionary iteration that emits events so JSON state order cannot
 reorder a day's stops. In workflows, prefix tool settings with the job's own
 name: rclone reads any `RCLONE_*` variable as a flag, so `RCLONE_VERSION`
 became an invalid `--version` value.
+Do not register a lane's own smoke test in `tools/run_pr_validation.py`:
+that runner is pinned by the A6 proof inventory and the long-history
+auto profile, so a one-line registration fails CI and would invalidate the
+standing macro profile. Run the test as a step of the lane's own workflow.

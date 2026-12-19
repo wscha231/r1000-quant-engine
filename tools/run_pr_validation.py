@@ -62,7 +62,6 @@ DEFAULT_TESTS: list[tuple[str, list[str]]] = [
     ("tests/a4_regime_signals_smoke.py", []),
     ("tests/api_credentials_check_smoke.py", []),
     ("tests/smoke_test.py", []),
-    ("tests/clean_v2_paper_smoke.py", []),
     ("tests/broker_ledger_replay_smoke.py", []),
     ("tests/broker_cash_carry_smoke.py", []),
     ("tests/broker_ledger_correctness_smoke.py", []),
