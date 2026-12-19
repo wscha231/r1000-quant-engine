@@ -1,0 +1,303 @@
+"""Offline checks for research/clean_v2/paper.py on synthetic prices (no network, no private data).
+
+1. The account rules equal the registered clean_v2 variants (run_bt.py).
+2. Month-end picks and stop events equal bt.run's on the same data.
+3. One catch-up run equals one run per session (late runs change nothing).
+4. Data after a session never changes what was recorded for it.
+5. Splits keep the account value continuous; dividends are paid to cash.
+6. Uncommitted ledger rows are dropped; a lost state blocks; a half-written genesis restarts.
+7. A session counts only after its close; an unquoted holding is sold after the limit.
+
+Run: python tests/clean_v2_paper_smoke.py
+"""
+from __future__ import annotations
+
+import ast
+import json
+import shutil
+import sys
+import tempfile
+from pathlib import Path
+
+import numpy as np
+import pandas as pd
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "research" / "clean_v2"))
+import bt  # noqa: E402
+import paper  # noqa: E402
+
+GENESIS = pd.Timestamp("2025-01-31")
+UTC = "UTC"
+
+
+def synthetic(seed: int = 7, n: int = 40) -> tuple[pd.DataFrame, ...]:
+    rng = np.random.default_rng(seed)
+    days = pd.bdate_range("2024-01-01", "2025-12-31")
+    cols = {}
+    for k in range(n):
+        drift = rng.normal(0.0004, 0.0012)
+        shift = rng.normal(0.0, 0.0015)          # leadership changes half way through
+        mu = np.where(np.arange(len(days)) < len(days) // 2, drift, drift + shift)
+        r = mu + rng.normal(0, 0.018, len(days))
+        for _ in range(2):                        # a few crashes to trigger stops
+            at = rng.integers(300, len(days) - 5)
+            r[at] -= rng.uniform(0.0, 0.30)
+        cols[f"T{k:02d}"] = 40 * np.exp(np.cumsum(r))
+    C = pd.DataFrame(cols, index=days)
+    C["SPY"] = 400 * np.exp(np.cumsum(0.0004 + rng.normal(0, 0.01, len(days))))
+    C["BIL"] = 91 * np.exp(np.cumsum(np.full(len(days), 0.00015)))
+    C["HYG"] = 75 * np.exp(np.cumsum(rng.normal(0.0001, 0.003, len(days))))
+    C["IEF"] = 95 * np.exp(np.cumsum(rng.normal(0.0, 0.003, len(days))))
+    C["^VIX"] = 15.0
+    A = C.copy()
+    P = C.copy()
+    V = pd.DataFrame(1_000_000.0, index=days, columns=C.columns)
+    stocks = [c for c in C.columns if c.startswith("T")]
+    h1 = pd.DataFrame({"ticker": stocks[:36], "avail": pd.Timestamp("2023-12-01"), "pct": 1.0})
+    h2 = pd.DataFrame({"ticker": stocks[4:], "avail": pd.Timestamp("2025-06-02"), "pct": 1.0})
+    h = pd.concat([h1, h2], ignore_index=True)
+    return A, C, V, P, h
+
+
+def sectors_for(cols) -> dict:
+    return {t: f"S{int(t[1:]) % 3}" for t in cols if t.startswith("T")}
+
+
+def market(A, C, V, P, h, end=None) -> paper.Market:
+    cut = (lambda x: x.loc[:end]) if end is not None else (lambda x: x)
+    return paper.Market(A=cut(A), C=cut(C), V=cut(V), P=cut(P), h=h, sector_of=sectors_for(A.columns))
+
+
+def after_close(d) -> pd.Timestamp:
+    return (pd.Timestamp(d) + pd.Timedelta(days=1)).tz_localize(UTC) + pd.Timedelta(hours=3)
+
+
+def ledger(root: Path, name: str) -> dict[str, str]:
+    return {f: (root / name / f).read_text() for f in
+            ("state.json", "nav.csv", "orders.csv", "events.csv", "picks.csv")}
+
+
+def run_catchup(root: Path, frames, end=None) -> None:
+    A, C, V, P, h = frames
+    paper.run(root, market(A, C, V, P, h, GENESIS), after_close(GENESIS), "t")
+    last = A.index[-1] if end is None else pd.Timestamp(end)
+    paper.run(root, market(A, C, V, P, h, last), after_close(last), "t")
+
+
+# ---------------------------------------------------------------- tests
+def test_rules_match_registered_variants():
+    tree = ast.parse((ROOT / "research/clean_v2/run_bt.py").read_text())
+    node = next(n.value for n in ast.walk(tree)
+                if isinstance(n, ast.Assign) and getattr(n.targets[0], "id", "") == "VARIANTS")
+    variants = eval(compile(ast.Expression(node), "run_bt.py", "eval"), {"__builtins__": {}, "dict": dict})
+    for name, acct in paper.ACCOUNTS.items():
+        v = variants[acct["variant"]]
+        got = {k: acct[k] for k in ("n", "keep", "stop", "sector_cap")}
+        want = {"n": v["n"], "keep": v["keep"], "stop": v.get("stop"), "sector_cap": v.get("sector_cap")}
+        assert got == want, (name, got, want)
+        assert set(v) <= {"n", "keep", "stop", "sector_cap"}, (name, v)   # no regime, equal weight
+
+
+def test_decisions_match_bt_run():
+    frames = synthetic()
+    A, C, V, P, h = frames
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        run_catchup(root, frames)
+        last = A.index[-1]
+        saved_sectors, saved_traded = bt.sectors, bt.AS_TRADED
+        bt.sectors = lambda: sectors_for(A.columns)
+        bt.AS_TRADED = P
+        try:
+            for name, acct in paper.ACCOUNTS.items():
+                kw = {k: acct[k] for k in ("n", "keep", "stop", "sector_cap")}
+                nv, tr, lg, _ = bt.run(h, A, C, V, None, start=str(GENESIS.date()), **kw)
+                want_picks = {pd.Timestamp(r.date): set(r.picks.split(",")) for r in lg.itertuples()}
+                pk = pd.read_csv(root / name / "picks.csv")
+                pk = pk[pk.selected]
+                got_picks = {pd.Timestamp(s): set(g.ticker) for s, g in pk.groupby("signal_session")}
+                want_picks = {d: p for d, p in want_picks.items() if d < last}
+                assert got_picks == want_picks, (name, sorted(set(got_picks) ^ set(want_picks)))
+                want_stops = {(pd.Timestamp(d), t) for d, t in lg.attrs["stops"]}
+                ev = pd.read_csv(root / name / "events.csv")
+                got_stops = {(pd.Timestamp(r.session), r.ticker) for r in ev[ev.type == "stop"].itertuples()}
+                got_stops = {x for x in got_stops if x[0] < last}
+                assert got_stops == want_stops, (name, sorted(got_stops ^ want_stops)[:5])
+                assert len(want_stops) > 0, "synthetic data should trigger stops"
+                assert len(want_picks) >= 10
+        finally:
+            bt.sectors, bt.AS_TRADED = saved_sectors, saved_traded
+
+
+def test_catchup_equals_daily_runs():
+    frames = synthetic(seed=11)
+    A, C, V, P, h = frames
+    end = pd.Timestamp("2025-04-30")
+    with tempfile.TemporaryDirectory() as tmp:
+        one, daily = Path(tmp) / "one", Path(tmp) / "daily"
+        run_catchup(one, frames, end)
+        paper.run(daily, market(A, C, V, P, h, GENESIS), after_close(GENESIS), "t")
+        for d in A.index[(A.index > GENESIS) & (A.index <= end)]:
+            paper.run(daily, market(A, C, V, P, h, d), after_close(d), "t")
+            paper.run(daily, market(A, C, V, P, h, d), after_close(d), "t")   # a repeat run is a no-op
+        for name in paper.ACCOUNTS:
+            assert ledger(one, name) == ledger(daily, name), name
+
+
+def test_later_data_never_changes_recorded_sessions():
+    frames = synthetic(seed=5)
+    A, C, V, P, h = frames
+    cut = pd.Timestamp("2025-06-13")
+    bent = [x.copy() for x in (A, C, P)]
+    later = A.index > cut
+    for x in bent:
+        x.loc[later, [c for c in x.columns if c.startswith("T")]] *= 0.5   # crash after the cut
+    with tempfile.TemporaryDirectory() as tmp:
+        a, b = Path(tmp) / "a", Path(tmp) / "b"
+        run_catchup(a, frames)
+        run_catchup(b, (bent[0], bent[1], V, bent[2], h))
+        for name in paper.ACCOUNTS:
+            for f in ("nav", "orders", "events", "picks"):
+                x = pd.read_csv(a / name / f"{f}.csv", dtype={"session": str})
+                y = pd.read_csv(b / name / f"{f}.csv", dtype={"session": str})
+                x, y = x[x.session <= str(cut.date())], y[y.session <= str(cut.date())]
+                pd.testing.assert_frame_equal(x.reset_index(drop=True), y.reset_index(drop=True))
+            ya = pd.read_csv(b / name / "nav.csv")
+            assert ya.equity.iloc[-1] < pd.read_csv(a / name / "nav.csv").equity.iloc[-1]
+
+
+def _one_name_account(tmp: Path, mk: paper.Market, shares: int) -> paper.Account:
+    acc = paper.Account(tmp, "main")
+    acc.load()
+    d0 = mk.A.index[0]
+    acc.state = {"schema": paper.SCHEMA, "account": "main", "rules": dict(paper.ACCOUNTS["main"]),
+                 "genesis": {"signal_session": str(d0.date())}, "last_session": str(d0.date()),
+                 "last_selection_session": str(d0.date()), "cash": 0.0, "shares": {"X": shares},
+                 "picks_w": {"X": 1.0}, "stopped": [], "fresh_stops": [], "trackers": {},
+                 "no_quote": {}, "pending": False, "pending_reason": "", "spy_index": 1.0,
+                 "rows": {k: 0 for k in paper.LEDGER_FILES}}
+    return acc
+
+
+def test_split_and_dividend():
+    days = pd.bdate_range("2025-03-03", periods=4)
+    C = pd.DataFrame({"X": [50.0, 51.0, 51.0, 52.0], "SPY": 400.0, "BIL": 91.0}, index=days)
+    P = C.copy()
+    P.loc[days[0], "X"] = 100.0                    # as traded before a 2:1 split on day 1
+    A = C.copy()
+    A["X"] = C["X"] * np.array([1.0, 1.0, 1.01, 1.01])   # ex-dividend on day 2
+    V = pd.DataFrame(1e6, index=days, columns=C.columns)
+    mk = paper.Market(A=A, C=C, V=V, P=P, h=pd.DataFrame(columns=["ticker", "avail", "pct"]))
+    with tempfile.TemporaryDirectory() as tmp:
+        acc = _one_name_account(Path(tmp), mk, 10)
+        acc.step(mk, days[1], days[0])
+        assert acc.state["shares"] == {"X": 20}, acc.state["shares"]
+        assert abs(acc.rows["nav"][-1]["equity"] - 20 * 51.0) < 1e-9
+        acc.step(mk, days[2], days[1])
+        dps = 51.0 * (1 - 1 / 1.01)
+        assert abs(acc.state["cash"] - 20 * dps) < 1e-9, acc.state["cash"]
+        kinds = [e["type"] for e in acc.rows["events"]]
+        assert kinds == ["split", "dividend"], kinds
+
+
+def test_unquoted_holding_exits_after_limit():
+    days = pd.bdate_range("2025-03-03", periods=paper.STALE_EXIT_SESSIONS + 3)
+    C = pd.DataFrame({"X": 50.0, "SPY": 400.0, "BIL": 91.0}, index=days)
+    C.loc[days[2]:, "X"] = np.nan
+    A, P = C.copy(), C.copy()
+    V = pd.DataFrame(1e6, index=days, columns=C.columns)
+    mk = paper.Market(A=A, C=C, V=V, P=P, h=pd.DataFrame(columns=["ticker", "avail", "pct"]))
+    with tempfile.TemporaryDirectory() as tmp:
+        acc = _one_name_account(Path(tmp), mk, 10)
+        for prev, d in zip(days[:-1], days[1:]):
+            acc.step(mk, d, prev)
+        assert acc.state["shares"] == {}, acc.state["shares"]
+        assert abs(acc.state["cash"] - 10 * 50.0 * (1 - paper.COST)) < 1e-9
+        exits = [e for e in acc.rows["events"] if e["type"] == "stale_exit"]
+        assert len(exits) == 1 and exits[0]["session"] == str(days[1 + paper.STALE_EXIT_SESSIONS].date())
+        assert "X" in acc.state["stopped"]
+
+
+def test_commit_marker_and_guards():
+    frames = synthetic(seed=3)
+    A, C, V, P, h = frames
+    end = pd.Timestamp("2025-03-14")
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp) / "s"
+        run_catchup(root, frames, end)
+        before = ledger(root, "main")
+        with open(root / "main" / "nav.csv", "a") as fh:          # a row whose state never committed
+            fh.write("2025-03-17,1,1,0,0,0,1,False\n")
+        res = paper.run(root, market(A, C, V, P, h, end), after_close(end), "t")
+        assert {r["account"]: r["dropped_uncommitted"] for r in res}["main"] == 1
+        assert ledger(root, "main") == before
+
+        (root / "main" / "state.json").unlink()                    # lost state after genesis
+        try:
+            paper.run(root, market(A, C, V, P, h, end), after_close(end), "t")
+        except paper.Blocked:
+            pass
+        else:
+            raise AssertionError("missing state with a recorded genesis must block")
+
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp) / "g"
+        paper.run(root, market(A, C, V, P, h, GENESIS), after_close(GENESIS), "t")
+        (root / "concentrated" / "state.json").unlink()            # first upload half done
+        (root / paper.GENESIS_FILE).unlink()
+        paper.run(root, market(A, C, V, P, h, GENESIS), after_close(GENESIS), "t")
+        assert (root / "concentrated" / "state.json").exists() and (root / paper.GENESIS_FILE).exists()
+
+        d = A.index[A.index > GENESIS][3]
+        paper.run(root, market(A, C, V, P, h, d), after_close(d), "t")
+        (root / "concentrated" / "state.json").unlink()
+        (root / paper.GENESIS_FILE).unlink()
+        try:
+            paper.run(root, market(A, C, V, P, h, d), after_close(d), "t")
+        except paper.Blocked:
+            pass
+        else:
+            raise AssertionError("a lost state after sessions were processed must block")
+
+
+def test_session_counts_only_after_close():
+    idx = pd.DatetimeIndex(["2025-03-03", "2025-03-04"])
+    before = pd.Timestamp("2025-03-04 15:00", tz=paper.NY).tz_convert(UTC)
+    after = pd.Timestamp("2025-03-04 16:31", tz=paper.NY).tz_convert(UTC)
+    assert list(paper.completed_sessions(idx, before)) == [pd.Timestamp("2025-03-03")]
+    assert list(paper.completed_sessions(idx, after)) == list(idx)
+
+
+def test_genesis_trades_only_after_creation():
+    frames = synthetic(seed=9)
+    A, C, V, P, h = frames
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        run_catchup(root, frames, "2025-02-07")
+        st = json.loads((root / "main" / "state.json").read_text())
+        created = pd.Timestamp(st["genesis"]["created_utc"])
+        orders = pd.read_csv(root / "main" / "orders.csv")
+        first = pd.Timestamp(orders.session.min()).tz_localize(paper.NY) + pd.Timedelta(hours=16)
+        assert first > created, (first, created)          # the first fill price did not exist yet
+        assert st["genesis"]["signal_session"] == str(GENESIS.date())
+
+
+TESTS = [v for k, v in sorted(globals().items()) if k.startswith("test_") and callable(v)]
+
+
+def main() -> int:
+    failed = 0
+    for t in TESTS:
+        try:
+            t()
+            print(f"PASS {t.__name__}")
+        except Exception as exc:  # noqa: BLE001
+            failed += 1
+            print(f"FAIL {t.__name__}: {type(exc).__name__}: {exc}")
+    print(f"{len(TESTS) - failed}/{len(TESTS)} passed")
+    return 1 if failed else 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

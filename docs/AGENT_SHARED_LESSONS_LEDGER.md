@@ -13308,3 +13308,13 @@ builder refuses or times out, even if earlier CSVs still exist. Keep historical
 marking and the explicit catch-up route separate from new selections.
 Check the serialized output with the bootstrap reader. A second weight
 column or mixed selection counts can silently transfer a holding to cash.
+
+## 2026-12-19 - Append paper ledgers as text, not by rewriting parsed CSVs
+
+A catch-up run and one run per session produced ledgers that differed in the
+last float digit, because each run parsed and rewrote earlier rows. Append new
+rows as text, cut uncommitted rows as text, and read with round-trip precision.
+Sort every dictionary iteration that emits events so JSON state order cannot
+reorder a day's stops. In workflows, prefix tool settings with the job's own
+name: rclone reads any `RCLONE_*` variable as a flag, so `RCLONE_VERSION`
+became an invalid `--version` value.
