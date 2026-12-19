@@ -1,5 +1,11 @@
 # Agent Shared Lessons Ledger
 
+### 2026-12-19 - A tight trailing stop on a small momentum book costs more than a fixed cash share
+
+- Pre-registered test (`research/clean_v2/prereg/EXPOSURE_VS_STOP_V1.md`): on the 8-name Concentrated account, no stop with 80% stocks and 20% BIL returned 19.70% CAGR at -28.84% MDD versus 12.23% at -29.16% with the 15% trailing stop, better in both halves and at all three exposure levels. The stop fired 154 times in seven years, parked the cash until month-end through rebounds and raised turnover from 5.7x to 10.4x a year at 25bp.
+- On the 20-name Main account the same change only tied (+0.02pp at 80%), so the benefit depends on book size and stop width. Measure the stop's turnover and sit-out cost before assuming it is the cheapest way to meet a drawdown limit.
+- The no-stop drawdown was already known when the exposure grid was fixed, so treat the pass as a candidate for a separate forward Paper account, not as a replacement of the running one. The trade-off is a worse single month (-22.4% versus -15.0%).
+
 ### 2026-12-19 - Net income SUE does not improve the clean_v2 momentum accounts
 
 - A pre-registered test (`research/clean_v2/prereg/EARNINGS_SUE_V1.md`, committed before any fetch) added point-in-time net income SUE from first-filed SEC XBRL values to the Paper rules at 25bp. All four arms failed: each pushed MDD past -30%, Main lost 1.1-1.5pp CAGR, and the only gain (Concentrated blend, +0.77pp) came from 2023-2026 while 2020-2022 fell from 10.1% to 3.9%.
