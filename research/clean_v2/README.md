@@ -63,3 +63,29 @@ python research/clean_v2/surv.py                      # 생존편향 측정
 - 저장: 가격과 계좌 기록은 Google Drive의 `paper_clean_v2/`에만 둡니다(공개 저장소에는 넣지 않음). `ledger/<계좌>/`에 `nav.csv`, `orders.csv`, `events.csv`, `picks.csv`, `holdings_latest.csv`, `state.json`; 요약은 `ledger/SUMMARY.md`, 실행 기록은 `LAST_RUN.json`(`success`는 계좌 기록이 Drive에 저장된 경우만; 계산만 되고 저장이 실패하면 `computed_not_saved`).
 - `state.json`이 기록 확정 표시입니다. 기록 파일을 먼저 올리고 `state.json`을 마지막에 올립니다. 확정되지 않은 행은 다음 실행이 지우고 다시 기록합니다. 시작 기록(`GENESIS.json`)이 있는데 상태가 사라지면 멈추고(BLOCKED) 사람을 기다립니다.
 - 검증: `python tests/clean_v2_paper_smoke.py` (합성 가격, 네트워크 없음). 매 실행 전에 워크플로가 먼저 돌립니다. 이 테스트는 `tools/run_pr_validation.py`에 등록하지 않습니다(그 파일은 다른 검증 체계에 고정되어 있음).
+
+## 실적 개선 신호(SUE) 시험 v1 — 기각 (2026-12-19)
+
+Paper 규칙(`main_stop`, `conc_sector_stop`)에 분기 순이익 서프라이즈(SUE)를 더하면 나아지는지 시험했습니다. 판정 기준은 자료를 받기 전에 `prereg/EARNINGS_SUE_V1.md`로 먼저 커밋해 고정했습니다.
+
+- 자료: SEC XBRL `companyconcept`의 `NetIncomeLoss`(8분기 미만이면 `ProfitLoss`). 기간마다 처음 공시된 값만 쓰고, 공시 다음 날부터 사용합니다. 4분기는 연간에서 9개월 누계를 뺍니다.
+- SUE: 작년 같은 분기 대비 증감 ÷ 최근 8개 증감의 표준편차(최소 6개). 공시 후 135일이 지나면 쓰지 않습니다.
+- 변형: B = 기존 점수, E1 = 기존 점수 80% + SUE 순위 20%(값 없으면 중간), E2 = SUE가 음수인 종목 제외(값 없으면 유지).
+- 기간과 비용: 2019-12-31 ~ 2026-12-18, 주식·ETF 모두 편도 25bp.
+- 채택 조건: CAGR +1.0%p 이상, MDD -30% 이내, 두 구간(2020~2022, 2023~2026) 모두 개선, Sharpe 하락 0.05 이하. 넷 다 맞아야 채택합니다.
+
+| 계좌 | 변형 | CAGR | MDD | Sharpe | 2020~2022 CAGR | 2023~2026 CAGR |
+|---|---|---|---|---|---|---|
+| Main | B | 15.49% | -28.78% | 0.69 | 13.75% | 16.82% |
+| Main | E1 | 14.39% | -33.67% | 0.66 | 11.47% | 16.66% |
+| Main | E2 | 13.95% | -32.05% | 0.64 | 12.45% | 15.09% |
+| Concentrated | B | 12.23% | -29.16% | 0.57 | 10.13% | 13.83% |
+| Concentrated | E1 | 12.99% | -34.87% | 0.60 | 3.87% | 20.42% |
+| Concentrated | E2 | 9.83% | -31.54% | 0.49 | 11.69% | 8.45% |
+
+- 판정: 두 계좌 모두 기각. 네 변형 모두 MDD가 -30%를 넘었습니다. Concentrated E1만 CAGR이 올랐지만(+0.77%p) 기준 +1.0%p에 못 미치고, 2020~2022 구간은 오히려 크게 나빠졌습니다.
+- 신호 자체가 약합니다. 매월 SUE와 다음 달 수익률의 순위상관 평균 0.0126(t 1.21, 84개월 중 57%가 양수). 후보 종목 중 SUE가 있는 비율은 평균 86.9%(최저 82.8%).
+- Paper는 바뀌지 않습니다. 기존 규칙 그대로 진행합니다.
+- 다시 해볼 때는 새 사전등록이 필요합니다(같은 자료로 가중치나 기준만 바꿔 다시 돌리지 않습니다).
+- 재현: `python research/clean_v2/sec_earnings.py fetch` → `build` → `python research/clean_v2/run_earnings.py`. SUE 표는 비공개 자료 폴더(`R1000_PRIVATE_DATA_DIR`)의 `sec_concepts/sue_v1.csv`에 만들어지고 공개 저장소에는 넣지 않습니다(이번 표: sha256 `d536be06eb489fe6076dd7ec5bf48c07cc28c7c58cfc4beaa2d0d8a367398db8`, 49,950행, 1,115개 회사). 나중에 다시 받으면 그 뒤 공시가 더해져 sha256이 달라질 수 있습니다. 집계 지표만 `results/earnings_sue_v1.json`에 둡니다.
+- 검증: `python tests/clean_v2_sue_smoke.py` (합성 공시 자료, 네트워크 없음).
