@@ -13293,6 +13293,15 @@ usage and avoid a second POST after an uncertain response. The five-session
 simulation verifies chaining only. Real capture still requires a bound control,
 an effective OWNER grant, a verified predecessor and original daily evidence.
 
+## 2026-12-18 - Validate corporate actions by trading session
+
+Distinct timestamps on one session can repeat a stock split. An undated action
+discarded during cleaning can also change all prior prices. In the as-traded
+Paper capture, reject both before conversion. Keep valid action-only rows and
+verify forward and reverse splits conserve value under a flat economic price.
+Require a calendar date before conversion. Numeric dates can be interpreted
+as nanoseconds in 1970 and evade the required-session price check.
+
 ### 2026-12-18 - Independently verify issuer keys in standing witnesses
 
 An identical typo in the standing policy and its fixture passed offline tests.
