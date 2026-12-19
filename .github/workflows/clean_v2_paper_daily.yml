@@ -1,0 +1,294 @@
+name: clean_v2 Paper daily
+
+# Forward paper accounts on the clean_v2 rules (research/clean_v2/paper.py).
+# Each run catches up every completed session since the last recorded one, so a
+# late, dropped or failed run is repaired by the next slot. Prices are Yahoo
+# (licensed for personal research): the price store, the ledger and every
+# account value stay in Google Drive. Logs carry counts and dates only.
+
+on:
+  schedule:
+    - cron: '40 22 * * 1-5'   # after the close (17:40 / 18:40 New York)
+    - cron: '40 3 * * 2-6'    # retry slot
+    - cron: '40 9 * * 2-6'    # retry slot
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: clean-v2-paper
+  cancel-in-progress: false
+
+jobs:
+  paper:
+    # One writer: only the default branch's code may advance the accounts.
+    if: github.ref == 'refs/heads/master'
+    runs-on: ubuntu-latest
+    timeout-minutes: 75
+    env:
+      GDRIVE_FOLDER_NAME: r1000_top30_institutional
+      PAPER_REMOTE_DIR: paper_clean_v2
+      # Not RCLONE_*: rclone reads RCLONE_<FLAG> variables as its own flags.
+      PAPER_RCLONE_VERSION: 1.75.0
+      PAPER_RCLONE_ZIP_SHA256: aa2804e08f48250e71009c727124b6341cd0288465804a9a09d14663cabafbaa
+    steps:
+      - name: Wait outside regular market hours
+        id: hours
+        run: |
+          set -euo pipefail
+          dow="$(date -u +%u)"; hm="$(date -u +%H%M)"
+          # 13:00-21:15 UTC on weekdays covers the session in summer and winter;
+          # a bar fetched then would be intraday. The next slot catches up.
+          if [ "$dow" -le 5 ] && [ "$hm" -ge 1300 ] && [ "$hm" -lt 2115 ]; then
+            echo "run=no" >> "$GITHUB_OUTPUT"
+            echo "[paper] market hours; skipping (next slot catches up)"
+          else
+            echo "run=yes" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Checkout
+        if: steps.hours.outputs.run == 'yes'
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Set up Python
+        if: steps.hours.outputs.run == 'yes'
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Install dependencies
+        if: steps.hours.outputs.run == 'yes'
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install "pandas>=2.2.0,<3.0" "numpy" "pyarrow>=15.0.0" "requests>=2.31.0" "yfinance>=0.2.40" \
+            "pandas_market_calendars>=4.4.0"
+
+      - name: Configure rclone
+        if: steps.hours.outputs.run == 'yes'
+        env:
+          GOOGLE_SERVICE_ACCOUNT_KEY: ${{ secrets.GOOGLE_SERVICE_ACCOUNT_KEY }}
+          RCLONE_CONFIG_GDRIVE: ${{ secrets.RCLONE_CONFIG_GDRIVE }}
+          GDRIVE_ROOT_FOLDER_ID: ${{ vars.GDRIVE_ROOT_FOLDER_ID || secrets.GDRIVE_ROOT_FOLDER_ID }}
+        run: |
+          set -euo pipefail
+          if [ -z "${RCLONE_CONFIG_GDRIVE:-}" ] && [ -z "${GOOGLE_SERVICE_ACCOUNT_KEY:-}" ]; then
+            echo "::error::No Google Drive auth: the paper ledger must not run without durable storage"
+            exit 1
+          fi
+          zip="$RUNNER_TEMP/rclone.zip"
+          curl -fsSLo "$zip" "https://downloads.rclone.org/v${PAPER_RCLONE_VERSION}/rclone-v${PAPER_RCLONE_VERSION}-linux-amd64.zip"
+          echo "${PAPER_RCLONE_ZIP_SHA256}  $zip" | sha256sum --check --strict
+          unzip -q "$zip" -d "$RUNNER_TEMP/rclone"
+          sudo install -m 0755 "$RUNNER_TEMP/rclone/rclone-v${PAPER_RCLONE_VERSION}-linux-amd64/rclone" /usr/local/bin/rclone
+          mkdir -p ~/.config/rclone
+          if [ -n "${RCLONE_CONFIG_GDRIVE:-}" ]; then
+            echo "$RCLONE_CONFIG_GDRIVE" > ~/.config/rclone/rclone.conf
+          else
+            echo "$GOOGLE_SERVICE_ACCOUNT_KEY" > "$RUNNER_TEMP/sa.json"
+            {
+              printf '%s\n' '[gdrive]' 'type = drive' 'scope = drive' "service_account_file = $RUNNER_TEMP/sa.json"
+              if [ -n "${GDRIVE_ROOT_FOLDER_ID:-}" ]; then
+                printf 'root_folder_id = %s\n' "$GDRIVE_ROOT_FOLDER_ID"
+              fi
+            } > ~/.config/rclone/rclone.conf
+          fi
+          if [ -n "${GDRIVE_ROOT_FOLDER_ID:-}" ]; then
+            BASE="gdrive:${PAPER_REMOTE_DIR}"
+          else
+            BASE="gdrive:${GDRIVE_FOLDER_NAME}/${PAPER_REMOTE_DIR}"
+          fi
+          {
+            echo "PAPER_BASE=$BASE"
+            echo "PAPER_DIR=$RUNNER_TEMP/paper_ledger"
+            echo "R1000_PRIVATE_DATA_DIR=$RUNNER_TEMP/private_store"
+            echo "CLEAN_V2_OUT=$RUNNER_TEMP/clean_v2_bt"
+          } >> "$GITHUB_ENV"
+
+      - name: Restore the ledger
+        id: ledger
+        if: steps.hours.outputs.run == 'yes'
+        run: |
+          set -euo pipefail
+          mkdir -p "$PAPER_DIR"
+          set +e
+          rclone lsf "$PAPER_BASE/ledger" > "$RUNNER_TEMP/ledger_ls.txt" 2> "$RUNNER_TEMP/ledger_ls.err"
+          code=$?
+          set -e
+          if [ "$code" -eq 3 ]; then
+            echo "[paper] no ledger on Drive yet: this run creates the accounts"
+          elif [ "$code" -ne 0 ]; then
+            echo "::error::Drive listing failed (exit $code); refusing to run without the ledger"
+            exit 1
+          else
+            rclone copy "$PAPER_BASE/ledger" "$PAPER_DIR"
+          fi
+          python - <<'PY' >> "$GITHUB_OUTPUT"
+          import json, os
+          from pathlib import Path
+          root = Path(os.environ["PAPER_DIR"])
+          last = []
+          for a in ("main", "concentrated"):
+              p = root / a / "state.json"
+              last.append(json.loads(p.read_text())["last_session"] if p.exists() else "")
+          print("oldest=" + (min(last) if all(last) else ""))
+          PY
+
+      - name: Check for a new completed session
+        id: probe
+        if: steps.hours.outputs.run == 'yes'
+        env:
+          OLDEST: ${{ steps.ledger.outputs.oldest }}
+        run: |
+          set -euo pipefail
+          latest="$(python research/clean_v2/paper.py probe 2>/dev/null | tail -1 || true)"
+          echo "[paper] recorded=${OLDEST:-none} latest_completed=${latest:-unknown}"
+          if [ -n "${OLDEST:-}" ] && [ -n "$latest" ] && [[ ! "$latest" > "$OLDEST" ]]; then
+            echo "work=no" >> "$GITHUB_OUTPUT"
+            echo "[paper] nothing new to record"
+          else
+            echo "work=yes" >> "$GITHUB_OUTPUT"
+          fi
+          days=7
+          if [ -n "${OLDEST:-}" ]; then
+            gap=$(( ( $(date -u +%s) - $(date -u -d "$OLDEST" +%s) ) / 86400 + 3 ))
+            [ "$gap" -gt "$days" ] && days="$gap"
+          fi
+          echo "refresh_days=$days" >> "$GITHUB_OUTPUT"
+
+      - name: Restore the private price store and public overlay
+        if: steps.hours.outputs.run == 'yes' && steps.probe.outputs.work == 'yes'
+        run: |
+          set -euo pipefail
+          mkdir -p "$R1000_PRIVATE_DATA_DIR"
+          if rclone lsf "$PAPER_BASE/private_store.tar" 2>/dev/null | grep -qx 'private_store.tar'; then
+            rclone copyto "$PAPER_BASE/private_store.tar" "$RUNNER_TEMP/private_store.tar"
+            tar -xf "$RUNNER_TEMP/private_store.tar" -C "$R1000_PRIVATE_DATA_DIR"
+            echo "[paper] price store restored: $(ls "$R1000_PRIVATE_DATA_DIR/prices_yahoo" | wc -l) files"
+          else
+            echo "[paper] no price store yet: full download"
+          fi
+          if rclone lsf "$PAPER_BASE/public_overlay" >/dev/null 2>&1; then
+            rclone copy "$PAPER_BASE/public_overlay" data_system/public
+          fi
+
+      - name: Refresh IWB membership and identifiers (weekly)
+        id: ident
+        if: steps.hours.outputs.run == 'yes' && steps.probe.outputs.work == 'yes'
+        run: |
+          set -uo pipefail
+          stamp=data_system/public/paper_identifier_refresh_utc.txt
+          due=yes
+          if [ -s "$stamp" ]; then
+            age=$(( ( $(date -u +%s) - $(date -u -d "$(cat "$stamp")" +%s) ) / 86400 ))
+            [ "$age" -lt 7 ] && due=no
+          fi
+          echo "due=$due" >> "$GITHUB_OUTPUT"
+          if [ "$due" = yes ]; then
+            python data_system/collectors/sec_iwb_membership.py || echo "::warning::IWB membership refresh failed; using the last good file"
+            python data_system/collectors/openfigi_cusip_map.py || echo "::warning::OpenFIGI refresh failed; using the last good map"
+          fi
+
+      - name: Refresh Yahoo prices
+        if: steps.hours.outputs.run == 'yes' && steps.probe.outputs.work == 'yes'
+        env:
+          REFRESH_DAYS: ${{ steps.probe.outputs.refresh_days }}
+        run: |
+          set -uo pipefail
+          python data_system/collectors/yahoo_prices.py --refresh-days "$REFRESH_DAYS" \
+            || echo "::warning::some tickers kept their stored history (see log); paper.py checks coverage"
+
+      - name: Verify tickers and sectors (weekly)
+        if: steps.hours.outputs.run == 'yes' && steps.probe.outputs.work == 'yes' && steps.ident.outputs.due == 'yes'
+        run: |
+          set -uo pipefail
+          python data_system/collectors/verify_identifiers.py || echo "::warning::ticker verification failed; using the last good map"
+          python data_system/collectors/sec_company_profile.py || echo "::warning::sector refresh failed; using the last good profile"
+          date -u +%Y-%m-%dT%H:%M:%SZ > data_system/public/paper_identifier_refresh_utc.txt
+
+      - name: Check the paper engine on synthetic prices
+        if: steps.hours.outputs.run == 'yes' && steps.probe.outputs.work == 'yes'
+        run: python tests/clean_v2_paper_smoke.py
+
+      - name: Advance the paper accounts
+        id: paper
+        if: steps.hours.outputs.run == 'yes' && steps.probe.outputs.work == 'yes'
+        run: |
+          set -euo pipefail
+          python research/clean_v2/paper.py run --state-dir "$PAPER_DIR" --code-sha "$GITHUB_SHA" \
+            | tee "$RUNNER_TEMP/paper.log"
+
+      - name: Save the ledger (state.json last)
+        id: save_ledger
+        if: steps.paper.outcome == 'success'
+        run: |
+          set -euo pipefail
+          # Ledger rows first, then each account's state.json (the commit marker),
+          # then GENESIS.json. An interrupted upload leaves rows past the marker,
+          # which the next run drops and records again.
+          rclone copy "$PAPER_DIR" "$PAPER_BASE/ledger" --exclude "state.json" --exclude "GENESIS.json" --exclude ".*"
+          rclone copy "$PAPER_DIR" "$PAPER_BASE/ledger" --include "/main/state.json" --include "/concentrated/state.json"
+          if [ -s "$PAPER_DIR/GENESIS.json" ]; then
+            rclone copy "$PAPER_DIR" "$PAPER_BASE/ledger" --include "/GENESIS.json"
+          fi
+          for a in main concentrated; do
+            last="$(python -c 'import json,sys; print(json.load(open(sys.argv[1]))["last_session"])' "$PAPER_DIR/$a/state.json")"
+            rclone copyto "$PAPER_DIR/$a/state.json" "$PAPER_BASE/state_history/${last}_${a}.json"
+          done
+
+      - name: Save the price store and public overlay
+        id: save_store
+        if: steps.paper.outcome == 'success'
+        run: |
+          set -euo pipefail
+          mkdir -p "$R1000_PRIVATE_DATA_DIR/prices_yahoo" "$R1000_PRIVATE_DATA_DIR/cache"
+          tar -cf "$RUNNER_TEMP/private_store.tar" -C "$R1000_PRIVATE_DATA_DIR" prices_yahoo cache
+          rclone copyto "$RUNNER_TEMP/private_store.tar" "$PAPER_BASE/private_store.tar.partial"
+          rclone moveto "$PAPER_BASE/private_store.tar.partial" "$PAPER_BASE/private_store.tar"
+          mkdir -p "$RUNNER_TEMP/overlay"
+          cp -a data_system/public/iwb_membership data_system/public/identifiers "$RUNNER_TEMP/overlay/"
+          cp -a data_system/public/status.json "$RUNNER_TEMP/overlay/" 2>/dev/null || true
+          cp -a data_system/public/paper_identifier_refresh_utc.txt "$RUNNER_TEMP/overlay/" 2>/dev/null || true
+          rclone copy "$RUNNER_TEMP/overlay" "$PAPER_BASE/public_overlay"
+
+      - name: Record this run
+        if: always() && steps.hours.outputs.run == 'yes' && env.PAPER_BASE != ''
+        env:
+          HOURS: ${{ steps.hours.outputs.run }}
+          WORK: ${{ steps.probe.outputs.work }}
+          OUTCOME: ${{ steps.paper.outcome }}
+          SAVE_LEDGER: ${{ steps.save_ledger.outcome }}
+          SAVE_STORE: ${{ steps.save_store.outcome }}
+        run: |
+          set -uo pipefail
+          # Success means the accounts advanced AND the ledger reached Drive; a session
+          # computed here but not saved is not completed (the next run recomputes it).
+          status="${OUTCOME:-skipped}"
+          if [ "${WORK:-}" = "no" ]; then
+            status="nothing_new"
+          elif [ "$OUTCOME" = "success" ] && [ "${SAVE_LEDGER:-}" != "success" ]; then
+            status="computed_not_saved"
+          elif [ "$OUTCOME" = "success" ] && [ "${SAVE_STORE:-}" != "success" ]; then
+            status="ledger_saved_store_not_saved"
+          fi
+          python - "$status" "${SAVE_LEDGER:-}" "${SAVE_STORE:-}" <<'PY' > "$RUNNER_TEMP/LAST_RUN.json"
+          import json, os, sys
+          from datetime import datetime, timezone
+          from pathlib import Path
+          log = Path(os.environ["RUNNER_TEMP"]) / "paper.log"
+          print(json.dumps({
+              "status": sys.argv[1],
+              "ledger_saved": sys.argv[2] == "success", "store_saved": sys.argv[3] == "success",
+              "finished_utc": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+              "run_id": os.environ.get("GITHUB_RUN_ID"), "code_sha": os.environ.get("GITHUB_SHA"),
+              "log": log.read_text().splitlines() if log.exists() else [],
+          }, indent=1))
+          PY
+          rclone copyto "$RUNNER_TEMP/LAST_RUN.json" "$PAPER_BASE/LAST_RUN.json" || true
+          {
+            echo "### clean_v2 Paper"
+            echo "status: $status (ledger save: ${SAVE_LEDGER:-not run}, store save: ${SAVE_STORE:-not run})"
+            if [ -f "$RUNNER_TEMP/paper.log" ]; then sed 's/^/    /' "$RUNNER_TEMP/paper.log"; fi
+          } >> "$GITHUB_STEP_SUMMARY"
