@@ -1,5 +1,11 @@
 # Agent Shared Lessons Ledger
 
+### 2026-12-19 - Net income SUE does not improve the clean_v2 momentum accounts
+
+- A pre-registered test (`research/clean_v2/prereg/EARNINGS_SUE_V1.md`, committed before any fetch) added point-in-time net income SUE from first-filed SEC XBRL values to the Paper rules at 25bp. All four arms failed: each pushed MDD past -30%, Main lost 1.1-1.5pp CAGR, and the only gain (Concentrated blend, +0.77pp) came from 2023-2026 while 2020-2022 fell from 10.1% to 3.9%.
+- The signal was weak before any portfolio effect: monthly rank IC 0.0126 (t 1.21) over 84 months at 87% coverage. Check IC and both halves before trying weights; filtering negative surprises out of a momentum list hurt both accounts.
+- Do not rerun the same data with new weights or thresholds. A new earnings signal needs a new pre-registration. Keep derived SEC tables in the private data folder and publish only aggregate metrics.
+
 ## 2026-12-15 — Isolate ticker-only snapshots before computing historical factors
 
 - Clearing selected columns after computing valuation left derived scores sensitive to a later quote. A maximum date, including a one-month replay, is not evidence of current availability. Keep the latest coverage view separate, block undated fallback lookups in historical computations, and test both historical invariance and the current positive control.
