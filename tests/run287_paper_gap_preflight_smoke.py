@@ -26,7 +26,7 @@ def receipt() -> dict:
         "root_snapshot_hash": A,
         "terminal_snapshot_hash": C,
         "selected_snapshot_hash": C,
-        "selected_head_dir": "/tmp/verified/heads/" + C,
+        "selected_head_dir": str(Path("/tmp/verified/heads") / C),
         "selected_as_of_date": "2026-07-27",
         "chain_snapshot_hashes": [A, B, C],
     }

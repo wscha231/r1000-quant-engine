@@ -1,5 +1,17 @@
 # Agent Shared Lessons Ledger
 
+## 2026-12-18 — Verify the calendar inside a restored Paper chain
+
+A valid terminal and a valid next session can hide a missing earlier session.
+Bind the accepted boundary to the frozen terminal, first NYSE close strictly
+after approval and immutable genesis. Verify every restored head and the
+distinct session sequence before checking the next gap. A seed-only bootstrap
+is not a complete parent. Keep seed inputs separate from committed snapshots.
+These checks cannot grant migration authority or establish A4 readiness.
+Rehashing a continuation without its parent can pass a calendar check.
+Verify both embedded seed accounts and the first equity rows. Reject Windows
+junctions as well as symlinks before reading a restored archive.
+
 ## 2026-12-15 — Isolate ticker-only snapshots before computing historical factors
 
 - Clearing selected columns after computing valuation left derived scores sensitive to a later quote. A maximum date, including a one-month replay, is not evidence of current availability. Keep the latest coverage view separate, block undated fallback lookups in historical computations, and test both historical invariance and the current positive control.

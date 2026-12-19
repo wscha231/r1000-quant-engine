@@ -235,7 +235,118 @@ def test_cycle_detection_and_large_linear_chain_are_iterative() -> None:
     assert chain == hashes
 
 
+def test_epoch2_restored_ledger_boundary() -> None:
+    import hashlib
+    from datetime import datetime
+    from tools.run287_paper_gap_preflight import assess_epoch2
+
+    with tempfile.TemporaryDirectory() as raw:
+        root = Path(raw)
+        heads = root / "run287_daily_simulated_fill_ledger_epoch2_heads"
+        days = ["2026-12-11", "2026-12-14", "2026-12-15"]
+        prepare(root, days)
+
+        def append(day: str) -> str:
+            run_paper_ledger(ledger_args(root, day, suppress_new_orders=True))
+            digest = verify_integrity_manifest(root / "paper", require=True)["snapshot_hash"]
+            shutil.copytree(root / "paper", heads / digest)
+            return digest
+
+        first = append(days[0])
+        boundary = {
+            "schema_version": "run287-paper-epoch-boundary-v1",
+            "epoch": "run287_paper_epoch2_20261211",
+            "execution_approved_at_utc": "2026-12-10T21:00:01+00:00",
+            "genesis_session": days[0], "root_snapshot_hash": first,
+            "frozen_terminal": "b" * 64, "epoch1_status": "FROZEN_UNTRUSTED",
+            "heads_root": heads.name, "risk_heads_root": "run287_risk_outcome_epoch2_heads",
+        }
+
+        def probe(day: str, **changes):
+            buf = changes.pop("manifest", json.dumps(boundary).encode())
+            values = dict(
+                manifest=buf, accepted_digest=hashlib.sha256(buf).hexdigest(),
+                frozen_terminal="b" * 64, restored_archive=root, remote_head=first,
+                durable_ready=True, requested_session=day,
+                execution_approved_at=datetime.fromisoformat("2026-12-10T21:00:01+00:00"),
+                checked_at=datetime.fromisoformat("2026-12-15T21:00:00+00:00"),
+            )
+            return assess_epoch2(**{**values, **changes})
+
+        def blocked(reason: str, day: str = days[0], **changes):
+            try:
+                probe(day, **changes)
+            except ValueError as exc:
+                assert reason in str(exc), str(exc)
+            else:
+                raise AssertionError(reason)
+
+        assert probe(days[0])["status"] == "ALREADY_AT_REQUESTED_SESSION"
+        assert probe(days[1])["status"] == "READY_EXACT_SUCCESSOR"
+        gap = probe(days[2])
+        assert gap["status"] == "BLOCKED_SESSION_GAP" and gap["missing_nyse_session_count"] == 2
+        assert gap["read_only"] and not gap["trade_authorization_granted"]
+        blocked("epoch_manifest_digest", accepted_digest="f" * 64)
+        blocked("duplicate_epoch_field", manifest=b'{"epoch":"x","epoch":"y"}')
+        blocked("remote_head_mismatch", remote_head="c" * 64)
+        blocked("remote_readback_not_verified", durable_ready=False)
+        blocked("BLOCKED_OLD_EPOCH_REFERENCE", "2026-12-10")
+        blocked("BLOCKED_OLD_EPOCH_REFERENCE", remote_head="b" * 64)
+        blocked("BLOCKED_EPOCH2_NOT_INITIALIZED", restored_archive=root / "absent")
+        blocked("epoch_session_not_completed", "2026-12-12")
+        late = "2026-12-11T21:00:00+00:00"
+        blocked("epoch_approval_mismatch", execution_approved_at=datetime.fromisoformat(late))
+        blocked("epoch_session_not_completed", execution_approved_at=datetime.fromisoformat(late),
+                manifest=json.dumps({**boundary, "execution_approved_at_utc": late}).encode())
+        blocked("epoch_session_not_completed", checked_at=datetime.fromisoformat(
+            "2026-12-11T20:59:59+00:00"))
+        blocked("epoch_clock_invalid", checked_at=datetime(2026, 12, 15))
+        for field, bad in (("epoch", "run287_paper_epoch2_20261210"), ("heads_root", "../legacy"),
+                           ("risk_heads_root", heads.name), ("frozen_terminal", "d" * 64)):
+            blocked("epoch_binding_invalid", manifest=json.dumps({**boundary, field: bad}).encode())
+        second = append(days[1])
+        blocked("BLOCKED_OLD_EPOCH_REFERENCE", remote_head=second,
+                manifest=json.dumps({**boundary, "root_snapshot_hash": second}).encode())
+        assert probe(days[2], remote_head=second)["status"] == "READY_EXACT_SUCCESSOR"
+        wrong_date = {**boundary, "epoch": "run287_paper_epoch2_20261214",
+                      "genesis_session": days[1], "execution_approved_at_utc": late}
+        blocked("epoch_chain_calendar_mismatch", days[1], remote_head=second,
+                execution_approved_at=datetime.fromisoformat(late),
+                manifest=json.dumps(wrong_date).encode())
+        # A continuation with a freshly hashed root still carries the old
+        # bootstrap and history. Even a matching boundary digest cannot admit it.
+        replay = root / "continuation"
+        rehashed = replay / "paper"
+        shutil.copytree(heads / second, rehashed)
+        new = write_integrity_manifest(rehashed, as_of_date=days[1])["snapshot_hash"]
+        shutil.copytree(rehashed, replay / heads.name / new)
+        bad = json.dumps({**wrong_date, "root_snapshot_hash": new,
+                          "frozen_terminal": first}).encode()
+        blocked("epoch_genesis_identity_mismatch", days[1], restored_archive=replay,
+                execution_approved_at=datetime.fromisoformat(late), frozen_terminal=first,
+                remote_head=new, manifest=bad)
+
+        alias = root / "alias"
+        alias.mkdir()
+        link = alias / heads.name
+        if sys.platform == "win32":
+            import _winapi
+            _winapi.CreateJunction(str(heads), str(link))
+        else:
+            link.symlink_to(heads, target_is_directory=True)
+        try:
+            blocked("epoch_path_redirect", days[1], restored_archive=alias, remote_head=second)
+        finally:
+            if sys.platform == "win32":
+                link.rmdir()
+            else:
+                link.unlink()
+        (heads / first).rename(root / "unavailable-first")
+        _expect_blocked("parent is missing", lambda: probe(days[2], remote_head=second))
+
+
 def main() -> int:
+    test_epoch2_restored_ledger_boundary()
     test_selects_terminal_ignores_uncommitted_and_installs()
     test_orphan_fork_and_multiple_roots_fail_closed()
     test_hash_valid_non_paper_bundle_is_rejected()

@@ -9,11 +9,14 @@ unverifiable remote head fails closed rather than accepting a cache date.
 from __future__ import annotations
 
 import argparse
+import csv
+import hashlib
 import json
 import os
 import re
+import stat
 import tempfile
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Iterable
 
@@ -58,7 +61,8 @@ def verified_frontier(selection: object, remote_head: str) -> tuple[date, str, i
             or remote_head != chain[-1]):
         raise ValueError("remote_head_mismatch")
     if (not isinstance(selection["heads_root"], str)
-            or not selection["heads_root"].startswith("/")
+            or not (selection["heads_root"].startswith("/")
+                    or Path(selection["heads_root"]).is_absolute())
             or not isinstance(selection["selected_head_dir"], str)
             or selection["selected_head_dir"] != str(Path(selection["heads_root"]) / chain[-1])):
         raise ValueError("head_receipt_paths_invalid")
@@ -121,6 +125,147 @@ def nyse_sessions(prior_date: date, requested: date) -> list[str]:
         end_date=requested.isoformat(),
     )
     return [day.strftime("%Y-%m-%d") for day in schedule.index]
+
+
+def _check_epoch_paths(root: Path) -> None:
+    """Reject aliases before the selector follows any archive entry."""
+    def reject_alias(path: Path) -> None:
+        attributes = path.lstat()
+        if (stat.S_ISLNK(attributes.st_mode)
+                or getattr(attributes, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT):
+            raise ValueError("epoch_path_redirect")
+
+    if not root.is_absolute() or ".." in root.parts:
+        raise ValueError("epoch_path_redirect")
+    for parent in root.parents:
+        reject_alias(parent)
+    stack = [root]
+    while stack:
+        current = stack.pop()
+        reject_alias(current)
+        if current.is_dir():
+            stack.extend(current.iterdir())
+
+
+def _check_epoch_genesis(root: Path, start: date) -> None:
+    """A rehashed continuation can have an empty parent but an old seed."""
+    day = start.isoformat()
+    identity = json.loads((root / "genesis_identity.json").read_bytes())
+    if (identity.get("schema_version") != "run287-paper-genesis-identity-v1"
+            or identity.get("seed_dates") != [day]
+            or set(identity.get("portfolios", {})) != {"main", "concentrated"}):
+        raise ValueError("epoch_genesis_identity_mismatch")
+    for name in ("main", "concentrated"):
+        raw = (root / "bootstrap" / (name + "_account.json")).read_bytes()
+        account = json.loads(raw)
+        if (identity["portfolios"][name]["bootstrap_account_sha256"] != hashlib.sha256(raw).hexdigest()
+                or account.get("portfolio_kind") != name
+                or account.get("as_of_date") != day or account.get("seed_as_of_date") != day):
+            raise ValueError("epoch_genesis_account_mismatch")
+        with (root / name / "equity_curve.csv").open(encoding="utf-8-sig", newline="") as stream:
+            if [row["date"] for row in csv.DictReader(stream)] != [day]:
+                raise ValueError("epoch_genesis_curve_mismatch")
+
+
+def assess_epoch2(
+    *,
+    manifest: bytes,
+    accepted_digest: str,
+    frozen_terminal: str,
+    restored_archive: Path,
+    remote_head: str,
+    durable_ready: bool,
+    execution_approved_at: datetime,
+    checked_at: datetime,
+    requested_session: str,
+) -> dict[str, Any]:
+    """Check a restored epoch, never create one or authorize migration.
+
+    The caller must obtain the digest, frozen terminal, execution approval clock
+    and remote head independently from accepted evidence. Local bytes cannot
+    establish those facts. This function has no effect on the legacy CLI.
+    """
+    import pandas_market_calendars as mcal
+    from tools import run287_paper_ledger_integrity as integrity
+
+    if durable_ready is not True:
+        raise ValueError("remote_readback_not_verified")
+    if (not isinstance(manifest, bytes) or not manifest or len(manifest) > 4096
+            or hashlib.sha256(manifest).hexdigest() != accepted_digest):
+        raise ValueError("epoch_manifest_digest")
+
+    def unique(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+        obj = dict(pairs)
+        if len(obj) != len(pairs):
+            raise ValueError("duplicate_epoch_field")
+        return obj
+
+    m = json.loads(manifest.decode("utf-8"), object_pairs_hook=unique)
+    if not isinstance(m, dict) or set(m) != {
+        "epoch", "genesis_session", "root_snapshot_hash", "frozen_terminal",
+        "heads_root", "risk_heads_root", "epoch1_status", "schema_version",
+        "execution_approved_at_utc",
+    }:
+        raise ValueError("epoch_manifest_fields")
+    start = canonical_date(m["genesis_session"])
+    requested = canonical_date(requested_session)
+    if (m["schema_version"] != "run287-paper-epoch-boundary-v1"
+            or m["epoch"] != "run287_paper_epoch2_" + start.strftime("%Y%m%d")
+            or m["epoch1_status"] != "FROZEN_UNTRUSTED"
+            or m["heads_root"] != "run287_daily_simulated_fill_ledger_epoch2_heads"
+            or m["risk_heads_root"] != "run287_risk_outcome_epoch2_heads"
+            or not isinstance(frozen_terminal, str) or not SHA256.fullmatch(frozen_terminal)
+            or m["frozen_terminal"] != frozen_terminal
+            or not isinstance(m["root_snapshot_hash"], str)
+            or not SHA256.fullmatch(m["root_snapshot_hash"])):
+        raise ValueError("epoch_binding_invalid")
+    if requested < start or frozen_terminal in (m["root_snapshot_hash"], remote_head):
+        raise ValueError("BLOCKED_OLD_EPOCH_REFERENCE")
+    if any(not isinstance(t, datetime) or t.utcoffset() is None
+           for t in (execution_approved_at, checked_at)):
+        raise ValueError("epoch_clock_invalid")
+    approval = execution_approved_at.astimezone(timezone.utc)
+    check = checked_at.astimezone(timezone.utc)
+    if m["execution_approved_at_utc"] != approval.isoformat():
+        raise ValueError("epoch_approval_mismatch")
+    if approval >= check or not approval.date() <= start <= requested <= check.date():
+        raise ValueError("epoch_clock_invalid")
+    schedule = mcal.get_calendar("NYSE").schedule(
+        start_date=approval.date(), end_date=check.date()
+    )
+    completed = schedule.loc[(schedule.market_close > approval) & (schedule.market_close <= check)]
+    days = [d.date() for d in completed.index]
+    if not days or days[0] != start or requested not in days:
+        raise ValueError("epoch_session_not_completed_or_wrong_genesis")
+
+    heads = restored_archive / m["heads_root"]
+    if not heads.is_dir() or not remote_head:
+        raise ValueError("BLOCKED_EPOCH2_NOT_INITIALIZED")
+    _check_epoch_paths(heads)
+    selected = integrity.select_verified_immutable_paper_head(heads)
+    prior, _, _ = verified_frontier(selected, remote_head)
+    chain = selected["chain_snapshot_hashes"]
+    if selected["root_snapshot_hash"] != m["root_snapshot_hash"] or frozen_terminal in chain:
+        raise ValueError("BLOCKED_OLD_EPOCH_REFERENCE")
+    # A later terminal can hide an earlier skipped session. Multiple verified
+    # same-session extensions must not advance the calendar twice.
+    observed: list[date] = []
+    for snapshot in chain:
+        verified = integrity.verify_integrity_manifest(heads / snapshot, require=True)
+        if verified["snapshot_hash"] != snapshot:
+            raise ValueError("epoch_head_changed")
+        day = canonical_date(verified["as_of_date"])
+        if not observed or day != observed[-1]:
+            observed.append(day)
+    if observed != days[:len(observed)] or observed[-1] != prior:
+        raise ValueError("epoch_chain_calendar_mismatch")
+    _check_epoch_genesis(heads / chain[0], start)
+    result = assess(
+        selection=selected, remote_head=remote_head, requested_session=requested_session,
+        completed_sessions=[d.isoformat() for d in days if prior < d <= requested],
+        durable_ready=durable_ready,
+    )
+    return {**result, "epoch": m["epoch"], "epoch_boundary_sha256": accepted_digest}
 
 
 def write_json(path: Path, payload: dict[str, Any]) -> None:
