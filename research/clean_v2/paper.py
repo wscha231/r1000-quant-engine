@@ -86,6 +86,32 @@ class Blocked(RuntimeError):
     """The account cannot advance safely; nothing is written."""
 
 
+# ---------------------------------------------------------------- exchange calendar
+def nyse_calendar(start: pd.Timestamp, end: pd.Timestamp) -> pd.Series:
+    """NYSE sessions in [start, end] (naive dates) -> each session's close in UTC.
+
+    Early closes keep their real close time. Price data alone cannot show a missing
+    session, so every advance is checked against this calendar."""
+    import pandas_market_calendars as mcal
+    sch = mcal.get_calendar("NYSE").schedule(start_date=pd.Timestamp(start).strftime("%Y-%m-%d"),
+                                             end_date=pd.Timestamp(end).strftime("%Y-%m-%d"))
+    closes = pd.to_datetime(sch["market_close"])
+    closes = closes.dt.tz_localize("UTC") if closes.dt.tz is None else closes.dt.tz_convert("UTC")
+    closes.index = pd.DatetimeIndex(sch.index).tz_localize(None).normalize()
+    return closes
+
+
+CALENDAR = nyse_calendar           # the synthetic tests substitute a weekday calendar
+
+
+def latest_completed_session(now: pd.Timestamp) -> pd.Timestamp | None:
+    """The last calendar session that `completed_sessions` would accept at `now`."""
+    today = now.tz_convert(NY).tz_localize(None).normalize()
+    cal = CALENDAR(today - pd.Timedelta(days=20), today)
+    done = completed_sessions(pd.DatetimeIndex(cal.index), now)
+    return done[-1] if len(done) else None
+
+
 # ---------------------------------------------------------------- market data
 @dataclass
 class Market:
@@ -280,6 +306,11 @@ class Account:
         if not len(mk.A.index):
             raise Blocked(f"{self.name}: no completed session in the price store")
         g = mk.A.index[-1]
+        want = latest_completed_session(now)
+        if want is None or g != want:
+            # Stale prices would make the first fill a close that already existed.
+            raise Blocked(f"{self.name}: genesis needs prices through the latest completed "
+                          f"session {_d(want) if want is not None else '?'}; they end {_d(g)}")
         picks, sc = select(mk, g, {}, set(), set(), self.acct)
         if not picks:
             raise Blocked(f"{self.name}: no eligible universe at {_d(g)}")
@@ -465,6 +496,21 @@ class Account:
         if missing:
             raise Blocked(f"{self.name}: held names without a price file: {','.join(missing)}")
         new = mk.A.index[mk.A.index > last]
+        if len(new):
+            cal = CALENDAR(last + pd.Timedelta(days=1), new[-1])
+            want = pd.DatetimeIndex(cal.index)
+            gap, extra = want.difference(new), new.difference(want)
+            if len(gap) or len(extra):
+                # Never commit past a session the data skipped: it could not be replayed later.
+                raise Blocked(f"{self.name}: price sessions after {_d(last)} do not match the NYSE "
+                              f"calendar (missing {len(gap)}"
+                              f"{' from ' + _d(gap[0]) if len(gap) else ''}, unexpected {len(extra)})")
+            g = self.state["genesis"]
+            if (self.state["pending_reason"] == "genesis" and g.get("created_utc")
+                    and self.state["last_session"] == g["signal_session"]
+                    and cal.iloc[0] <= pd.Timestamp(g["created_utc"])):
+                raise Blocked(f"{self.name}: the first fill session {_d(new[0])} closed before "
+                              f"the account was created")
         prev = last
         for d in new:
             self.step(mk, d, prev)

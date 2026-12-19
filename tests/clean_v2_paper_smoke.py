@@ -7,6 +7,7 @@
 5. Splits keep the account value continuous; dividends are paid to cash.
 6. Uncommitted ledger rows are dropped; a lost state blocks; a half-written genesis restarts.
 7. A session counts only after its close; an unquoted holding is sold after the limit.
+8. Prices that skip an NYSE session, or a genesis on stale prices, block without writing.
 
 Run: python tests/clean_v2_paper_smoke.py
 """
@@ -29,6 +30,16 @@ import paper  # noqa: E402
 
 GENESIS = pd.Timestamp("2025-01-31")
 UTC = "UTC"
+
+
+def weekday_calendar(start, end) -> pd.Series:
+    """Stand-in for the NYSE calendar: the synthetic prices trade every weekday."""
+    days = pd.bdate_range(pd.Timestamp(start).normalize(), pd.Timestamp(end).normalize())
+    closes = (days.tz_localize(paper.NY) + pd.Timedelta(hours=16)).tz_convert(UTC)
+    return pd.Series(list(closes), index=days, dtype=f"datetime64[ns, {UTC}]")
+
+
+paper.CALENDAR = weekday_calendar
 
 
 def synthetic(seed: int = 7, n: int = 40) -> tuple[pd.DataFrame, ...]:
@@ -281,6 +292,70 @@ def test_genesis_trades_only_after_creation():
         first = pd.Timestamp(orders.session.min()).tz_localize(paper.NY) + pd.Timedelta(hours=16)
         assert first > created, (first, created)          # the first fill price did not exist yet
         assert st["genesis"]["signal_session"] == str(GENESIS.date())
+
+
+def test_session_gap_blocks():
+    frames = synthetic(seed=13)
+    A, C, V, P, h = frames
+    end, hole = pd.Timestamp("2025-02-14"), pd.Timestamp("2025-02-11")
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        paper.run(root, market(A, C, V, P, h, GENESIS), after_close(GENESIS), "t")
+        before = {n: ledger(root, n) for n in paper.ACCOUNTS}
+        holed = [x.drop(index=hole) for x in (A, C, V, P)]
+        try:
+            paper.run(root, market(*holed, h, end), after_close(end), "t")
+        except paper.Blocked as exc:
+            assert "missing 1 from 2025-02-11" in str(exc), exc
+        else:
+            raise AssertionError("prices without an NYSE session must block")
+        assert {n: ledger(root, n) for n in paper.ACCOUNTS} == before
+        paper.run(root, market(A, C, V, P, h, end), after_close(end), "t")   # the bar arrived
+        for n in paper.ACCOUNTS:
+            assert json.loads((root / n / "state.json").read_text())["last_session"] == str(end.date())
+
+
+def test_stale_genesis_blocks():
+    frames = synthetic(seed=17)
+    A, C, V, P, h = frames
+    later = A.index[A.index > GENESIS][2]
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        try:
+            paper.run(root, market(A, C, V, P, h, GENESIS), after_close(later), "t")
+        except paper.Blocked as exc:
+            assert "genesis needs prices through the latest completed session" in str(exc), exc
+        else:
+            raise AssertionError("a genesis on stale prices must block")
+        assert not (root / paper.GENESIS_FILE).exists()
+        assert not any((root / n / "state.json").exists() for n in paper.ACCOUNTS)
+
+
+def test_first_fill_closes_after_creation():
+    frames = synthetic(seed=19)
+    A, C, V, P, h = frames
+    nxt = A.index[A.index > GENESIS][0]
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        paper.run(root, market(A, C, V, P, h, GENESIS), after_close(GENESIS), "t")
+        sp = root / "main" / "state.json"
+        st = json.loads(sp.read_text())
+        st["genesis"]["created_utc"] = after_close(nxt).strftime("%Y-%m-%dT%H:%M:%SZ")
+        sp.write_text(json.dumps(st))
+        try:
+            paper.run(root, market(A, C, V, P, h, nxt), after_close(nxt), "t")
+        except paper.Blocked as exc:
+            assert "closed before the account was created" in str(exc), exc
+        else:
+            raise AssertionError("a fill at a close before creation must block")
+
+
+def test_nyse_calendar_closes():
+    cal = paper.nyse_calendar(pd.Timestamp("2025-12-22"), pd.Timestamp("2025-12-29"))
+    assert [str(d.date()) for d in cal.index] == [
+        "2025-12-22", "2025-12-23", "2025-12-24", "2025-12-26", "2025-12-29"], list(cal.index)
+    assert cal.loc["2025-12-23"] == pd.Timestamp("2025-12-23 21:00", tz=UTC)
+    assert cal.loc["2025-12-24"] == pd.Timestamp("2025-12-24 18:00", tz=UTC)   # early close
 
 
 TESTS = [v for k, v in sorted(globals().items()) if k.startswith("test_") and callable(v)]

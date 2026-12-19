@@ -63,7 +63,8 @@ jobs:
         if: steps.hours.outputs.run == 'yes'
         run: |
           python -m pip install --upgrade pip
-          python -m pip install "pandas>=2.2.0,<3.0" "numpy" "pyarrow>=15.0.0" "requests>=2.31.0" "yfinance>=0.2.40"
+          python -m pip install "pandas>=2.2.0,<3.0" "numpy" "pyarrow>=15.0.0" "requests>=2.31.0" "yfinance>=0.2.40" \
+            "pandas_market_calendars>=4.4.0"
 
       - name: Configure rclone
         if: steps.hours.outputs.run == 'yes'
@@ -220,6 +221,7 @@ jobs:
             | tee "$RUNNER_TEMP/paper.log"
 
       - name: Save the ledger (state.json last)
+        id: save_ledger
         if: steps.paper.outcome == 'success'
         run: |
           set -euo pipefail
@@ -237,6 +239,7 @@ jobs:
           done
 
       - name: Save the price store and public overlay
+        id: save_store
         if: steps.paper.outcome == 'success'
         run: |
           set -euo pipefail
@@ -256,17 +259,28 @@ jobs:
           HOURS: ${{ steps.hours.outputs.run }}
           WORK: ${{ steps.probe.outputs.work }}
           OUTCOME: ${{ steps.paper.outcome }}
+          SAVE_LEDGER: ${{ steps.save_ledger.outcome }}
+          SAVE_STORE: ${{ steps.save_store.outcome }}
         run: |
           set -uo pipefail
-          status="$OUTCOME"
-          [ "${WORK:-}" = "no" ] && status="nothing_new"
-          python - "$status" <<'PY' > "$RUNNER_TEMP/LAST_RUN.json"
+          # Success means the accounts advanced AND the ledger reached Drive; a session
+          # computed here but not saved is not completed (the next run recomputes it).
+          status="${OUTCOME:-skipped}"
+          if [ "${WORK:-}" = "no" ]; then
+            status="nothing_new"
+          elif [ "$OUTCOME" = "success" ] && [ "${SAVE_LEDGER:-}" != "success" ]; then
+            status="computed_not_saved"
+          elif [ "$OUTCOME" = "success" ] && [ "${SAVE_STORE:-}" != "success" ]; then
+            status="ledger_saved_store_not_saved"
+          fi
+          python - "$status" "${SAVE_LEDGER:-}" "${SAVE_STORE:-}" <<'PY' > "$RUNNER_TEMP/LAST_RUN.json"
           import json, os, sys
           from datetime import datetime, timezone
           from pathlib import Path
           log = Path(os.environ["RUNNER_TEMP"]) / "paper.log"
           print(json.dumps({
               "status": sys.argv[1],
+              "ledger_saved": sys.argv[2] == "success", "store_saved": sys.argv[3] == "success",
               "finished_utc": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
               "run_id": os.environ.get("GITHUB_RUN_ID"), "code_sha": os.environ.get("GITHUB_SHA"),
               "log": log.read_text().splitlines() if log.exists() else [],
@@ -275,6 +289,6 @@ jobs:
           rclone copyto "$RUNNER_TEMP/LAST_RUN.json" "$PAPER_BASE/LAST_RUN.json" || true
           {
             echo "### clean_v2 Paper"
-            echo "status: $status"
+            echo "status: $status (ledger save: ${SAVE_LEDGER:-not run}, store save: ${SAVE_STORE:-not run})"
             if [ -f "$RUNNER_TEMP/paper.log" ]; then sed 's/^/    /' "$RUNNER_TEMP/paper.log"; fi
           } >> "$GITHUB_STEP_SUMMARY"

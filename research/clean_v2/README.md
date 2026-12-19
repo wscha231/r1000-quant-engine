@@ -57,8 +57,9 @@ python research/clean_v2/surv.py                      # 생존편향 측정
 - 매월 마지막 거래일 종가로 다시 고르고 다음 거래일 종가에 매매합니다. 손절은 종가로 판정해 다음 거래일 종가에 팔고, 그 종목은 다음 월말 선정까지 쉽니다. 쓰지 않는 비중은 BIL에 둡니다.
 - 분할은 주식 수로, 배당은 현금으로 반영합니다. 보유 종목 시세가 10거래일 연속 없으면 마지막 가격으로 팝니다(`stale_exit`).
 - 실행이 늦거나 빠져도 다음 실행이 그사이 모든 거래일을 순서대로 처리합니다. 결정은 그날까지의 자료만 읽습니다.
+- 진행할 거래일은 NYSE 달력과 맞춰 봅니다. 가격 자료에 빠진 거래일이 있으면 그 앞에서 멈추고(BLOCKED) 아무것도 기록하지 않습니다. 시작 실행은 가장 최근 마감 거래일까지 가격이 있어야 하고, 첫 체결 종가는 계좌를 만든 뒤여야 합니다.
 - 위 재생값과 백테스트(`bt.run`)의 월말 선정 84회, 손절(203건/152건)은 모두 같았습니다. 수익률 차이는 BIL 매매 비용(25bp)과 정수 주식 현금 때문입니다.
 - 자동 실행: `.github/workflows/clean_v2_paper_daily.yml` (평일 장 마감 뒤 + 재시도 2회). 기본 브랜치 코드만 계좌를 진행합니다.
-- 저장: 가격과 계좌 기록은 Google Drive의 `paper_clean_v2/`에만 둡니다(공개 저장소에는 넣지 않음). `ledger/<계좌>/`에 `nav.csv`, `orders.csv`, `events.csv`, `picks.csv`, `holdings_latest.csv`, `state.json`; 요약은 `ledger/SUMMARY.md`, 실행 기록은 `LAST_RUN.json`.
+- 저장: 가격과 계좌 기록은 Google Drive의 `paper_clean_v2/`에만 둡니다(공개 저장소에는 넣지 않음). `ledger/<계좌>/`에 `nav.csv`, `orders.csv`, `events.csv`, `picks.csv`, `holdings_latest.csv`, `state.json`; 요약은 `ledger/SUMMARY.md`, 실행 기록은 `LAST_RUN.json`(`success`는 계좌 기록이 Drive에 저장된 경우만; 계산만 되고 저장이 실패하면 `computed_not_saved`).
 - `state.json`이 기록 확정 표시입니다. 기록 파일을 먼저 올리고 `state.json`을 마지막에 올립니다. 확정되지 않은 행은 다음 실행이 지우고 다시 기록합니다. 시작 기록(`GENESIS.json`)이 있는데 상태가 사라지면 멈추고(BLOCKED) 사람을 기다립니다.
-- 검증: `python tests/clean_v2_paper_smoke.py` (합성 가격, 네트워크 없음).
+- 검증: `python tests/clean_v2_paper_smoke.py` (합성 가격, 네트워크 없음). 매 실행 전에 워크플로가 먼저 돌립니다. 이 테스트는 `tools/run_pr_validation.py`에 등록하지 않습니다(그 파일은 다른 검증 체계에 고정되어 있음).
