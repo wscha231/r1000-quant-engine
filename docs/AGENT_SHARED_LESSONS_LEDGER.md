@@ -1,5 +1,11 @@
 # Agent Shared Lessons Ledger
 
+### 2026-12-20 - A high-low spread estimate cannot resolve trading costs below its own volatility noise
+
+- Pre-registered test (`research/clean_v2/prereg/COST_ESTIMATE_V1.md`): the repository's existing execution cost model (prior 20-session Corwin-Schultz median half-spread plus square-root impact) put the trade-weighted one-way cost of the three Paper accounts at 18-20bp, under the 25bp assumption, and at 5.5-6bp after subtracting a simulated zero-spread floor. At those costs conc_x80 beats SPY over 2016-2026 (15.7-17.4% against 14.9%), Main falls on either side (break-even 13.6bp), and Concentrated stays below SPY and past the 30% MDD limit. The 2016-2019 shortfall remains at either cost, so it is mainly selection, not cost.
+- The paper-style mean of non-negative two-day estimates gave about 40bp for the stocks, below the roughly 47bp it reports at zero spread for their 2.3% daily volatility, and 11bp for SPY, whose real half-spread is about 0.2bp. On liquid large caps that estimator measures volatility. Check any spread estimator on an instrument with a known spread before trusting it.
+- Repricing trades on a zero-cost run is exact only when no decision depends on NAV. Check first that the trade lists match and that a flat-cost rebuild reproduces the engine's own NAV.
+
 ### 2026-12-20 - The stop that costs the most return is also what holds the drawdown limit
 
 - Pre-registered structure test (`research/clean_v2/prereg/STRUCTURE_V1.md`) on one continuous 2016-2026 run: dropping the trailing stop and widening the keep buffer cut turnover by a third to two thirds and raised CAGR by 1.3-6.0pp, but MDD went to -36% to -42% on both stop-based accounts. A 50% SPY blend lifted the weak 2016-2019 stretch and Sharpe, yet over 10.8 years it only matched holding SPY. No arm passed.
