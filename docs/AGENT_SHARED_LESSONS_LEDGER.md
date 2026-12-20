@@ -1,5 +1,11 @@
 # Agent Shared Lessons Ledger
 
+### 2026-12-20 - The stop that costs the most return is also what holds the drawdown limit
+
+- Pre-registered structure test (`research/clean_v2/prereg/STRUCTURE_V1.md`) on one continuous 2016-2026 run: dropping the trailing stop and widening the keep buffer cut turnover by a third to two thirds and raised CAGR by 1.3-6.0pp, but MDD went to -36% to -42% on both stop-based accounts. A 50% SPY blend lifted the weak 2016-2019 stretch and Sharpe, yet over 10.8 years it only matched holding SPY. No arm passed.
+- Before removing a costly control, measure what it protects: here the stop's cost and its drawdown protection were the same trades.
+- At 25bp per side the accounts trail SPY over 2016-2026; at 10bp two of them lead it. Measure real execution cost before treating the cost assumption as settled, since it decides the comparison with the index.
+
 ### 2026-12-20 - Seven good years of a momentum rule did not hold in the four years before them
 
 - Pre-registered out-of-sample check (`research/clean_v2/prereg/EXTEND_2016_V1.md`): the unchanged Paper rules on 2016-02-29..2019-12-31, with IWB N-Q/N-CSR lists and price-checked identities, returned 9.6% (Main), 6.1% (Concentrated, MDD -31.9%) and 7.2% (conc_x80) a year against 16.5% for SPY and 15.6% for an equal-weight book of the same candidates. Survivorship favoured the strategy (+1.0pp a year at index level) and it still lagged.
