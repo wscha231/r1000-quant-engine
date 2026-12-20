@@ -1,9 +1,11 @@
 """clean_v2 Paper: a forward, append-only paper account that follows the clean_v2 rules.
 
-Two accounts, $100,000 each, whole shares, 25 bp per side on every trade:
+Three accounts, $100,000 each, whole shares, 25 bp per side on every trade:
 - main:         main_stop        (20 names, sell when rank > 40, 20% trailing stop)
 - concentrated: conc_sector_stop (8 names, sell when rank > 15, FF12 sector cap 40%,
                                   15% trailing stop)
+- conc_x80:     conc_sector_x80  (concentrated's picks, no stop, 80% stocks and 20% BIL
+                                  reset at each month-end trade; prereg/EXPOSURE_VS_STOP_V1.md)
 
 The decision rules are bt.py's (same scores, keepers, stops, sector cap, BIL for the
 unused weight). Only the bookkeeping differs: whole shares, cash, splits and dividends,
@@ -15,7 +17,9 @@ Timing
   until the next month-end selection.
 - Genesis (first run): picks at the latest completed close, first trade at the next
   close, whose price does not exist yet when the account is created. Nothing before
-  genesis is simulated (no backfill).
+  genesis is simulated (no backfill). An account added later starts its own genesis on
+  the first run that has prices through the latest completed session; until then it
+  waits and the other accounts advance as usual.
 - Every run processes every completed session after the last recorded one, in order.
   A late or missed run is caught up by the next one; no session is skipped.
 - Every decision reads only data up to the session it is made at (frames are cut there).
@@ -71,6 +75,10 @@ ACCOUNTS: dict[str, dict[str, Any]] = {
     "main": {"variant": "main_stop", "n": 20, "keep": 40, "stop": 0.20, "sector_cap": None},
     "concentrated": {"variant": "conc_sector_stop", "n": 8, "keep": 15, "stop": 0.15,
                      "sector_cap": 0.40},
+    # Added 2026-12-20 (user approved). Stored rules are compared exactly, so the two
+    # accounts above keep their dicts unchanged and "exposure" defaults to 1.0.
+    "conc_x80": {"variant": "conc_sector_x80", "n": 8, "keep": 15, "stop": None,
+                 "sector_cap": 0.40, "exposure": 0.80},
 }
 
 COLUMNS = {
@@ -209,7 +217,7 @@ class Account:
     def load(self) -> None:
         sp = self.dir / "state.json"
         if not sp.exists():
-            if (self.root / GENESIS_FILE).exists():
+            if self.name in recorded_genesis(self.root):
                 raise Blocked(f"{self.name}: genesis is recorded but state.json is missing")
             self.reset()
             return
@@ -414,7 +422,7 @@ class Account:
                 continue
             tr["level"] *= a / a0
             tr["peak"] = max(tr["peak"], tr["level"])
-            if tr["level"] < tr["peak"] * (1 - acct["stop"]) and t not in stopped:
+            if acct["stop"] and tr["level"] < tr["peak"] * (1 - acct["stop"]) and t not in stopped:
                 stopped.add(t)
                 fresh.append(t)
                 self.event(d, "stop", t, f"from_peak={tr['level'] / tr['peak'] - 1:.4f}")
@@ -429,7 +437,8 @@ class Account:
     def execute(self, mk: Market, d: pd.Timestamp, stopped: set) -> list[str]:
         """Full rebalance to the live picks at d's close; unquoted names wait (bt rules)."""
         st = self.state
-        live = {t: w for t, w in st["picks_w"].items() if t not in stopped}
+        exposure = self.acct.get("exposure", 1.0)          # stock share; the rest goes to BIL
+        live = {t: w * exposure for t, w in st["picks_w"].items() if t not in stopped}
         tgt = dict(live)
         rest = 1.0 - sum(live.values())
         if rest > 1e-9:
@@ -579,34 +588,70 @@ def write_reports(root: Path, accounts: list[Account], mk: Market) -> None:
 
 
 # ---------------------------------------------------------------- CLI
+def recorded_genesis(root: Path) -> dict[str, Any]:
+    """Accounts whose genesis is recorded in GENESIS.json (empty before the first commit)."""
+    gp = Path(root) / GENESIS_FILE
+    return json.loads(gp.read_text(encoding="utf-8"))["accounts"] if gp.exists() else {}
+
+
 def run(state_dir: Path, mk: Market, now: pd.Timestamp, code_sha: str,
         names: list[str] | None = None) -> list[dict[str, Any]]:
-    """Advance every account; all accounts load before any writes, so a block writes nothing."""
+    """Advance every account; all accounts load before any writes, so a block writes nothing.
+
+    Before GENESIS.json exists the accounts start together. After it exists, an account
+    with no state that GENESIS.json does not name is new: it starts its own genesis, and if
+    that cannot happen yet (prices not through the latest completed session) it waits
+    without stopping the others. A named account without state still blocks (in load).
+    """
     state_dir.mkdir(parents=True, exist_ok=True)
+    gp = state_dir / GENESIS_FILE
+    recorded = recorded_genesis(state_dir)
     accounts = [Account(state_dir, n) for n in (names or list(ACCOUNTS))]
     for a in accounts:
         a.load()
-    if any(a.state is None for a in accounts) and any(a.state is not None for a in accounts):
-        # Only a genesis that never processed a session may be restarted (an interrupted
-        # first upload); anything else needs a person.
-        if all(a.state is None or a.state["rows"]["nav"] == 0 for a in accounts):
-            for a in accounts:
-                a.reset()
-                (a.dir / "state.json").unlink(missing_ok=True)
-        else:
-            raise Blocked("only some accounts have state")
-    results = [a.advance(mk, now, code_sha) for a in accounts]
+    newcomers: set[str] = set()
+    if not gp.exists():
+        if any(a.state is None for a in accounts) and any(a.state is not None for a in accounts):
+            # Only a genesis that never processed a session may be restarted (an interrupted
+            # first upload); anything else needs a person.
+            if all(a.state is None or a.state["rows"]["nav"] == 0 for a in accounts):
+                for a in accounts:
+                    a.reset()
+                    (a.dir / "state.json").unlink(missing_ok=True)
+            else:
+                raise Blocked("only some accounts have state")
+    else:
+        newcomers = {a.name for a in accounts if a.state is None and a.name not in recorded}
+    results, live = [], []
     for a in accounts:
+        try:
+            res = a.advance(mk, now, code_sha)
+        except Blocked as exc:
+            if a.name not in newcomers:
+                raise
+            a.state = None
+            results.append({"account": a.name, "genesis": False, "processed": 0,
+                            "last_session": "", "waiting": str(exc)})
+            continue
+        results.append(res)
+        live.append(a)
+    for a in live:
         a.save()
-    gp = state_dir / GENESIS_FILE
-    if not gp.exists():                    # written after every account's first commit
-        gp.write_text(json.dumps({
-            "created_utc": now.strftime("%Y-%m-%dT%H:%M:%SZ"), "code_sha": code_sha,
-            "accounts": {a.name: a.state["genesis"] for a in accounts}}, indent=1) + "\n", encoding="utf-8")
-    write_reports(state_dir, accounts, mk)
-    for a, r in zip(accounts, results):
-        r.update(positions=len(a.state["shares"]), pending=a.state["pending"],
-                 dropped_uncommitted=a.dropped_uncommitted)
+    born = {a.name: a.state["genesis"] for a in live if not gp.exists() or a.name in newcomers}
+    if born:                               # written after each account's first commit
+        rec = json.loads(gp.read_text(encoding="utf-8")) if gp.exists() else {
+            "created_utc": now.strftime("%Y-%m-%dT%H:%M:%SZ"), "code_sha": code_sha, "accounts": {}}
+        rec["accounts"] = {**rec["accounts"], **born}
+        tmp = state_dir / f".{GENESIS_FILE}.tmp"
+        tmp.write_text(json.dumps(rec, indent=1) + "\n", encoding="utf-8")
+        tmp.replace(gp)
+    write_reports(state_dir, live, mk)
+    by_name = {a.name: a for a in live}
+    for r in results:
+        a = by_name.get(r["account"])
+        if a is not None:
+            r.update(positions=len(a.state["shares"]), pending=a.state["pending"],
+                     dropped_uncommitted=a.dropped_uncommitted)
     return results
 
 
@@ -638,7 +683,11 @@ def main(argv: list[str] | None = None) -> int:
     r.add_argument("--now", default=None, help="UTC time to treat as now (tests)")
     p = sub.add_parser("probe")
     p.add_argument("--now", default=None)
+    sub.add_parser("accounts", help="print the account names, one per line")
     args = ap.parse_args(argv)
+    if args.cmd == "accounts":
+        print("\n".join(ACCOUNTS))
+        return 0
     now = pd.Timestamp(args.now) if args.now else pd.Timestamp(datetime.now(timezone.utc))
     if now.tzinfo is None:
         now = now.tz_localize("UTC")
