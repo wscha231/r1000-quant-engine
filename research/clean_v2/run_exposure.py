@@ -19,7 +19,10 @@ import pandas as pd
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 import bt  # noqa: E402
-from run_earnings import HALVES, summary  # noqa: E402
+
+# Kept here rather than imported from run_earnings: the Paper's daily smoke test imports this
+# module, and it must not depend on the SEC research code.
+HALVES = {"design_2020_2022": ("2019-12-31", "2022-12-30"), "test_2023_2026": ("2022-12-30", "2026-12-31")}
 
 PREREG = "research/clean_v2/prereg/EXPOSURE_VS_STOP_V1.md"
 START = "2019-12-31"
@@ -47,6 +50,17 @@ def fixed_exposure(level: float | None):
         yield
     finally:
         bt.Regime.exposure, bt.defensive_pick = orig_exp, orig_def
+
+
+def summary(nav: pd.Series, bench: dict) -> dict:
+    """Same as run_earnings.summary: full period, both halves and calendar years."""
+    out = {"full": bt.metrics(nav, bench)}
+    for seg, (a, b) in HALVES.items():
+        out[seg] = bt.metrics(nav[(nav.index >= a) & (nav.index <= b)], bench)
+    yr = nav.resample("YE").last()
+    yr = pd.concat([pd.Series([1.0], index=[nav.index[0]]), yr]).pct_change().dropna()
+    out["yearly"] = {str(k.year): round(float(v), 4) for k, v in yr.items()}
+    return out
 
 
 def window_return(nav: pd.Series, a: str, b: str) -> float:

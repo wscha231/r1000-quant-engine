@@ -27,6 +27,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "research" / "clean_v2"))
 import bt  # noqa: E402
 import paper  # noqa: E402
+import run_exposure as rx  # noqa: E402
 
 GENESIS = pd.Timestamp("2025-01-31")
 UTC = "UTC"
@@ -103,6 +104,11 @@ def test_rules_match_registered_variants():
                 if isinstance(n, ast.Assign) and getattr(n.targets[0], "id", "") == "VARIANTS")
     variants = eval(compile(ast.Expression(node), "run_bt.py", "eval"), {"__builtins__": {}, "dict": dict})
     for name, acct in paper.ACCOUNTS.items():
+        if "exposure" in acct:                    # registered in run_exposure.py, not run_bt.py
+            rules = rx.ACCOUNTS["concentrated"]["rules"]
+            assert acct["exposure"] == rx.ARMS["X80"] and acct["stop"] is None, (name, acct)
+            assert {k: acct[k] for k in ("n", "keep", "sector_cap")} == rules, (name, acct)
+            continue
         v = variants[acct["variant"]]
         got = {k: acct[k] for k in ("n", "keep", "stop", "sector_cap")}
         want = {"n": v["n"], "keep": v["keep"], "stop": v.get("stop"), "sector_cap": v.get("sector_cap")}
@@ -123,7 +129,8 @@ def test_decisions_match_bt_run():
         try:
             for name, acct in paper.ACCOUNTS.items():
                 kw = {k: acct[k] for k in ("n", "keep", "stop", "sector_cap")}
-                nv, tr, lg, _ = bt.run(h, A, C, V, None, start=str(GENESIS.date()), **kw)
+                with rx.fixed_exposure(acct.get("exposure")):
+                    nv, tr, lg, _ = bt.run(h, A, C, V, None, start=str(GENESIS.date()), **kw)
                 want_picks = {pd.Timestamp(r.date): set(r.picks.split(",")) for r in lg.itertuples()}
                 pk = pd.read_csv(root / name / "picks.csv")
                 pk = pk[pk.selected]
@@ -135,7 +142,10 @@ def test_decisions_match_bt_run():
                 got_stops = {(pd.Timestamp(r.session), r.ticker) for r in ev[ev.type == "stop"].itertuples()}
                 got_stops = {x for x in got_stops if x[0] < last}
                 assert got_stops == want_stops, (name, sorted(got_stops ^ want_stops)[:5])
-                assert len(want_stops) > 0, "synthetic data should trigger stops"
+                if acct["stop"]:
+                    assert len(want_stops) > 0, "synthetic data should trigger stops"
+                else:
+                    assert not want_stops and not got_stops, name
                 assert len(want_picks) >= 10
         finally:
             bt.sectors, bt.AS_TRADED = saved_sectors, saved_traded
@@ -270,6 +280,63 @@ def test_commit_marker_and_guards():
             pass
         else:
             raise AssertionError("a lost state after sessions were processed must block")
+
+
+def test_exposure_account_holds_the_bil_share():
+    frames = synthetic(seed=5)
+    A, C, V, P, h = frames
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        run_catchup(root, frames)
+        orders = pd.read_csv(root / "conc_x80" / "orders.csv")
+        nav = pd.read_csv(root / "conc_x80" / "nav.csv", dtype={"session": str}).set_index("session")
+        assert len(orders.session.unique()) >= 10
+        for d in orders.session.unique():               # right after each rebalance
+            o = orders[orders.session <= d]
+            bil = (o.shares.where(o.side == "BUY", -o.shares))[o.ticker == "BIL"].sum()
+            share = bil * P.at[pd.Timestamp(d), "BIL"] / nav.at[d, "equity"]
+            assert abs(share - 0.20) < 0.01, (d, share)
+        ev = pd.read_csv(root / "conc_x80" / "events.csv")
+        assert not (ev.type == "stop").any()
+
+
+def test_account_added_after_genesis():
+    frames = synthetic(seed=11)
+    A, C, V, P, h = frames
+    old = ["main", "concentrated"]
+    d1 = A.index[A.index > GENESIS][5]
+    d2 = A.index[A.index > GENESIS][9]
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        paper.run(root, market(A, C, V, P, h, GENESIS), after_close(GENESIS), "t", names=old)
+        paper.run(root, market(A, C, V, P, h, d1), after_close(d1), "t", names=old)
+        before = {a: ledger(root, a) for a in old}
+        created = json.loads((root / paper.GENESIS_FILE).read_text())["created_utc"]
+
+        # prices stop at d1 but a later session has closed: the new account waits,
+        # the others still advance (here: nothing new) and nothing about them changes
+        late = after_close(d1) + pd.Timedelta(days=3)
+        res = {r["account"]: r for r in paper.run(root, market(A, C, V, P, h, d1), late, "t")}
+        assert "waiting" in res["conc_x80"] and not (root / "conc_x80" / "state.json").exists()
+        assert "conc_x80" not in paper.recorded_genesis(root)
+        assert {a: ledger(root, a) for a in old} == before
+
+        # with prices through the latest session it starts; the old accounts catch up
+        res = {r["account"]: r for r in paper.run(root, market(A, C, V, P, h, d2), after_close(d2), "t")}
+        assert res["conc_x80"]["genesis"] and res["main"]["processed"] == 4
+        rec = json.loads((root / paper.GENESIS_FILE).read_text())
+        assert rec["created_utc"] == created and set(rec["accounts"]) == set(paper.ACCOUNTS)
+        assert rec["accounts"]["conc_x80"]["signal_session"] == str(d2.date())
+        for a in old:
+            assert ledger(root, a)["nav.csv"].startswith(before[a]["nav.csv"])
+
+        (root / "conc_x80" / "state.json").unlink()      # now recorded: a lost state blocks
+        try:
+            paper.run(root, market(A, C, V, P, h, d2), after_close(d2), "t")
+        except paper.Blocked:
+            pass
+        else:
+            raise AssertionError("a recorded account without state must block")
 
 
 def test_session_counts_only_after_close():

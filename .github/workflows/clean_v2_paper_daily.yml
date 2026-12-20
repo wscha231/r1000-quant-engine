@@ -125,15 +125,17 @@ jobs:
           else
             rclone copy "$PAPER_BASE/ledger" "$PAPER_DIR"
           fi
+          python research/clean_v2/paper.py accounts > "$RUNNER_TEMP/accounts.txt"
           python - <<'PY' >> "$GITHUB_OUTPUT"
           import json, os
           from pathlib import Path
           root = Path(os.environ["PAPER_DIR"])
+          names = Path(os.environ["RUNNER_TEMP"], "accounts.txt").read_text().split()
           last = []
-          for a in ("main", "concentrated"):
+          for a in names:   # an account with no state yet (new) makes this run do work
               p = root / a / "state.json"
               last.append(json.loads(p.read_text())["last_session"] if p.exists() else "")
-          print("oldest=" + (min(last) if all(last) else ""))
+          print("oldest=" + (min(last) if last and all(last) else ""))
           PY
 
       - name: Check for a new completed session
@@ -229,11 +231,12 @@ jobs:
           # then GENESIS.json. An interrupted upload leaves rows past the marker,
           # which the next run drops and records again.
           rclone copy "$PAPER_DIR" "$PAPER_BASE/ledger" --exclude "state.json" --exclude "GENESIS.json" --exclude ".*"
-          rclone copy "$PAPER_DIR" "$PAPER_BASE/ledger" --include "/main/state.json" --include "/concentrated/state.json"
+          rclone copy "$PAPER_DIR" "$PAPER_BASE/ledger" --include "/*/state.json"
           if [ -s "$PAPER_DIR/GENESIS.json" ]; then
             rclone copy "$PAPER_DIR" "$PAPER_BASE/ledger" --include "/GENESIS.json"
           fi
-          for a in main concentrated; do
+          for a in $(cat "$RUNNER_TEMP/accounts.txt"); do
+            [ -f "$PAPER_DIR/$a/state.json" ] || continue   # a new account still waiting for genesis
             last="$(python -c 'import json,sys; print(json.load(open(sys.argv[1]))["last_session"])' "$PAPER_DIR/$a/state.json")"
             rclone copyto "$PAPER_DIR/$a/state.json" "$PAPER_BASE/state_history/${last}_${a}.json"
           done
