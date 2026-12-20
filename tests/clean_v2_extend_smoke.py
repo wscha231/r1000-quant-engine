@@ -1,0 +1,115 @@
+"""Offline checks for research/clean_v2/ext2016.py and run_extend.py (synthetic data, no network).
+
+1. A ticker passes the identity check only when its as-traded close is within 5% of IWB value /
+   shares on at least 80% of priced quarter ends; a later split is undone before comparing.
+2. Among passing candidates the one with more matched quarters wins, then the earlier one.
+3. Two CUSIPs on one ticker in one list keep only the one with more matched quarters.
+4. The verdict table: FAIL beyond -30% MDD, then CONSISTENT / UNCERTAIN / WEAK against SPY and bias.
+5. PCW holds IWB weights of priced names and resets only when a new list becomes available.
+
+Run: python tests/clean_v2_extend_smoke.py
+"""
+from __future__ import annotations
+
+import sys
+from pathlib import Path
+
+import numpy as np
+import pandas as pd
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "research" / "clean_v2"))
+import ext2016 as ex  # noqa: E402
+import run_extend as rx  # noqa: E402
+
+T = pd.Timestamp
+
+
+def _quarters(implied: list[float]) -> pd.DataFrame:
+    ends = pd.to_datetime(["2016-03-31", "2016-06-30", "2016-09-30", "2016-12-30", "2017-03-31"])
+    return pd.DataFrame({"as_of": ends[: len(implied)], "implied": implied})
+
+
+def _raw(values: dict[str, float], split_on: str | None = None, ratio: float = 1.0) -> pd.Series:
+    idx = pd.bdate_range("2016-01-01", "2017-12-29")
+    close = pd.Series(np.nan, index=idx)
+    for d, v in values.items():
+        close[T(d):] = v
+    df = pd.DataFrame({"Close": close.ffill(), "Stock Splits": 0.0})
+    if split_on:
+        df.loc[T(split_on), "Stock Splits"] = ratio
+        df.loc[: T(split_on) - pd.Timedelta(days=1), "Close"] /= ratio   # Yahoo shows split-adjusted closes
+    return ex.raw_close(df)
+
+
+def test_identity_check_tolerance_and_split() -> None:
+    g = _quarters([100.0, 100.0, 100.0, 100.0, 100.0])
+    # 104 is 4% off (match), 106 is 6% off (miss); the 2-for-1 split in 2017-06 is undone first
+    s = _raw({"2016-01-01": 100.0, "2016-09-01": 104.0, "2017-03-01": 106.0}, split_on="2017-06-01", ratio=2.0)
+    matched, priced, _ = ex.check(g, s)
+    assert (matched, priced) == (4, 5), (matched, priced)
+    best = ex.choose(g, ["X"], lambda t: s)
+    assert best["ticker"] == "X" and best["matched"] == 4       # 4/5 = 80%: passes
+    bad = _raw({"2016-01-01": 100.0, "2016-06-01": 120.0})
+    assert ex.choose(g, ["Y"], lambda t: bad)["ticker"] == ""   # 1/5 within 5%: fails
+    assert ex.choose(g, ["Z"], lambda t: None)["ticker"] == ""  # no price file
+
+
+def test_candidate_order_and_matches() -> None:
+    g = _quarters([50.0, 50.0, 50.0, 50.0, 50.0])
+    good = _raw({"2016-01-01": 50.0})
+    most = _raw({"2016-01-01": 50.0, "2017-03-01": 60.0})       # 4/5 matched
+    series = {"A": most, "B": good, "C": good}.get
+    assert ex.choose(g, ["A", "B", "C"], series)["ticker"] == "B"   # 5 matched beats 4
+    assert ex.choose(g, ["C", "B"], series)["ticker"] == "C"        # tie: earlier candidate
+
+
+def test_ticker_clash_keeps_better_cusip() -> None:
+    rows = pd.DataFrame({"asof": ["2016-03-31"] * 3, "ticker": ["AAA", "AAA", "BBB"],
+                         "cusip": ["c1", "c2", "c3"], "matched": [3, 5, 1], "value": [9.0, 1.0, 2.0]})
+    out = ex.resolve_clashes(rows)
+    assert sorted(out.cusip) == ["c2", "c3"], out
+
+
+def test_verdict_table() -> None:
+    assert rx.verdict({"cagr": 0.30, "mdd": -0.31}, 0.10, 0.0) == "FAIL"
+    assert rx.verdict({"cagr": 0.15, "mdd": -0.20}, 0.10, 0.02) == "CONSISTENT"
+    assert rx.verdict({"cagr": 0.11, "mdd": -0.20}, 0.10, 0.02) == "UNCERTAIN"
+    assert rx.verdict({"cagr": 0.11, "mdd": -0.20}, 0.10, -0.02) == "CONSISTENT"   # negative bias not added
+    assert rx.verdict({"cagr": 0.09, "mdd": -0.20}, 0.10, 0.0) == "WEAK"
+
+
+def test_pcw_drift_and_reset() -> None:
+    idx = pd.bdate_range("2016-03-01", periods=6)
+    A = pd.DataFrame({"AAA": [10, 11, 11, 11, 11, 11], "BBB": [10, 10, 10, 12, 12, 12],
+                      "CCC": [np.nan, np.nan, 5, 5, 5, 10]}, index=idx, dtype=float)
+    h = pd.DataFrame({"ticker": ["AAA", "BBB", "CCC", "BBB", "CCC"],
+                      "avail": [idx[0], idx[0], idx[0], idx[3], idx[3]],
+                      "pct": [1.0, 1.0, 2.0, 1.0, 1.0]})
+    nav = rx.pcw(h, A, str(idx[0].date()), str(idx[-1].date()))
+    # day 0: CCC has no price, so AAA/BBB 50/50; day 1: AAA +10% -> 1.05; day 3: BBB +20%
+    assert abs(nav.iloc[1] - 1.05) < 1e-12
+    w_bbb = 0.5 / 1.05
+    assert abs(nav.iloc[3] - 1.05 * (1 + 0.2 * w_bbb)) < 1e-12
+    # reset on day 3 to BBB/CCC 50/50; day 5: CCC doubles
+    assert abs(nav.iloc[5] / nav.iloc[4] - 1.5) < 1e-12
+
+
+TESTS = [v for k, v in sorted(globals().items()) if k.startswith("test_") and callable(v)]
+
+
+def main() -> int:
+    failed = 0
+    for t in TESTS:
+        try:
+            t()
+            print(f"PASS {t.__name__}")
+        except Exception as exc:  # noqa: BLE001
+            failed += 1
+            print(f"FAIL {t.__name__}: {type(exc).__name__}: {exc}")
+    print(f"{len(TESTS) - failed}/{len(TESTS)} passed")
+    return 1 if failed else 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

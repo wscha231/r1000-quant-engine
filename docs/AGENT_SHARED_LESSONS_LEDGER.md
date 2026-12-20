@@ -1,5 +1,11 @@
 # Agent Shared Lessons Ledger
 
+### 2026-12-20 - Seven good years of a momentum rule did not hold in the four years before them
+
+- Pre-registered out-of-sample check (`research/clean_v2/prereg/EXTEND_2016_V1.md`): the unchanged Paper rules on 2016-02-29..2019-12-31, with IWB N-Q/N-CSR lists and price-checked identities, returned 9.6% (Main), 6.1% (Concentrated, MDD -31.9%) and 7.2% (conc_x80) a year against 16.5% for SPY and 15.6% for an equal-weight book of the same candidates. Survivorship favoured the strategy (+1.0pp a year at index level) and it still lagged.
+- Before trusting a backtest window, run the frozen rules on a period nobody tuned on. The 2019-2026 edge is not shown to be a property of the rules; it may belong to that period.
+- An 8-name book can change by 0.5pp CAGR over seven years from one rank swap caused by a 0.00017 score difference between two downloads of the same prices. Reproduce on a fresh download and explain any gap before comparing arms that differ by less than about 1pp.
+
 ### 2026-12-20 - A signal that predicts the cross-section can still hurt a momentum top list
 
 - Pre-registered test (`research/clean_v2/prereg/QUALITY_ISSUANCE_V1.md`): dropping negative-ROA names or names whose basic weighted shares grew more than 5% a year cost 1.5-5.4pp CAGR on all three Paper accounts and worsened both halves. Issuance had the expected negative rank IC over all candidates (-0.026, t -2.17), but the highest-momentum names are often the ones issuing stock after a run-up, so the filter removed winners.
