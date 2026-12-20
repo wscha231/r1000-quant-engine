@@ -1,5 +1,17 @@
 # Agent Shared Lessons Ledger
 
+### 2026-12-20 - A signal that predicts the cross-section can still hurt a momentum top list
+
+- Pre-registered test (`research/clean_v2/prereg/QUALITY_ISSUANCE_V1.md`): dropping negative-ROA names or names whose basic weighted shares grew more than 5% a year cost 1.5-5.4pp CAGR on all three Paper accounts and worsened both halves. Issuance had the expected negative rank IC over all candidates (-0.026, t -2.17), but the highest-momentum names are often the ones issuing stock after a run-up, so the filter removed winners.
+- Judge a filter on the names the portfolio actually holds, not only on its IC across the whole candidate list.
+- Compare share counts inside one filing (current period against its prior-year comparative): the filer restates both for splits, so no price-based split adjustment is needed. Large jumps that remain are real events (IPOs, spin-offs, SPAC mergers).
+
+### 2026-12-20 - One pass in six from a statistically weak signal is a candidate, not a result
+
+- Pre-registered insider buying test (`research/clean_v2/prereg/INSIDER_BUY_V1.md`): a +0.10 score bonus for director or officer open-market purchases passed every check on the stop-based Concentrated account (+4.5pp), but failed on Main (first half -0.04pp) and on conc_x80 (MDD -30.2%). The signal's own next-month spread was +0.15% (t 0.92), and most of the gain came from 2020.
+- Report such a pass with the diagnostic that undercuts it, and do not add forward accounts or data feeds for it without the user's decision.
+- When a data set ends before the price store (quarterly SEC files lag a quarter), cut every arm, baseline included, at the data's last covered day so no arm trades on missing data.
+
 ### 2026-12-19 - A tight trailing stop on a small momentum book costs more than a fixed cash share
 
 - Pre-registered test (`research/clean_v2/prereg/EXPOSURE_VS_STOP_V1.md`): on the 8-name Concentrated account, no stop with 80% stocks and 20% BIL returned 19.70% CAGR at -28.84% MDD versus 12.23% at -29.16% with the 15% trailing stop, better in both halves and at all three exposure levels. The stop fired 154 times in seven years, parked the cash until month-end through rebounds and raised turnover from 5.7x to 10.4x a year at 25bp.
