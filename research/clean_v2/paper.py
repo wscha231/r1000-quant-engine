@@ -420,6 +420,8 @@ class Account:
         st["stopped"] = sorted(stopped)
         st["no_quote"] = {t: k for t, k in st["no_quote"].items()
                           if t in st["shares"] or t in st["picks_w"]}
+        if "action_bindings" in st:
+            st["action_bindings"] = {t: v for t, v in st["action_bindings"].items() if t in st["shares"]}
         st["last_session"] = _d(d)
 
     def execute(self, mk: Market, d: pd.Timestamp, stopped: set) -> list[str]:

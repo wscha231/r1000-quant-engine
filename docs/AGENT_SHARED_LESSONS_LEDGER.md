@@ -1,5 +1,11 @@
 # Agent Shared Lessons Ledger
 
+## 2026-12-21 — Check both legs and the restored identities
+
+Reject a simultaneous split on a distributed security unless separately
+reconciled. Bind both identities through restart before admitting a later
+mark. Register new Paper tests in the runner and A6 inventory together.
+
 ## 2026-12-21 — Missing prices and total-return adjustments cannot establish merger terms
 
 A missing quote supplies no sale price. Check explicit split and dividend records,

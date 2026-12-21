@@ -350,6 +350,42 @@ def test_reverse_split_fraction_and_parquet():
         assert acc.rows["nav"][-1]["equity"] == 108.5
 
 
+def test_incoming_security_with_concurrent_split_blocks():
+    for kind in ("spin_off", "stock_merger"):
+        ex = 75. if kind == "spin_off" else np.nan
+        mk, days = _actions([100., ex, ex])
+        mk.P.loc[days[0], "Y"] = 40.
+        mk.__post_init__()
+        mk.actions["Y"] = pd.DataFrame({"Stock Splits": [0., 2., 0.], "Dividends": 0.}, index=days)
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            _terms(root, mk, kind)
+            acc = _one_name_account(root, mk, 10)
+            acc.save()
+            before = ledger(root, "main")
+            _blocked(paper.run, root, mk, after_close(days[-1]), "test", ["main"])
+            assert before == ledger(root, "main")
+
+
+def test_child_identity_and_pin_must_survive_restart():
+    mk, days = _actions([100., 75., 75.])
+    mk.h.loc[1] = ["Y", "new", days[0]]
+    mk.h.loc[2] = ["Y", "reused", days[2]]
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        _terms(root, mk)
+        acc = _one_name_account(root, mk, 10)
+        acc.step(mk, days[1], days[0])
+        acc.save()
+        before = ledger(root, "main")
+        _blocked(paper.run, root, mk, after_close(days[-1]), "test", ["main"])
+        assert before == ledger(root, "main")
+        mk.h = mk.h.iloc[:2]
+        mk.terms.clear()
+        _blocked(paper.run, root, mk, after_close(days[-1]), "test", ["main"])
+        assert before == ledger(root, "main")
+
+
 def test_action_restart_and_blocked_run_preserve_ledger():
     mk, days = _actions([100., 75., 75.], True)
     with tempfile.TemporaryDirectory() as tmp:

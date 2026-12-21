@@ -32,6 +32,8 @@ class Terms:
     cash: Fraction
     lieu: Fraction | None
     digest: str
+    parent_key: str
+    child_key: str
 
 
 def _number(value):
@@ -98,7 +100,8 @@ def read_terms(root, history, calendar, through):
                 _identity(history, child, r["child_key"], d)
             else:
                 raise Blocked("unsupported corporate action")
-            out[d, parent] = Terms(kind, child, Fraction(a, b), cash, lieu, digest)
+            out[d, parent] = Terms(kind, child, Fraction(a, b), cash, lieu, digest,
+                                   r["parent_key"], r["child_key"])
         except (OSError, TypeError, KeyError, AttributeError, ValueError, OverflowError) as exc:
             raise Blocked("missing or invalid private action evidence") from exc
     return out
@@ -164,6 +167,22 @@ def apply_actions(acc, mk, prev, d):
     st = acc.state
     opening = dict(st["shares"])
     incoming, economic_returns = {}, {}
+    bindings = dict(st.get("action_bindings", {}))
+    reviewed = {a.digest: a for a in mk.terms.values()}
+    for t, binding in bindings.items():
+        event = reviewed.get(binding["digest"])
+        if not event or t not in opening:
+            raise Blocked("missing prior action evidence")
+        is_child = t == event.child
+        expected = event.child_key if is_child else event.parent_key
+        if expected != binding["key"]:
+            raise Blocked("action identity drift")
+        _identity(mk.h, t, expected, d)
+
+    def bind(symbol, key, event):
+        if symbol in bindings and bindings[symbol]["key"] != key:
+            raise Blocked("conflicting incoming security")
+        bindings[symbol] = {"key": key, "digest": event.digest}
     for (day, t), action in mk.terms.items():
         if day <= d and action.kind.endswith("_merger"):
             if day < d and t in opening:
@@ -178,6 +197,8 @@ def apply_actions(acc, mk, prev, d):
     for t, n in sorted(opening.items()):
         action = mk.terms.get((d, t))
         kind = action.kind if action else ""
+        if action:
+            bind(t, action.parent_key, action)
         if kind in ("stock_merger", "cash_merger", "spin_off"):
             if kind != "spin_off":
                 if (math.isfinite(mk.val(mk.P, t, d))
@@ -189,11 +210,12 @@ def apply_actions(acc, mk, prev, d):
             amount = float(action.cash * n)
             if action.child:
                 child = action.child
-                if (d, child) in mk.terms:
+                if ((d, child) in mk.terms or any(mk.action_row(child, d).values())):
                     raise Blocked("same-session chained actions require review")
                 px = mk.val(mk.P, child, d)
                 if not (0 < px < math.inf and 0 < mk.val(mk.A, child, d) < math.inf):
                     raise Blocked("missing child close")
+                bind(child, action.child_key, action)
                 units, lieu = entitlement(n, action.ratio, action.lieu)
                 incoming[child] = incoming.get(child, 0) + units
                 amount += lieu
@@ -230,4 +252,6 @@ def apply_actions(acc, mk, prev, d):
         if n:
             st["shares"][t] = st["shares"].get(t, 0) + n
             st["trackers"].setdefault(t, {"level": 1., "peak": 1., "since": str(d.date())})
+    if bindings:
+        st["action_bindings"] = {t: v for t, v in bindings.items() if t in st["shares"]}
     return economic_returns
