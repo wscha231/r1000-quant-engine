@@ -120,8 +120,21 @@ def test_s1_provenance_fails_closed() -> None:
                 except SystemExit as e:
                     assert "BLOCKED" in str(e)
             (d / f"{rx.S1_LISTS[-1]}.csv").write_text("cusip,value\n3,4\n")
-            got = rx.s1_hash(tmp)
-            assert len(got) == 64 and got == rx.s1_hash(tmp)
+            import hashlib
+            from unittest.mock import patch
+            files = sorted(d.glob("*.csv"))
+            frozen = hashlib.sha256(b"".join(f.read_bytes() for f in files)).hexdigest()
+            with patch.object(rx, "S1_DIGEST", frozen):
+                assert rx.s1_hash(tmp) == frozen
+                for bad in (b"cusip,value\n", b"\xff", b"cusip,value\n1,3\n"):
+                    files[0].write_bytes(bad)
+                    with patch.dict(os.environ, {"EXT2016_S1": tmp}), patch.object(rx.ex, "load") as loader:
+                        try:
+                            rx.main()
+                            raise AssertionError("modified S1 reached publication")
+                        except SystemExit as exc:
+                            assert "BLOCKED" in str(exc)
+                        loader.assert_not_called()
     finally:
         if saved is not None:
             os.environ["EXT2016_S1"] = saved
