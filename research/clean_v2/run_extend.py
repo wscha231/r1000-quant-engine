@@ -8,7 +8,9 @@ NAV files derive from licensed prices and stay in the private output folder.
 """
 from __future__ import annotations
 
+import csv
 import hashlib
+import io
 import json
 import os
 import sys
@@ -100,6 +102,9 @@ def verdict(m: dict, spy_cagr: float, bias: float) -> str:
     return "WEAK"
 
 
+# The original result records the SHA-256 of the ordered 14-file byte stream.
+# Pin it independently of the mutable result (never trust a fresh result as its own input).
+S1_DIGEST = "0ee7086a0d6c814edba4aeb0bcd0608febdc4dfaee15b9a5b85c99469040dac8"
 S1_LISTS = [str(d.date()) for d in pd.date_range("2015-12-31", "2019-03-31", freq="QE")]
 
 
@@ -111,14 +116,25 @@ def s1_hash(folder: str | None = None) -> str:
         raise SystemExit("BLOCKED: set EXT2016_S1 to the S1 bundle folder; source provenance is required")
     files = sorted(Path(p).glob("20*.csv"))
     names = [f.stem for f in files]
-    if names != S1_LISTS or any(f.stat().st_size == 0 for f in files):
+    if names != S1_LISTS or any(not f.is_file() or f.stat().st_size == 0 for f in files):
         missing = sorted(set(S1_LISTS) - set(names))
         raise SystemExit(f"BLOCKED: S1 folder must hold the {len(S1_LISTS)} non-empty quarterly lists "
                          f"{S1_LISTS[0]}..{S1_LISTS[-1]} (missing {missing}, extra "
                          f"{sorted(set(names) - set(S1_LISTS))})")
     h = hashlib.sha256()
     for f in files:
-        h.update(f.read_bytes())
+        raw = f.read_bytes()
+        try:
+            rows = csv.reader(io.StringIO(raw.decode("utf-8-sig")), strict=True)
+            header = next(rows, [])
+            if len(header) < 2 or not any(
+                    len(row) == len(header) and any(v.strip() for v in row) for row in rows):
+                raise SystemExit("BLOCKED: S1 list lacks holdings rows")
+        except (UnicodeError, csv.Error) as exc:
+            raise SystemExit("BLOCKED: unreadable S1 list") from exc
+        h.update(raw)
+    if h.hexdigest() != S1_DIGEST:
+        raise SystemExit("BLOCKED: quarterly list contents differ from the frozen S1 source")
     return h.hexdigest()
 
 

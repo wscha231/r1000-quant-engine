@@ -1,5 +1,12 @@
 # Agent Shared Lessons Ledger
 
+## 2026-12-21 — Verify the frozen source before opening a derived cache
+
+Correct file names and positive byte counts also accept headers without
+holdings. Require rows and compare the original ordered S1 digest before
+loading derived data. Exercise the publication entry point with invalid
+bytes, a header alone and an otherwise valid changed row.
+
 ## 2026-12-21 — Preserve the initial cost and all compared arms
 
 When the first reported NAV is already net of a purchase, an end/start
