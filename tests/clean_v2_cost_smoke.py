@@ -5,6 +5,7 @@
    repository's estimator when there is no gap.
 3. The zero-spread floor scales with volatility; a known spread is recovered on simulated bars.
 4. Verdict labels, break-even cost and the weighted percentile.
+5. The two reporting costs are 25bp and 10bp and rebuild like any flat cost.
 
 Run: python tests/clean_v2_cost_smoke.py
 """
@@ -20,6 +21,7 @@ import pandas as pd
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "research" / "clean_v2"))
 import bt  # noqa: E402
+import report_costs  # noqa: E402
 import run_cost as rc  # noqa: E402
 from execution_cost_model import _corwin_schultz_full_spread  # noqa: E402  (path set by run_cost)
 
@@ -120,8 +122,21 @@ def test_verdict_breakeven_quantile() -> None:
     assert abs(rc.wmean(x, w) - 26.0 / 8.0) < 1e-12
 
 
+
+def test_reporting_costs() -> None:
+    assert report_costs.REPORT_COSTS == {"25bp": 0.0025, "10bp": 0.0010}
+    days = pd.bdate_range("2021-01-01", "2021-06-30")
+    nav0 = pd.Series(np.linspace(1.0, 1.2, len(days)), index=days)
+    tr = pd.DataFrame({"date": [days[5], days[50]], "ticker": "X", "w_from": [0.0, 1.0], "w_to": [1.0, 0.4]})
+    got = report_costs.at_costs(nav0, tr)
+    assert set(got) == {"25bp", "10bp"}
+    for k, c in report_costs.REPORT_COSTS.items():
+        want = nav0.iloc[-1] * (1 - c * 1.0) * (1 - c * 0.6)
+        assert abs(got[k].iloc[-1] - want) < 1e-12, k
+
+
 TESTS = [test_rebuild_matches_bt_run, test_overnight_adjustment, test_floor_and_recovery,
-         test_verdict_breakeven_quantile]
+         test_verdict_breakeven_quantile, test_reporting_costs]
 
 
 def main() -> int:
