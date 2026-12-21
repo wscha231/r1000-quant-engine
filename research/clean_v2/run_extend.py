@@ -106,11 +106,38 @@ def verdict(m: dict, spy_cagr: float, bias: float) -> str:
 # Pin it independently of the mutable result (never trust a fresh result as its own input).
 S1_DIGEST = "0ee7086a0d6c814edba4aeb0bcd0608febdc4dfaee15b9a5b85c99469040dac8"
 S1_LISTS = [str(d.date()) for d in pd.date_range("2015-12-31", "2019-03-31", freq="QE")]
+# The stream digest does not fix where one quarter ends and the next begins, so each quarter is
+# also pinned: (basename, bytes, SHA-256 of that file), in chronological order. Taken from the
+# frozen originals; every file hash equals the bundle's own SHA256SUMS.txt written 2026-12-10.
+S1_MANIFEST = (
+    ("2015-12-31.csv", 84128, "d57f5998f62aadc66e0999c5c6474db860cf6db5700fee70fe7d33dae0f8f415"),
+    ("2016-03-31.csv", 83043, "86d00583a35fc5bc251dcf3ffeb22cd9c3d070234797ea87bf4e3e914972e285"),
+    ("2016-06-30.csv", 81456, "6c261aab3bee2e9eff5d3a6d34087f71b777b4e26cce6b7a8a0cf98c2f24d8d2"),
+    ("2016-09-30.csv", 81186, "e66fd966790fe69b8bfdff813e33cb0b68b1ac3fcd5c9de78153c7f896f83db8"),
+    ("2016-12-31.csv", 81408, "fc0c410de8a9542ab9a988e5758dc18763331192c64c1e763b6009b34cc71814"),
+    ("2017-03-31.csv", 81398, "cfeefb6ecbc59ce5ff429bc55195b1fa97cf1161738234179564623eb8391283"),
+    ("2017-06-30.csv", 80542, "3410a0c6e22f6cc01623855bd033618d00316f9aaa7cd650b22dd03acba737b6"),
+    ("2017-09-30.csv", 80097, "ad4631ea2b3ef4732f52f6b433f36da03c0f9e7a0a85716873e9720a7e4e3668"),
+    ("2017-12-31.csv", 79762, "5ff53ae6df1f48aa33ff4ae6c41ddbf5b4a71f6d69a85ebd4783484b709ccdb4"),
+    ("2018-03-31.csv", 79455, "59d4889e5738e5276326ef4c8fe56d723ee9b42ef9b7015390a5c77bb395343a"),
+    ("2018-06-30.csv", 81206, "38de85e2ffc3b275dbe4877ecff1f9a93ea82a0b9d3f76e7b9b12b57d1dc6988"),
+    ("2018-09-30.csv", 81029, "fe921f71af611b8324bdf70bc16bb9798d52f7aed4475a77685d1a5597c5c404"),
+    ("2018-12-31.csv", 80873, "d3bfda76b6ff06260185af862ca0af93564dc6312cbe2a7f0bc76e50a08e1a74"),
+    ("2019-03-31.csv", 80219, "7e1c2c7e8d0991f799410701edfeddec8d9eaea52eae0bdce7a4666876c782eb"),
+)
+# SHA-256 of s1_manifest_text(S1_MANIFEST), recorded separately so an edited table is caught.
+S1_MANIFEST_DIGEST = "43b4c1582502906518d4c0b839e00265d47063b24ba64d5b8e55addf89504a0d"
+
+
+def s1_manifest_text(entries) -> str:
+    """Canonical manifest: one line per quarter, in order, 'basename<TAB>bytes<TAB>sha256'."""
+    return "".join(f"{name}\t{size}\t{sha}\n" for name, size, sha in entries)
 
 
 def s1_hash(folder: str | None = None) -> str:
     """SHA-256 of the 14 S1 quarterly lists. Fails closed (EXTEND_2016_V1 section 7): no verdict
-    is published unless every pre-registered list is present and non-empty."""
+    is published unless every pre-registered list is present, holds rows, and each quarter's
+    name, size and hash match the pinned manifest (so bytes cannot move between quarters)."""
     p = folder if folder is not None else os.environ.get("EXT2016_S1")
     if not p:
         raise SystemExit("BLOCKED: set EXT2016_S1 to the S1 bundle folder; source provenance is required")
@@ -121,7 +148,12 @@ def s1_hash(folder: str | None = None) -> str:
         raise SystemExit(f"BLOCKED: S1 folder must hold the {len(S1_LISTS)} non-empty quarterly lists "
                          f"{S1_LISTS[0]}..{S1_LISTS[-1]} (missing {missing}, extra "
                          f"{sorted(set(names) - set(S1_LISTS))})")
+    pinned = s1_manifest_text(S1_MANIFEST)
+    if (hashlib.sha256(pinned.encode()).hexdigest() != S1_MANIFEST_DIGEST
+            or [e[0] for e in S1_MANIFEST] != [f"{q}.csv" for q in S1_LISTS]):
+        raise SystemExit("BLOCKED: pinned S1 manifest does not match its recorded digest")
     h = hashlib.sha256()
+    entries = []
     for f in files:
         raw = f.read_bytes()
         try:
@@ -133,6 +165,10 @@ def s1_hash(folder: str | None = None) -> str:
         except (UnicodeError, csv.Error) as exc:
             raise SystemExit("BLOCKED: unreadable S1 list") from exc
         h.update(raw)
+        entries.append((f.name, len(raw), hashlib.sha256(raw).hexdigest()))
+    if s1_manifest_text(entries) != pinned:
+        wrong = [got[0] for got, want in zip(entries, S1_MANIFEST) if got != want]
+        raise SystemExit(f"BLOCKED: S1 quarters differ from the frozen manifest: {wrong}")
     if h.hexdigest() != S1_DIGEST:
         raise SystemExit("BLOCKED: quarterly list contents differ from the frozen S1 source")
     return h.hexdigest()

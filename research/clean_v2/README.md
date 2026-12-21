@@ -196,7 +196,7 @@ Paper 규칙(`main_stop`, `conc_sector_stop`)에 분기 순이익 서프라이�
 - 재현 점검: 새 가격 폴더로 2019-12-31 ~ 2026-12-18을 다시 돌리면 Main 15.49%(같음), Concentrated 11.66%(기존 12.23%), conc_x80 19.21%(기존 19.70%). 허용 1%p 안입니다. 차이는 2025-08-29 한 번, 다운로드 사이의 미세한 가격 차이로 점수 0.00017 차이가 나서 두 종목 순위가 바뀐 데서 시작됐습니다. 8종목 계좌는 이런 순위 경계에 민감합니다.
 - 의미: 2020~2026의 초과수익은 이 기간 밖에서 확인되지 않았습니다. 2016~2019에는 이 모멘텀 규칙이 지수 보유보다 못했습니다. Paper 계좌는 바꾸지 않았지만, **세 계좌 모두 실제 돈에 쓰기 전에 더 많은 근거가 필요합니다.** 특히 Concentrated(손절 계좌)는 MDD 한도를 넘었습니다.
 - 한계: 상장폐지 종목 가격이 없습니다(무료 경로 중 Stooq는 브라우저 검증을 요구해 자동 접근이 막혔고, Yahoo는 상장폐지 종목을 주지 않습니다). 표본 외 구간이 3.8년으로 짧습니다. 업종은 현재 SIC 기준입니다.
-- 재현: `EXT2016_S2=<S2 폴더> python research/clean_v2/ext2016.py all` → `EXT2016_S1=<S1 폴더> python research/clean_v2/run_extend.py`. CUSIP 지도, 보유목록, 가격, NAV는 비공개 자료 폴더(`ext2016/`, `prices_yahoo_ext/`)에만 둡니다. 집계 지표와 S1 CSV 해시(`0ee7086a…dac8`)는 `results/extend_2016_v1.json`에 있습니다. `run_extend.py`는 14개 분기 목록의 이름, 보유 행, 이 고정 해시가 모두 맞을 때만 실행되고, 하나라도 어긋나면 파생 자료를 열기 전에 BLOCKED로 멈춥니다. 검증: `python tests/clean_v2_extend_smoke.py`.
+- 재현: `EXT2016_S2=<S2 폴더> python research/clean_v2/ext2016.py all` → `EXT2016_S1=<S1 폴더> python research/clean_v2/run_extend.py`. CUSIP 지도, 보유목록, 가격, NAV는 비공개 자료 폴더(`ext2016/`, `prices_yahoo_ext/`)에만 둡니다. 집계 지표와 S1 CSV 해시(`0ee7086a…dac8`)는 `results/extend_2016_v1.json`에 있습니다. `run_extend.py`는 14개 분기 목록의 이름, 보유 행, 분기별 크기와 해시(코드에 고정한 목록, 목록 자체의 해시 `43b4c158…`), 이 전체 해시가 모두 맞을 때만 실행됩니다. 하나라도 어긋나면 파생 자료를 열기 전에 BLOCKED로 멈추고, 행이 한 분기에서 다음 분기로 옮겨진 경우도 막습니다. 검증: `python tests/clean_v2_extend_smoke.py`.
 
 ### 진단: 데이터 공백이 아니라 종목 선택과 거래 비용 (2026-12-20)
 

@@ -123,22 +123,52 @@ def test_s1_provenance_fails_closed() -> None:
             import hashlib
             from unittest.mock import patch
             files = sorted(d.glob("*.csv"))
-            frozen = hashlib.sha256(b"".join(f.read_bytes() for f in files)).hexdigest()
-            with patch.object(rx, "S1_DIGEST", frozen):
+            files[0].write_bytes(b"cusip,value\n1,2\n3,4\n")
+            files[1].write_bytes(b"cusip,value\n5,6\n")
+            raws = [f.read_bytes() for f in files]
+            entries = tuple((f.name, len(r), hashlib.sha256(r).hexdigest()) for f, r in zip(files, raws))
+            frozen = hashlib.sha256(b"".join(raws)).hexdigest()
+            mdig = hashlib.sha256(rx.s1_manifest_text(entries).encode()).hexdigest()
+            # Same 14-file byte stream, but row "3,4" moves from the first quarter into the second;
+            # both files still parse with holdings rows, so only the per-quarter manifest sees it.
+            shifted = {0: b"cusip,value\n1,2\n", 1: b"3,4\ncusip,value\n5,6\n"}
+            assert shifted[0] + shifted[1] == raws[0] + raws[1]
+            cases = [{0: b"cusip,value\n"}, {0: b"\xff"}, {0: b"cusip,value\n1,3\n3,4\n"}, shifted]
+            with patch.multiple(rx, S1_DIGEST=frozen, S1_MANIFEST=entries, S1_MANIFEST_DIGEST=mdig):
                 assert rx.s1_hash(tmp) == frozen
-                for bad in (b"cusip,value\n", b"\xff", b"cusip,value\n1,3\n"):
-                    files[0].write_bytes(bad)
-                    with patch.dict(os.environ, {"EXT2016_S1": tmp}), patch.object(rx.ex, "load") as loader:
+                for case in cases:
+                    for f, r in zip(files, raws):
+                        f.write_bytes(r)
+                    for i, r in case.items():
+                        files[i].write_bytes(r)
+                    with patch.dict(os.environ, {"EXT2016_S1": tmp}), patch.object(
+                            rx.ex, "load", side_effect=AssertionError("derived data opened before S1 check")) as loader:
                         try:
                             rx.main()
                             raise AssertionError("modified S1 reached publication")
                         except SystemExit as exc:
                             assert "BLOCKED" in str(exc)
+                            if case is shifted:
+                                assert "manifest" in str(exc) and files[0].name in str(exc), exc
                         loader.assert_not_called()
+                for f, r in zip(files, raws):
+                    f.write_bytes(r)
+                assert rx.s1_hash(tmp) == frozen
+                edited = (entries[0][:2] + ("0" * 64,),) + entries[1:]
+                with patch.object(rx, "S1_MANIFEST", edited):
+                    try:
+                        rx.s1_hash(tmp)
+                        raise AssertionError("an edited pinned manifest must block")
+                    except SystemExit as exc:
+                        assert "recorded digest" in str(exc)
     finally:
         if saved is not None:
             os.environ["EXT2016_S1"] = saved
     assert len(rx.S1_LISTS) == 14 and rx.S1_LISTS[0] == "2015-12-31" and rx.S1_LISTS[-1] == "2019-03-31"
+    import hashlib
+    assert [e[0] for e in rx.S1_MANIFEST] == [f"{q}.csv" for q in rx.S1_LISTS]
+    assert all(size > 0 and len(sha) == 64 for _, size, sha in rx.S1_MANIFEST)
+    assert hashlib.sha256(rx.s1_manifest_text(rx.S1_MANIFEST).encode()).hexdigest() == rx.S1_MANIFEST_DIGEST
 
 
 TESTS = [v for k, v in sorted(globals().items()) if k.startswith("test_") and callable(v)]

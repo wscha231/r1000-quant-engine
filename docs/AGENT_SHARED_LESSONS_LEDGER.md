@@ -1,5 +1,12 @@
 # Agent Shared Lessons Ledger
 
+## 2026-12-21 — A digest of joined files does not fix where each file ends
+
+Hashing 14 quarterly files as one byte stream accepts a row moved from one
+quarter into the next, because the joined bytes do not change. Pin one entry
+per expected file (basename, byte count, SHA-256) in order, record a separate
+digest of that manifest, and test a boundary shift that still parses.
+
 ## 2026-12-21 — Verify the frozen source before opening a derived cache
 
 Correct file names and positive byte counts also accept headers without
