@@ -1,5 +1,13 @@
 # Agent Shared Lessons Ledger
 
+## 2026-12-21 — Preserve the initial cost and all compared arms
+
+When the first reported NAV is already net of a purchase, an end/start
+ratio cancels that cost. Use the funding observation for the initial
+denominator only, test flat prices across the period boundary, and compare
+the full set of pre-registered arms at each cost. Verify frozen source
+provenance before allowing a cached extension to publish a verdict.
+
 ### 2026-12-20 - A high-low spread estimate cannot resolve trading costs below its own volatility noise
 
 - Pre-registered test (`research/clean_v2/prereg/COST_ESTIMATE_V1.md`): the repository's existing execution cost model (prior 20-session Corwin-Schultz median half-spread plus square-root impact) put the trade-weighted one-way cost of the three Paper accounts at 18-20bp, under the 25bp assumption, and at 5.5-6bp after subtracting a simulated zero-spread floor. At those costs conc_x80 beats SPY over 2016-2026 (15.7-17.4% against 14.9%), Main falls on either side (break-even 13.6bp), and Concentrated stays below SPY and past the 30% MDD limit. The 2016-2019 shortfall remains at either cost, so it is mainly selection, not cost.
