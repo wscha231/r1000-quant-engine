@@ -1,5 +1,22 @@
 # Agent Shared Lessons Ledger
 
+## 2026-12-21 — Missing prices and total-return adjustments cannot establish merger terms
+
+A missing quote supplies no sale price. Check explicit split and dividend records,
+apply stock and cash terms to opening lots only, and stop publication when the
+terms, identity, fraction or time are unresolved. On the 21 pending symbols
+including BIL, all 5,292 archived transitions reconciled the ordinary action
+fields. This checks the feed shape, not the completeness of its event coverage.
+
+## 2026-12-21 — Test both representations of a distributed security
+
+The clean_v2 Paper synthetic probe on ff37ecd3 showed two failure modes.
+An unadjusted parent drop can create a false trailing stop. A change in the
+total-return adjustment can create dividend cash while losing the child
+shares and their subsequent return. Check the entitlement, cash and both
+securities across the ex-date and a later price move. A successful save
+before the first fill proves persistence only. Verify order rows separately.
+
 ### 2026-12-20 - A signal that predicts the cross-section can still hurt a momentum top list
 
 - Pre-registered test (`research/clean_v2/prereg/QUALITY_ISSUANCE_V1.md`): dropping negative-ROA names or names whose basic weighted shares grew more than 5% a year cost 1.5-5.4pp CAGR on all three Paper accounts and worsened both halves. Issuance had the expected negative rank IC over all candidates (-0.026, t -2.17), but the highest-momentum names are often the ones issuing stock after a run-up, so the filter removed winners.
