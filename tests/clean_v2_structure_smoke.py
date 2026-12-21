@@ -13,6 +13,7 @@ from __future__ import annotations
 import sys
 from pathlib import Path
 
+import numpy as np
 import pandas as pd
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -74,6 +75,23 @@ def test_decision_table() -> None:
     assert labels == {"TA": "ADOPT_CANDIDATE", "TB": "BETTER_BUT_BELOW_SPY", "C50": "REJECT",
                       "C50TA": "REJECT"}, labels
     assert d["verdict"] == "ADOPT_CANDIDATE_TA"
+
+
+def test_funded_costs_survive_windowing():
+    days = pd.bdate_range("2016-02-29", "2020-01-31")
+    flat = pd.Series(1., index=days)
+    for acc in rs.ACCOUNTS:
+        done = {(acc, s, c): (flat.to_frame("nav"), 0.)
+                for s in ("B", "TA") for c in (rs.COST_LOW, 0.)}
+        n, low, gross = {"B": flat, "TA": flat}, {}, {}
+        with np.errstate(invalid="ignore", divide="ignore"):
+            rs.add_blends(n, low, gross, done, acc, flat)
+            for arm in ("C50", "C50TA"):
+                assert abs(rs.m(n[arm], {})["total"] + .00125) < 1e-12
+                assert abs(rs.window(n[arm], "2016-02-29", "2019-12-31").iloc[-1] - .99875) < 1e-12
+                assert rs.window(n[arm], "2019-12-31", "2020-01-31").iloc[-1] == 1.
+                assert abs(low[arm] - (.9995 ** (365.25 / (days[-1] - days[0]).days) - 1)) < 1e-12
+                assert gross[arm] == 0.
 
 
 TESTS = [v for k, v in sorted(globals().items()) if k.startswith("test_") and callable(v)]

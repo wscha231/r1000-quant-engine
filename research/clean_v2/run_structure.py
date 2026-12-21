@@ -94,6 +94,26 @@ def blend(sleeve: pd.Series, core: pd.Series, w: float = CORE_WEIGHT, cost: floa
     return pd.Series(out, index=idx)
 
 
+def funded_blend(sleeve: pd.Series, core: pd.Series, cost: float) -> pd.Series:
+    """Return an investor series with start capital as the time-zero observation.
+
+    blend() starts post-purchase. Dividing by its first value in metrics or
+    window would otherwise cancel the initial SPY charge. Leave every later
+    date unchanged, including the common P1/P2 boundary.
+    """
+    funded = blend(sleeve, core, cost=cost)
+    funded.iloc[0] = 1.0
+    return funded
+
+
+def add_blends(navs, low, gross, done, acct, core):
+    for arm, sleeve in (("C50", "B"), ("C50TA", "TA")):
+        navs[arm] = funded_blend(navs[sleeve], core, COST)
+        for dest, cost in ((low, COST_LOW), (gross, 0.0)):
+            nav = funded_blend(done[acct, sleeve, cost][0].nav, core, cost)
+            dest[arm] = float(bt.metrics(nav, {})["cagr"])
+
+
 def m(nav: pd.Series, bench: dict) -> dict:
     return {k: float(v) for k, v in bt.metrics(nav, bench).items()}
 
@@ -176,8 +196,7 @@ def main() -> int:
             gross[acct][arm] = bt.metrics(done[(acct, arm, 0.0)][0].nav, {})["cagr"]
             print(f"{acct:12s} {arm:5s} CAGR {bt.metrics(navs[arm], {})['cagr']:.2%} "
                   f"(10bp {low[acct][arm]:.2%}, gross {gross[acct][arm]:.2%}) turnover {to:.2f}", flush=True)
-        navs["C50"] = blend(navs["B"], core)
-        navs["C50TA"] = blend(navs["TA"], core)
+        add_blends(navs, low[acct], gross[acct], done, acct, core)
         for arm in ARMS:
             res[acct][arm] = describe(navs[arm], bench)
             x = res[acct][arm]
