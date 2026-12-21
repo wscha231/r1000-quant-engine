@@ -100,17 +100,30 @@ def verdict(m: dict, spy_cagr: float, bias: float) -> str:
     return "WEAK"
 
 
-def s1_hash() -> str | None:
-    p = os.environ.get("EXT2016_S1")
+S1_LISTS = [str(d.date()) for d in pd.date_range("2015-12-31", "2019-03-31", freq="QE")]
+
+
+def s1_hash(folder: str | None = None) -> str:
+    """SHA-256 of the 14 S1 quarterly lists. Fails closed (EXTEND_2016_V1 section 7): no verdict
+    is published unless every pre-registered list is present and non-empty."""
+    p = folder if folder is not None else os.environ.get("EXT2016_S1")
     if not p:
-        return None
+        raise SystemExit("BLOCKED: set EXT2016_S1 to the S1 bundle folder; source provenance is required")
+    files = sorted(Path(p).glob("20*.csv"))
+    names = [f.stem for f in files]
+    if names != S1_LISTS or any(f.stat().st_size == 0 for f in files):
+        missing = sorted(set(S1_LISTS) - set(names))
+        raise SystemExit(f"BLOCKED: S1 folder must hold the {len(S1_LISTS)} non-empty quarterly lists "
+                         f"{S1_LISTS[0]}..{S1_LISTS[-1]} (missing {missing}, extra "
+                         f"{sorted(set(names) - set(S1_LISTS))})")
     h = hashlib.sha256()
-    for f in sorted(Path(p).glob("20*.csv")):
+    for f in files:
         h.update(f.read_bytes())
     return h.hexdigest()
 
 
 def main() -> int:
+    source_sha = s1_hash()                # before any work: no provenance, no result
     h, A, C, V = ex.load()
     dgs10 = bt.macro()
     bt.sectors = ex.sector_map            # adds SEC sectors for extension tickers
@@ -197,7 +210,7 @@ def main() -> int:
     order_oos = sorted(accounts, key=lambda a: accounts[a]["oos"]["cagr"], reverse=True)
 
     out = {"prereg": PREREG, "start": START, "oos_end": OOS_END, "end": end, "cost_per_side": COST,
-           "data": {"s1_csv_sha256": s1_hash(), "identity_and_prices": build},
+           "data": {"s1_csv_sha256": source_sha, "identity_and_prices": build},
            "reproduction": {"window": list(REPRO), "tolerance": REPRO_TOL, "ok": bool(repro_ok),
                             "accounts": repro},
            "survivorship": {"pcw_minus_iwb_cagr": bias},

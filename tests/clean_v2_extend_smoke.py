@@ -6,6 +6,7 @@
 3. Two CUSIPs on one ticker in one list keep only the one with more matched quarters.
 4. The verdict table: FAIL beyond -30% MDD, then CONSISTENT / UNCERTAIN / WEAK against SPY and bias.
 5. PCW holds IWB weights of priced names and resets only when a new list becomes available.
+6. No result without S1 provenance: a missing, incomplete or empty S1 folder blocks the run.
 
 Run: python tests/clean_v2_extend_smoke.py
 """
@@ -93,6 +94,38 @@ def test_pcw_drift_and_reset() -> None:
     assert abs(nav.iloc[3] - 1.05 * (1 + 0.2 * w_bbb)) < 1e-12
     # reset on day 3 to BBB/CCC 50/50; day 5: CCC doubles
     assert abs(nav.iloc[5] / nav.iloc[4] - 1.5) < 1e-12
+
+
+def test_s1_provenance_fails_closed() -> None:
+    import os
+    import tempfile
+    saved = os.environ.pop("EXT2016_S1", None)
+    try:
+        for args in ((), ("",)):
+            try:
+                rx.s1_hash(*args)
+                raise AssertionError("no S1 folder must block")
+            except SystemExit as e:
+                assert "BLOCKED" in str(e)
+        with tempfile.TemporaryDirectory() as tmp:
+            d = Path(tmp)
+            for name in rx.S1_LISTS[:-1]:
+                (d / f"{name}.csv").write_text("cusip,value\n1,2\n")
+            for setup in ("missing", "empty"):
+                if setup == "empty":
+                    (d / f"{rx.S1_LISTS[-1]}.csv").write_text("")
+                try:
+                    rx.s1_hash(tmp)
+                    raise AssertionError(f"{setup} list must block")
+                except SystemExit as e:
+                    assert "BLOCKED" in str(e)
+            (d / f"{rx.S1_LISTS[-1]}.csv").write_text("cusip,value\n3,4\n")
+            got = rx.s1_hash(tmp)
+            assert len(got) == 64 and got == rx.s1_hash(tmp)
+    finally:
+        if saved is not None:
+            os.environ["EXT2016_S1"] = saved
+    assert len(rx.S1_LISTS) == 14 and rx.S1_LISTS[0] == "2015-12-31" and rx.S1_LISTS[-1] == "2019-03-31"
 
 
 TESTS = [v for k, v in sorted(globals().items()) if k.startswith("test_") and callable(v)]
