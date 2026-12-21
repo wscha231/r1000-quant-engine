@@ -291,7 +291,7 @@ def test_spin_off_two_price_conventions_and_next_close():
                 assert acc.rows["nav"][-1]["equity"] == 1000
                 acc.step(mk, days[2], days[1])
                 assert acc.rows["nav"][-1]["equity"] == 1100
-                assert [e["type"] for e in acc.rows["events"]] == ["spin_off"]
+                assert [e["type"] for e in acc.rows["events"]] == ["spin_off", "action_bindings"]
 
 
 def test_mergers_settle_opening_lots_no_phantom_sale():
@@ -386,6 +386,30 @@ def test_child_identity_and_pin_must_survive_restart():
         assert before == ledger(root, "main")
 
 
+def test_missing_or_altered_bindings_cannot_restart():
+    mk, days = _actions([100., 75., 75.])
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        _terms(root, mk)
+        acc = _one_name_account(root, mk, 10)
+        acc.step(mk, days[1], days[0])
+        acc.save()
+        path = root / "main" / "state.json"
+        original = path.read_text()
+        for change in ("all", "child", "key", "digest"):
+            state = json.loads(original)
+            if change == "all":
+                del state["action_bindings"]
+            elif change == "child":
+                del state["action_bindings"]["Y"]
+            else:
+                state["action_bindings"]["Y"][change] = "different"
+            path.write_text(json.dumps(state))
+            before = ledger(root, "main")
+            _blocked(paper.run, root, mk, after_close(days[-1]), "test", ["main"])
+            assert before == ledger(root, "main")
+
+
 def test_action_restart_and_blocked_run_preserve_ledger():
     mk, days = _actions([100., 75., 75.], True)
     with tempfile.TemporaryDirectory() as tmp:
@@ -403,7 +427,7 @@ def test_action_restart_and_blocked_run_preserve_ledger():
         restored = paper.Account(root, "main")
         restored.load()
         assert restored.state["shares"] == {"X": 10, "Y": 10}
-        assert len(restored.ledger["events"]) == 1
+        assert list(restored.ledger["events"]["type"]) == ["spin_off", "action_bindings"]
 
 
 def test_commit_marker_and_guards():

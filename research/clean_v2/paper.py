@@ -38,6 +38,7 @@ Run:
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import math
 import os
@@ -218,6 +219,11 @@ def _d(x: pd.Timestamp) -> str:
     return pd.Timestamp(x).strftime("%Y-%m-%d")
 
 
+def bindings_digest(bindings: dict) -> str:
+    raw = json.dumps(bindings, sort_keys=True, separators=(",", ":")).encode()
+    return hashlib.sha256(raw).hexdigest()
+
+
 class Account:
     def __init__(self, root: Path, name: str):
         self.root, self.name = Path(root), name
@@ -265,6 +271,17 @@ class Account:
         n = len(self.ledger["nav"])
         if n and str(self.ledger["nav"]["session"].iloc[-1]) != last:
             raise Blocked(f"{self.name}: last nav row is not the committed session")
+
+        # Cross-check the state marker against the independent committed event
+        # stream. Legacy accounts without a reviewed distribution have no pin.
+        events = self.ledger["events"]
+        pins = events.loc[events["type"] == "action_bindings", "detail"]
+        bindings = st.get("action_bindings", {})
+        if (not isinstance(bindings, dict) or not set(bindings).issubset(st["shares"])
+                or (len(pins) and pins.iloc[-1] != bindings_digest(bindings))
+                or (not len(pins) and (bindings or events["type"].isin(
+                    ["stock_merger", "spin_off", "cash_merger"]).any()))):
+            raise Blocked("committed action bindings do not match ledger")
 
     def reset(self) -> None:
         """No committed state: any ledger rows on disk were never committed."""
@@ -370,6 +387,7 @@ class Account:
                 self.event(d, "selection_empty", "", f"signal_session={_d(prev)}")
 
         # 2. Settle opening lots before trading and before the trailing-stop test.
+        before_bindings = st.get("action_bindings", {})
         economic_returns = apply_actions(self, mk, prev, d)
 
         # 3. A stale mark is never evidence of a sale or merger proceeds.
@@ -422,6 +440,11 @@ class Account:
                           if t in st["shares"] or t in st["picks_w"]}
         if "action_bindings" in st:
             st["action_bindings"] = {t: v for t, v in st["action_bindings"].items() if t in st["shares"]}
+        bindings = st.get("action_bindings", {})
+        if bindings != before_bindings or any(
+                event["session"] == _d(d) and event["type"] in ("cash_merger", "stock_merger", "spin_off")
+                for event in reversed(self.rows["events"])):
+            self.event(d, "action_bindings", detail=bindings_digest(bindings))
         st["last_session"] = _d(d)
 
     def execute(self, mk: Market, d: pd.Timestamp, stopped: set) -> list[str]:

@@ -1,5 +1,11 @@
 # Agent Shared Lessons Ledger
 
+## 2026-12-21 — An optional state key can bypass a restart check
+
+Verify the restored corporate-action map against a separate committed
+event digest before reading any new prices. Test a deleted map, a single
+missing receiving lot and altered values as well as the normal restart.
+
 ## 2026-12-21 — Check both legs and the restored identities
 
 Reject a simultaneous split on a distributed security unless separately
