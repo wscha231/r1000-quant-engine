@@ -13409,8 +13409,8 @@ stop tuning F and keep QQQ as the default. See
 
 ## 2026-12-23 - QQQ core draft: design traps found before any return was seen
 
-The draft is `research/qqq_core/prereg/QQQ_CORE_V1_DRAFT.md`. It is not
-registered and nothing has been run.
+The document is `research/qqq_core/prereg/QQQ_CORE_V1.md`. No strategy return had
+been computed when these were found.
 
 - A percentile against randomly re-drawn portfolios is not a 5% test when the
   rule keeps similar names from quarter to quarter. In a synthetic world with no
