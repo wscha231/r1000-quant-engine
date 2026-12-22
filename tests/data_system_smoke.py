@@ -4,7 +4,10 @@ from __future__ import annotations
 import gzip
 import json
 import sys
+from datetime import date, timedelta
 from pathlib import Path
+from tempfile import TemporaryDirectory
+from unittest.mock import patch
 
 import numpy as np
 import pandas as pd
@@ -98,6 +101,33 @@ def test_price_refresh_keeps_history_when_replacement_is_short() -> None:
     assert yahoo_prices.replacement_problem(old, old.iloc[:-5]).startswith("ends_early")
     blank = old.copy(); blank.loc[blank.index[1:-1], ["Close", "Adj Close"]] = np.nan   # rows kept, quotes gone
     assert yahoo_prices.replacement_problem(old, blank).startswith("missing_sessions")
+
+
+def test_first_yahoo_download_does_not_save_a_stale_two_row_stub() -> None:
+    import yahoo_prices
+
+    old = pd.Timestamp(date.today() - timedelta(days=30))
+    recent = pd.Timestamp(date.today() - timedelta(days=1))
+    prices = {
+        "ONE": pd.DataFrame({"Close": [10.0]}, index=[old]),
+        "TWO": pd.DataFrame({"Close": [10.0, 11.0]}, index=[old, old + pd.Timedelta(days=1)]),
+        "NEW": pd.DataFrame({"Close": [10.0]}, index=[recent]),
+        "NORMAL": pd.DataFrame({"Close": [10.0, 11.0, 12.0]}, index=pd.date_range(end=recent, periods=3)),
+    }
+    symbols = sorted([*prices, "EMPTY"])
+    with TemporaryDirectory() as tmp:
+        folder = Path(tmp)
+        with (patch.object(yahoo_prices, "PRICES", folder),
+              patch.object(yahoo_prices, "universe", return_value=symbols),
+              patch.object(yahoo_prices, "download", return_value=prices.copy()),
+              patch.object(yahoo_prices, "record_status") as receipt,
+              patch.object(pd.DataFrame, "to_parquet", autospec=True, side_effect=lambda _, path: path.touch()),
+              patch.object(sys, "argv", ["yahoo_prices.py", "--new-only"])):
+            assert yahoo_prices.main() == 0
+        assert {file.stem for file in folder.glob("*.parquet")} == {"NEW", "NORMAL"}
+        assert receipt.call_args.kwargs["initial_rejected"] == {"ONE": "DELISTED_STUB", "TWO": "DELISTED_STUB"}
+        assert receipt.call_args.kwargs["initial_rejected_count"] == 2
+        assert receipt.call_args.kwargs["missing_sample"] == ["EMPTY", "ONE", "TWO"]
 
 
 def test_public_refresh_skips_private_fred_series() -> None:

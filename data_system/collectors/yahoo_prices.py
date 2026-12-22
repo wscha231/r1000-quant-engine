@@ -151,6 +151,14 @@ def main() -> int:
     fresh = [t for t in tickers if not (PRICES / f"{t}.parquet").exists()]
     stale = [t for t in tickers if t not in fresh]
     got = download(fresh, args.start, end)
+    initial_rejected = {}
+    for ticker, history in list(got.items()):
+        sessions = history.index[history["Close"].notna()].unique()
+        # A new listing can have a short, recent history. An isolated old tail
+        # is not coverage. Allow a week for weekends and exchange holidays.
+        if 0 < len(sessions) <= 2 and pd.Timestamp(end) - sessions.max() > pd.Timedelta(days=7):
+            initial_rejected[ticker] = "DELISTED_STUB"
+            del got[ticker]
     tail_start = (date.today() - timedelta(days=args.refresh_days)).isoformat()
     rejected = {}
     for t, new in ({} if args.new_only else download(stale, tail_start, end)).items():
@@ -170,10 +178,11 @@ def main() -> int:
     missing = sorted(set(tickers) - set(stored))
     record_status("yahoo_prices_private", tickers_requested=len(tickers), tickers_stored=len(stored),
                   updated_now=len(got), missing_count=len(missing), missing_sample=missing[:50],
+                  initial_rejected_count=len(initial_rejected), initial_rejected=dict(sorted(initial_rejected.items())[:50]),
                   refetch_rejected_count=len(rejected), refetch_rejected=dict(sorted(rejected.items())[:50]),
                   storage="private (not in git)")
     print(f"requested={len(tickers)} stored={len(stored)} updated={len(got)} missing={len(missing)} "
-          f"refetch_rejected={len(rejected)}")
+          f"initial_rejected={len(initial_rejected)} refetch_rejected={len(rejected)}")
     for t, why in sorted(rejected.items()):
         print(f"  kept stored history for {t}: {why}", file=sys.stderr)
     return 1 if rejected else 0
