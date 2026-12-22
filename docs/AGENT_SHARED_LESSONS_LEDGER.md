@@ -13406,3 +13406,20 @@ stop tuning F and keep QQQ as the default. See
   -0.04pp while single schedules differed by -4.2pp and +4.4pp.
 - The Drive connector refuses downloads over 10 MB. Split private archives into
   parts of 9 MB or less and verify the joined SHA-256.
+
+## 2026-12-23 - QQQ core draft: design traps found before any return was seen
+
+The draft is `research/qqq_core/prereg/QQQ_CORE_V1_DRAFT.md`. It is not
+registered and nothing has been run.
+
+- A percentile against randomly re-drawn portfolios is not a 5% test when the
+  rule keeps similar names from quarter to quarter. In a synthetic world with no
+  edge, 18-24% of runs reached the 95th percentile. A t-value of 1.65 on
+  beta-adjusted excess return let 4-5% through. Rule F failed at the 20th
+  percentile, so its verdict does not change.
+- Average exposure near 1 does not mean index-like risk. A volatility target set
+  to the expanding median carried only 61-90% of the index volatility. Compare
+  realised volatility, not average exposure, when choosing a target.
+- SEC fails-to-deliver files price Nasdaq-100 members on about 30% of days before
+  September 2008 and 70-80% after. They carry no volume, so a dollar-volume
+  filter cannot be applied to names delisted before other sources begin.
