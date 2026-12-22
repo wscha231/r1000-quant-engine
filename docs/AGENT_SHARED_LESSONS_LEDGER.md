@@ -29,6 +29,46 @@ shares and their subsequent return. Check the entitlement, cash and both
 securities across the ex-date and a later price move. A successful save
 before the first fill proves persistence only. Verify order rows separately.
 
+## 2026-12-21 — A digest of joined files does not fix where each file ends
+
+Hashing 14 quarterly files as one byte stream accepts a row moved from one
+quarter into the next, because the joined bytes do not change. Pin one entry
+per expected file (basename, byte count, SHA-256) in order, record a separate
+digest of that manifest, and test a boundary shift that still parses.
+
+## 2026-12-21 — Verify the frozen source before opening a derived cache
+
+Correct file names and positive byte counts also accept headers without
+holdings. Require rows and compare the original ordered S1 digest before
+loading derived data. Exercise the publication entry point with invalid
+bytes, a header alone and an otherwise valid changed row.
+
+## 2026-12-21 — Preserve the initial cost and all compared arms
+
+When the first reported NAV is already net of a purchase, an end/start
+ratio cancels that cost. Use the funding observation for the initial
+denominator only, test flat prices across the period boundary, and compare
+the full set of pre-registered arms at each cost. Verify frozen source
+provenance before allowing a cached extension to publish a verdict.
+
+### 2026-12-20 - A high-low spread estimate cannot resolve trading costs below its own volatility noise
+
+- Pre-registered test (`research/clean_v2/prereg/COST_ESTIMATE_V1.md`): the repository's existing execution cost model (prior 20-session Corwin-Schultz median half-spread plus square-root impact) put the trade-weighted one-way cost of the three Paper accounts at 18-20bp, under the 25bp assumption, and at 5.5-6bp after subtracting a simulated zero-spread floor. At those costs conc_x80 beats SPY over 2016-2026 (15.7-17.4% against 14.9%), Main falls on either side (break-even 13.6bp), and Concentrated stays below SPY and past the 30% MDD limit. The 2016-2019 shortfall remains at either cost, so it is mainly selection, not cost.
+- The paper-style mean of non-negative two-day estimates gave about 40bp for the stocks, below the roughly 47bp it reports at zero spread for their 2.3% daily volatility, and 11bp for SPY, whose real half-spread is about 0.2bp. On liquid large caps that estimator measures volatility. Check any spread estimator on an instrument with a known spread before trusting it.
+- Repricing trades on a zero-cost run is exact only when no decision depends on NAV. Check first that the trade lists match and that a flat-cost rebuild reproduces the engine's own NAV.
+
+### 2026-12-20 - The stop that costs the most return is also what holds the drawdown limit
+
+- Pre-registered structure test (`research/clean_v2/prereg/STRUCTURE_V1.md`) on one continuous 2016-2026 run: dropping the trailing stop and widening the keep buffer cut turnover by a third to two thirds and raised CAGR by 1.3-6.0pp, but MDD went to -36% to -42% on both stop-based accounts. A 50% SPY blend lifted the weak 2016-2019 stretch and Sharpe, yet over 10.8 years it only matched holding SPY. No arm passed.
+- Before removing a costly control, measure what it protects: here the stop's cost and its drawdown protection were the same trades.
+- At 25bp per side the accounts trail SPY over 2016-2026; at 10bp two of them lead it. Measure real execution cost before treating the cost assumption as settled, since it decides the comparison with the index.
+
+### 2026-12-20 - Seven good years of a momentum rule did not hold in the four years before them
+
+- Pre-registered out-of-sample check (`research/clean_v2/prereg/EXTEND_2016_V1.md`): the unchanged Paper rules on 2016-02-29..2019-12-31, with IWB N-Q/N-CSR lists and price-checked identities, returned 9.6% (Main), 6.1% (Concentrated, MDD -31.9%) and 7.2% (conc_x80) a year against 16.5% for SPY and 15.6% for an equal-weight book of the same candidates. Survivorship favoured the strategy (+1.0pp a year at index level) and it still lagged.
+- Before trusting a backtest window, run the frozen rules on a period nobody tuned on. The 2019-2026 edge is not shown to be a property of the rules; it may belong to that period.
+- An 8-name book can change by 0.5pp CAGR over seven years from one rank swap caused by a 0.00017 score difference between two downloads of the same prices. Reproduce on a fresh download and explain any gap before comparing arms that differ by less than about 1pp.
+
 ### 2026-12-20 - A signal that predicts the cross-section can still hurt a momentum top list
 
 - Pre-registered test (`research/clean_v2/prereg/QUALITY_ISSUANCE_V1.md`): dropping negative-ROA names or names whose basic weighted shares grew more than 5% a year cost 1.5-5.4pp CAGR on all three Paper accounts and worsened both halves. Issuance had the expected negative rank IC over all candidates (-0.026, t -2.17), but the highest-momentum names are often the ones issuing stock after a run-up, so the filter removed winners.
