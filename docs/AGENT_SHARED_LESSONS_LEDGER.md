@@ -13423,3 +13423,16 @@ been computed when these were found.
 - SEC fails-to-deliver files price Nasdaq-100 members on about 30% of days before
   September 2008 and 70-80% after. They carry no volume, so a dollar-volume
   filter cannot be applied to names delisted before other sources begin.
+
+## 2026-12-23 - Volatility-scaled QQQ (0 to 1.5x) failed its registered test
+
+Registered in `research/qqq_core/prereg/QQQ_CORE_V1.md`, result in
+`research/qqq_core/results/PART1_V1_RESULT.md`. Verdict FAIL: keep QQQ and do not
+retry with other numbers.
+
+- Over 1999-2026 the rule beat QQQ (11.97% against 10.43% a year, 25bp per side)
+  with a shallower drawdown. The gain came from the 2000-2002 crash. From 2012 it
+  trailed by 1.48 percentage points a year.
+- Ten foreign indexes gave a pooled t-value of 0.32. A US-only test would have
+  shown 2.05 and looked convincing, because the crash was already known.
+- It loses most after a fast crash and rebound (2020 and 2025).
