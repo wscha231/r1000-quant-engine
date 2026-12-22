@@ -13436,3 +13436,20 @@ retry with other numbers.
 - Ten foreign indexes gave a pooled t-value of 0.32. A US-only test would have
   shown 2.05 and looked convincing, because the crash was already known.
 - It loses most after a fast crash and rebound (2020 and 2025).
+
+## 2026-12-23 - Nasdaq-100 momentum tilt failed its registered test
+
+Registered in `research/qqq_core/prereg/QQQ_CORE_V1.md`, result in
+`research/qqq_core/results/PART2_V1_RESULT.md`. Verdict FAIL: keep QQQ and do not
+retry with other numbers.
+
+- Top 10 names at index weight, 20 momentum names in place of the other 90:
+  16.08% a year against 15.50% for QQQ (2007-12-31 to 2026-12-18, 25bp per side),
+  same drawdown. Beta-adjusted t-value 0.62; 1.65 was required.
+- The strategy beat 95.4% of 5,000 random picks, so a percentile gate would have
+  passed it. Prefer a t-value of returns against the rebuilt benchmark.
+- Reusable data result: QQQ can be rebuilt with public data including delisted
+  members (daily correlation 0.996, 0.23 percentage points a year apart).
+  Use QQQ filings for weights and SEC fails-to-deliver prices for names Yahoo has
+  dropped. A fails row carries the close of the trading day before its date.
+  Those prices need splits and spin-offs applied by hand and carry no dividends.
