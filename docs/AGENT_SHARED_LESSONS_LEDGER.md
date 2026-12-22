@@ -13386,3 +13386,23 @@ Do not register a lane's own smoke test in `tools/run_pr_validation.py`:
 that runner is pinned by the A6 proof inventory and the long-history
 auto profile, so a one-line registration fails CI and would invalidate the
 standing macro profile. Run the test as a step of the lane's own workflow.
+
+## 2026-12-23 - Portfolio B rule F failed its pre-registered 2016-2018 test
+
+F returned 10.46% a year against 21.04% for QQQ (2016-02-29 to 2018-11-30,
+25bp per side). It ranked at the 20th percentile of 5,000 random portfolios
+drawn from the same candidates. The verdict under the committed rules is FAIL:
+stop tuning F and keep QQQ as the default. See
+`research/portfolio_b/results/F_OOS_2016_2018_V1_RESULT.md`.
+
+- The candidate list moved the result as much as the rule did. Two cash-flow and
+  revenue tag spellings that the original loader rejects cover about 40% of 2016
+  candidates. Without them the percentile is 54, but coverage is only 73%.
+  Check tag coverage by year before reusing a loader on an older period.
+- The original development panel lacks about half of the since-delisted small
+  caps, so its backtest may carry survivorship bias. SEC fails-to-deliver files
+  give usable, sparse prices for those names.
+- Averages can hide offsetting errors. The bridge test's mean CAGR gap was
+  -0.04pp while single schedules differed by -4.2pp and +4.4pp.
+- The Drive connector refuses downloads over 10 MB. Split private archives into
+  parts of 9 MB or less and verify the joined SHA-256.
