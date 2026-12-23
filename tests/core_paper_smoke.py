@@ -192,6 +192,16 @@ class Report(unittest.TestCase):
         self.assertEqual(report.latest(lines), ("2026-02", {"QQQ": 1.0}, {}, "2026-01-30"))
         self.assertIn("바꿀 종목은 QQQ입니다", report.build(*report.latest(lines)[:3], lines, "2026-01-30", None, self.STATE))
 
+    def test_command_before_and_after_the_first_record(self):
+        d = Path(tempfile.mkdtemp())
+        ledger, run = d / "qqq100.jsonl", ["--ledger", str(d / "qqq100.jsonl"), "--out", str(d / "report")]
+        self.assertEqual(report.main(run), 0)            # the account has not opened yet
+        for last, files in (("2026-01-05", []), ("2026-02-04", ["월간보고서_2026-02.html"])):
+            ledger.unlink(missing_ok=True)
+            core.append(ledger, daily(raw(), "2026-01-05", last))
+            self.assertEqual(report.main(run), 0)
+            self.assertEqual([p.name for p in (d / "report").glob("*")], files)
+
     def test_changes_and_stale_data_are_named(self):
         stocks = [{"account": "main", "genesis_signal_session": "2026-12-18", "return_since_start": -0.0024}]
         state = report.data_state(["macro/macro_20260101.tar.gz", "prices/private_store_20260130.tar",
