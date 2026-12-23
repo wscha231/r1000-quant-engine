@@ -13503,8 +13503,8 @@ Registered in `research/qqq_core/prereg/ANALYST_V1.md` and `INSTITUTIONS_V1.md`,
 Registered in `research/qqq_core/prereg/MASTERS_V1.md`, result in
 `research/qqq_core/results/MASTERS_V1_RESULT.md`. Target stays QQQ 100%.
 
-- Improving, cash-rich companies held twelve months: t 0.08 (FAIL). Overheated run-ups crashed
-  twice as often as the average stock, yet avoiding them cost 9.6% a year (t -1.50, FAIL).
+- Improving, cash-rich companies held twelve months: t 0.29 (FAIL). Overheated run-ups crashed
+  twice as often as the average stock, yet avoiding them cost 10.9% a year (t -1.63, FAIL).
   A higher crash rate does not imply a lower average return; test the return.
 - More exposure after falling short rates, less after rising: t 3.68 in 17 foreign markets, but
   1.3 points a year below QQQ since 1999 with a deeper drawdown (WATCH, no money).
@@ -13512,5 +13512,10 @@ Registered in `research/qqq_core/prereg/MASTERS_V1.md`, result in
   It is a reference only: the name was chosen with hindsight and 13-57% of value was not priced.
 - SEC company facts: companies change revenue and cash-flow tags. Join tags and keep the value
   that was public first, or a third of the 2018-2019 universe silently drops out.
+- Review after the run found groups reset to equal weights every month although the text says
+  bought once and held, and early sales compared with a later candidate list. First values were
+  t 0.08 and -1.50; verdicts did not change. A mean of monthly returns is a rebalanced
+  portfolio. Test holding rules with two stocks that move differently, and recompute from the
+  purchase price, not from the same monthly returns.
 - Run the whole program on random prices before registering. That found a crash in the last
   month of the reference section without showing any result.
