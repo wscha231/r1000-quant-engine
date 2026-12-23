@@ -42,7 +42,7 @@ def as_traded(raw: pd.DataFrame) -> pd.DataFrame:
     """Close, dividend and split ratio as they stood on the day (Yahoo restates them for later splits)."""
     raw = raw.copy()
     raw.index = pd.DatetimeIndex(pd.to_datetime(raw.index)).tz_localize(None).normalize()
-    raw = raw[raw["Close"].notna()]
+    raw = raw[raw["Close"].notna() & raw["Adj Close"].notna()]      # without both, the session waits for its price
     if raw.empty or raw.index.has_duplicates or not raw.index.is_monotonic_increasing:
         raise Blocked("price table is empty or out of order")
     split = raw["Stock Splits"].where(raw["Stock Splits"] > 0, 1.0)
@@ -50,8 +50,9 @@ def as_traded(raw: pd.DataFrame) -> pd.DataFrame:
     px = pd.DataFrame({"price": raw["Close"] * later, "dividend": raw["Dividends"] * later, "split": split})
     total = (px["price"] + px["dividend"]) * px["split"] / px["price"].shift()
     gap = (total - raw["Adj Close"] / raw["Adj Close"].shift()).abs()
-    if gap.max() > ADJ_TOL:
-        raise Blocked(f"dividend or split data disagree with the adjusted close on {gap.idxmax():%Y-%m-%d}")
+    bad = gap.index[1:][~(gap.iloc[1:] <= ADJ_TOL)]                 # a value that cannot be checked is also bad
+    if len(bad):
+        raise Blocked(f"dividend or split data disagree with the adjusted close on {bad[0]:%Y-%m-%d}")
     return px
 
 
@@ -88,8 +89,12 @@ def late_dividends(lines: list[dict], px: pd.DataFrame) -> dict[str, float]:
 
 
 def step(prev: dict, day: pd.Timestamp, row: pd.Series, month_end: bool, late: dict[str, float],
-         held: dict[str, int]) -> dict:
-    """One session: split, dividends, then the order decided at an earlier close, filled at this close."""
+         held: dict[str, int], value: dict[str, float]) -> dict:
+    """One session: split, dividends, then the order decided at an earlier close, filled at this close.
+
+    `held` and `value` give, per recorded session, the shares owned going into it and its close plus dividend. A late
+    dividend reaches the account as cash now; the benchmark gets what reinvesting it on its own day would have added.
+    """
     price, split, div = float(row["price"]), float(row["split"]), float(row["dividend"])
     whole = prev["shares"] * split
     shares = math.floor(whole + 1e-9)
@@ -101,7 +106,8 @@ def step(prev: dict, day: pd.Timestamp, row: pd.Series, month_end: bool, late: d
         shares, cash = shares + n, cash - n * price * (1 + RULES["cost"])
     if late:
         out["late_dividends"] = late
-    index = prev["qqq_index"] * ((price + div) * split + sum(late.values())) / prev["price"]
+    index = prev["qqq_index"] * (price + div) * split / prev["price"]
+    index *= math.prod(1 + v / value[d] for d, v in late.items())
     return out | {"shares": shares, "cash": cash, "equity": cash + shares * price, "qqq_index": index,
                   "decision": {"signal": out["session"], "target": TARGET} if month_end else None}
 
@@ -116,8 +122,12 @@ def advance(lines: list[dict], px: pd.DataFrame, now: pd.Timestamp,
     new: list[dict] = []
     if lines:
         last = lines[-1]
-        if first not in px.index or abs(px.at[first, "price"] / last["price"] - 1) > PRICE_TOL:
-            raise Blocked(f"the recorded close of {last['session']} does not match the prices now")
+        if first not in px.index:
+            raise Blocked(f"no price now for the recorded session {last['session']}")
+        for x in lines:
+            d = pd.Timestamp(x["session"])
+            if d in px.index and abs(px.at[d, "price"] / x["price"] - 1) > PRICE_TOL:
+                raise Blocked(f"the recorded close of {x['session']} does not match the prices now")
         late = late_dividends(lines, px)
         todo = [d for d in done if d > first]
     else:
@@ -128,12 +138,13 @@ def advance(lines: list[dict], px: pd.DataFrame, now: pd.Timestamp,
                 "cash": RULES["cash"], "equity": RULES["cash"], "qqq_index": 1.0,
                 "decision": {"signal": f"{begin:%Y-%m-%d}", "target": TARGET}}
         new, late, todo = [last], {}, [d for d in done if d > begin]
-    held = {b["session"]: a["shares"] for a, b in zip(lines, lines[1:])}   # shares owned going into each session
+    held = {b["session"]: a["shares"] for a, b in zip(lines, lines[1:])}
+    value = {x["session"]: x["price"] + x.get("dividend", 0.0) for x in lines}
     for i, d in enumerate(todo):
         if d not in px.index:       # never skip a session: stop here and continue on the next run
             return new, todo[i:]
         following = cal[cal > d][0]
-        last = step(last, d, px.loc[d], following.month != d.month, late, held)
+        last = step(last, d, px.loc[d], following.month != d.month, late, held, value)
         new.append(last)
         late = {}
     return new, []

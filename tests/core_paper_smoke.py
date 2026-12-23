@@ -121,10 +121,32 @@ class Account(unittest.TestCase):
         lines = daily(raw(), "2026-01-05", "2026-01-07")
         with self.assertRaises(core.Blocked):
             core.advance(lines, core.as_traded(raw(close=[101.0] * len(DAYS))), at("2026-01-08"))
+        older = raw()                              # an earlier recorded close changes, the last one does not
+        older.loc["2026-01-06", ["Close", "Adj Close"]] = [102.0, 1.02]
+        with self.assertRaises(core.Blocked):
+            core.advance(lines, core.as_traded(older), at("2026-01-08"))
         bad = raw(dividends={"2026-01-20": 5.0})
         bad["Dividends"] = 0.0
         with self.assertRaises(core.Blocked):
             core.as_traded(bad)
+
+
+    def test_a_close_without_its_adjusted_close_waits(self):
+        lines, table = daily(raw(), "2026-01-05", "2026-01-07"), raw()
+        table.loc["2026-01-08":, "Adj Close"] = float("nan")
+        self.assertEqual(core.advance(lines, core.as_traded(table), at("2026-01-08")), ([], [pd.Timestamp("2026-01-08")]))
+        table = raw()
+        table.loc["2026-01-08", "Dividends"] = float("nan")
+        with self.assertRaises(core.Blocked):
+            core.as_traded(table)
+
+    def test_late_dividend_gives_the_same_benchmark_when_prices_moved(self):
+        close = [100.0] * 11 + [95.0] + [190.0] * (len(DAYS) - 12)        # 5 dollars go ex on 2026-01-20
+        full, without = raw(close=close, dividends={"2026-01-20": 5.0}), raw(close=close)
+        n = daily(None, "2026-01-05", "2026-01-23",
+                  lambda _, d: (without if d <= pd.Timestamp("2026-01-21") else full).loc[:d])
+        self.assertAlmostEqual(n[-1]["qqq_index"], 2.0)
+        self.assertAlmostEqual(n[-1]["qqq_index"], daily(full, "2026-01-05", "2026-01-23")[-1]["qqq_index"])
 
 
 class Ledger(unittest.TestCase):
