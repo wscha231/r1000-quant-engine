@@ -13497,3 +13497,20 @@ Registered in `research/qqq_core/prereg/ANALYST_V1.md` and `INSTITUTIONS_V1.md`,
   were t -0.38 and 1.68. The recomputation repeated the same reading of the rules, so it could not
   catch this: check code against the text line by line before the run. Record in an erratum,
   before the corrected run, that both results stay and the lower verdict applies.
+
+## 2026-12-23 - Buffett and Druckenmiller rules did not pass
+
+Registered in `research/qqq_core/prereg/MASTERS_V1.md`, result in
+`research/qqq_core/results/MASTERS_V1_RESULT.md`. Target stays QQQ 100%.
+
+- Improving, cash-rich companies held twelve months: t 0.08 (FAIL). Overheated run-ups crashed
+  twice as often as the average stock, yet avoiding them cost 9.6% a year (t -1.50, FAIL).
+  A higher crash rate does not imply a lower average return; test the return.
+- More exposure after falling short rates, less after rising: t 3.68 in 17 foreign markets, but
+  1.3 points a year below QQQ since 1999 with a deeper drawdown (WATCH, no money).
+- Copying Duquesne's 13F returned 20.5% against 17.7% for QQQ, t 0.75, mostly from 2024.
+  It is a reference only: the name was chosen with hindsight and 13-57% of value was not priced.
+- SEC company facts: companies change revenue and cash-flow tags. Join tags and keep the value
+  that was public first, or a third of the 2018-2019 universe silently drops out.
+- Run the whole program on random prices before registering. That found a crash in the last
+  month of the reference section without showing any result.
