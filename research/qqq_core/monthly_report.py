@@ -98,11 +98,14 @@ def month_after(day: str) -> str:
 
 
 def latest(lines: list[dict]) -> tuple[str, dict, dict, str] | None:
-    """(month, target, previous target, signal day) of the newest month-end decision; None before the first one."""
+    """(month, target, previous target, signal day) of the newest month-end decision; None before the first one.
+
+    The first decision opens the account; it counts only if the account was opened on a month-end.
+    """
     made = [x["decision"] for x in lines if x["decision"]]
-    if len(made) < 2:               # the first decision only opens the account
+    if len(made) < 2 and not lines[0].get("month_end"):
         return None
-    return month_after(made[-1]["signal"]), made[-1]["target"], made[-2]["target"], made[-1]["signal"]
+    return month_after(made[-1]["signal"]), made[-1]["target"], made[-2]["target"] if len(made) > 1 else {}, made[-1]["signal"]
 
 
 def main(argv: list[str] | None = None) -> int:

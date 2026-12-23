@@ -134,7 +134,8 @@ def advance(lines: list[dict], px: pd.DataFrame, now: pd.Timestamp,
         begin = done[0] if start is not None else done[-1]
         if begin not in px.index:
             return [], [begin]
-        last = {"session": f"{begin:%Y-%m-%d}", "rules": RULES, "price": float(px.at[begin, "price"]), "shares": 0,
+        last = {"session": f"{begin:%Y-%m-%d}", "rules": RULES, "month_end": bool(cal[cal > begin][0].month != begin.month),
+                "price": float(px.at[begin, "price"]), "shares": 0,
                 "cash": RULES["cash"], "equity": RULES["cash"], "qqq_index": 1.0,
                 "decision": {"signal": f"{begin:%Y-%m-%d}", "target": TARGET}}
         new, late, todo = [last], {}, [d for d in done if d > begin]

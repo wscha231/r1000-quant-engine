@@ -187,6 +187,11 @@ class Report(unittest.TestCase):
         for text in ("2026년 2월", "목표는 QQQ 100%입니다", "바꿀 종목은 없습니다", "+5.0%", "<p>없습니다.</p>"):
             self.assertIn(text, html)
 
+    def test_account_opened_on_a_month_end_gets_that_report(self):
+        lines = daily(raw(), "2026-01-30", "2026-02-04")
+        self.assertEqual(report.latest(lines), ("2026-02", {"QQQ": 1.0}, {}, "2026-01-30"))
+        self.assertIn("바꿀 종목은 QQQ입니다", report.build(*report.latest(lines)[:3], lines, "2026-01-30", None, self.STATE))
+
     def test_changes_and_stale_data_are_named(self):
         stocks = [{"account": "main", "genesis_signal_session": "2026-12-18", "return_since_start": -0.0024}]
         state = report.data_state(["macro/macro_20260101.tar.gz", "prices/private_store_20260130.tar",
