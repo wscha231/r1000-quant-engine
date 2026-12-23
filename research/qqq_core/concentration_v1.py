@@ -30,7 +30,7 @@ MONTH = pd.offsets.MonthEnd
 def copies(h: pd.DataFrame, F: pd.DataFrame, P: pd.DataFrame) -> pd.DataFrame:
     """month x manager: return of holding the newest filed portfolio, bought at the month-end after filing and left alone.
 
-    A portfolio is used until five months after its quarter-end, or until a newer one takes over. NaN when less than 75% of
+    A portfolio counts for at most six months after its quarter-end, or until a newer one takes over. NaN when less than 75% of
     the reported value has a price, or when the filing reports less than 100 million dollars.
     """
     at, col = {m: i for i, m in enumerate(F.index)}, {c: j for j, c in enumerate(F.columns)}
