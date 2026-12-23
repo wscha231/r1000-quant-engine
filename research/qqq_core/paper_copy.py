@@ -255,6 +255,7 @@ def advance(lines: list[dict], mk: Market, src: Source, now: pd.Timestamp, start
     late = lambda d: now - closes[d] > core.LATE  # noqa: E731
     lines = list(lines)
     todo = [d for d in done if d > first] if lines else list(done if start is not None else done[-1:])
+    revised = revisions(lines, mk) if lines and todo else {}        # what this run records cannot differ within the run
     for d in todo:
         month_end = cal[cal > d][0].month != d.month
         if not mk.has("QQQ", d):
@@ -269,11 +270,10 @@ def advance(lines: list[dict], mk: Market, src: Source, now: pd.Timestamp, start
             gone = sum(not mk.has(t, d) for t in odd)
             if gone > max(3, len(prev["holdings"]) / 4):
                 raise Blocked(f"{gone} names have no price for {d:%Y-%m-%d}")
-            revised = revisions(lines, mk)
             money, index = corrected(lines, revised)
             if abs(money) > MAX_REVISION * prev["equity"]:
                 raise Blocked("later price corrections are too large to accept unseen")
-            line = step(prev, d, mk, money, index, revised)
+            line, revised = step(prev, d, mk, money, index, revised), {}
         else:
             line = {"session": f"{d:%Y-%m-%d}", "rules": RULES, "month_end": bool(month_end), "holdings": {},
                     "cash": RULES["cash"], "equity": RULES["cash"], "qqq_index": 1.0}
