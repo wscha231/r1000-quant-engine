@@ -11848,11 +11848,14 @@ The early-cycle gate gave identical positive credit to missing and observed-flat
   Python bytes). An Arrow thread can drop the last reference while the interpreter shuts down;
   asking for the GIL then ends that thread inside a C++ destructor and the process aborts after
   its work succeeded. Three small reads and exit, four processes at a time, pyarrow 23.0.1 on
-  Python 3.12: 17 aborts in 120 from a path, 15 in 100 from memory. Arrow opening the file
-  itself: 0 in 120 and 0 in 110.
+  Python 3.12: 17 aborts in 120 from a path, 15 in 100 from memory. With Arrow opening the
+  file itself: 0 in 200 and 0 in 200.
 - `tools/python_startup/sitecustomize.py`, put on PYTHONPATH by `tools/run_pr_validation.py`,
   makes every process a test starts read that way. It is not a retry and it hides no exit code.
-  Wrapping Python bytes in an Arrow buffer is not enough (6 in 110); copy them (0 in 220).
+  Wrapping Python bytes in an Arrow buffer is not enough (6 in 110); copy them.
+- The first version replaced `PyArrowImpl.read` and broke `tests/nav_metrics_v2_smoke.py`: the
+  strict input loader recognises pandas' own reader by its code object. Change how pandas opens
+  the source, not the reader, and run every test that reads Parquet before pushing such a change.
 - Scheduled jobs do not load it, so a job that reads Parquet shortly before it exits can still turn
   red after finishing its work. Python 3.14 is no cure: there the same script hangs at exit.
 

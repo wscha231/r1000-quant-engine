@@ -81,7 +81,9 @@ for name, error in (("missing.parquet", FileNotFoundError), ("damaged.parquet", 
         continue
     raise SystemExit(name + " was read")
 import pandas.io.parquet as reader
-assert reader.PyArrowImpl.read.__name__ == "native_read"
+assert reader._get_path_or_handle.__name__ == "open_native"
+# Production code recognises pandas' own reader by its code object.
+assert reader.PyArrowImpl.read.__code__.co_filename == reader.__file__
 """, str(self.folder))
         self.assertEqual((done.returncode, done.stderr), (0, ""))
 

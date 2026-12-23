@@ -14,37 +14,36 @@ import importlib.util
 import sys
 
 
-def native_source(path, kwargs):
-    """The same source in a form Arrow owns, or unchanged when unsure."""
+def native_source(path):
+    """The same source as a file Arrow owns, or None when unsure."""
     import io
     import os
 
-    if any(kwargs.get(key) is not None for key in ("filesystem", "storage_options")):
-        return path, kwargs
-    if type(path) is io.BytesIO:
-        import pyarrow
+    import pyarrow
 
+    if type(path) is io.BytesIO:
         # A buffer over Python bytes still owns a Python object, so copy them.
         copy = pyarrow.BufferOutputStream()
         copy.write(path.getvalue())
-        return pyarrow.BufferReader(copy.getvalue()), kwargs
+        return pyarrow.BufferReader(copy.getvalue())
     if isinstance(path, (str, os.PathLike)) and os.path.isfile(path):
-        import pyarrow.fs
-
-        # Without a file object Arrow would read key=value folder names as columns.
-        local = pyarrow.fs.LocalFileSystem()
-        return os.fspath(path), {"partitioning": None, **kwargs, "filesystem": local}
-    return path, kwargs
+        return pyarrow.OSFile(os.fspath(path), "rb")
+    return None
 
 
 def patch(module):
-    read = module.PyArrowImpl.read
+    """Change only how pandas opens a source; its reader stays the same function."""
+    opened = module._get_path_or_handle
 
-    def native_read(self, path, columns=None, **kwargs):
-        path, kwargs = native_source(path, kwargs)
-        return read(self, path, columns=columns, **kwargs)
+    def open_native(path, fs, storage_options=None, mode="rb", is_dir=False):
+        source = None
+        if mode == "rb" and fs is None and not storage_options and not is_dir:
+            source = native_source(path)
+        if source is None:
+            return opened(path, fs, storage_options=storage_options, mode=mode, is_dir=is_dir)
+        return source, None, None
 
-    module.PyArrowImpl.read = native_read
+    module._get_path_or_handle = open_native
 
 
 class PandasParquetHook(importlib.abc.MetaPathFinder):
