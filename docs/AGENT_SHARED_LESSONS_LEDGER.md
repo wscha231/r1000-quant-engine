@@ -11843,6 +11843,19 @@ The early-cycle gate gave identical positive credit to missing and observed-flat
   counterpart, and coordinate a short integration window before another exact-
   head check. Old-head green is not validation of the new aligned head.
 
+- Cause found 2026-12-24 for these "terminate called without an active exception" aborts, also
+  seen on PRs 948, 950, 951 and 952. `pandas.read_parquet` hands Arrow a Python file object (or
+  Python bytes). An Arrow thread can drop the last reference while the interpreter shuts down;
+  asking for the GIL then ends that thread inside a C++ destructor and the process aborts after
+  its work succeeded. Three small reads and exit, four processes at a time, pyarrow 23.0.1 on
+  Python 3.12: 17 aborts in 120 from a path, 15 in 100 from memory. Arrow opening the file
+  itself: 0 in 120 and 0 in 110.
+- `tools/python_startup/sitecustomize.py`, put on PYTHONPATH by `tools/run_pr_validation.py`,
+  makes every process a test starts read that way. It is not a retry and it hides no exit code.
+  Wrapping Python bytes in an Arrow buffer is not enough (6 in 110); copy them (0 in 220).
+- Scheduled jobs do not load it, so a job that reads Parquet shortly before it exits can still turn
+  red after finishing its work. Python 3.14 is no cure: there the same script hangs at exit.
+
 ## 2026-11-12 — Review publisher evolution must be tested at the actual consumer
 
 - Protected750 passed236/236 and merged, but its first actual public Source
