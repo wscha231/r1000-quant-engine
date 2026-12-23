@@ -162,7 +162,7 @@ def verdict(ls: pd.Series, large: pd.Series) -> dict:
 def reference(p: dict, ret: dict, ls: pd.Series, large: pd.Series) -> dict:
     """Reported next to the verdict, never used for it."""
     top = pd.Series({t: ret[t][groups(x["score"])[0]].mean() - ret[t][x.index].mean() for t, x in p.items()})
-    ic = pd.Series({t: x["score"].corr(ret[t][x.index], method="spearman") for t, x in p.items()})
+    ic = pd.Series({t: x["score"].rank().corr(ret[t][x.index].rank()) for t, x in p.items()})
     return {"largest_200_t": tstat(large), "good_side_minus_average": float(top.mean() * 12), "good_side_t": tstat(top),
             "rank_correlation": float(ic.mean()), "rank_correlation_t": tstat(ic),
             "years": {str(y): round(float(v), 4) for y, v in ls.groupby(ls.index.year).sum().items()}}

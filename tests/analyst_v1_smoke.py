@@ -50,6 +50,10 @@ class Signal(unittest.TestCase):
             A, ev = market(1, edge)
             p = self.scores(A, ev)
             t.append(a.tstat(a.spread(p, a.holding_returns(A, list(p)))))
+            if edge:
+                r = a.reference(p, a.holding_returns(A, list(p)), *[a.spread(p, a.holding_returns(A, list(p)), k) for k in (None, 40)])
+                self.assertGreater(r["rank_correlation_t"], 4)
+                self.assertGreater(r["good_side_t"], 2)
         self.assertGreater(t[0], 4)
         self.assertLess(abs(t[1]), 2.24)
 
