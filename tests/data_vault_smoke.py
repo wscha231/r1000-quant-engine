@@ -2,9 +2,12 @@
 import gzip
 import io
 import json
+import os
 import re
+import subprocess
 import sys
 import tempfile
+import textwrap
 import unittest
 import zipfile
 from datetime import date
@@ -20,7 +23,7 @@ TODAY = date(2026, 12, 26)
 LISTING = ["estimates/README.md", "estimates/estimates_20261223.jsonl.gz", "estimates/estimates_20261226T1117Z.jsonl.gz",
            "macro/macro_20261226.tar.gz", "prices/private_store_20261226.tar", "sec_fails/cnsfails202611b.zip",
            "archive_20261223/a1_qqq_core.tar.gz.p00"]
-RUN = {"status": "success", "finished_utc": "2026-12-26T04:00:00Z"}
+SAVED = date(2026, 12, 26)
 
 
 class Reply:
@@ -42,18 +45,18 @@ def yahoo(name, trend=True):
 
 class Vault(unittest.TestCase):
     def test_all_fresh(self):
-        self.assertEqual(vault.problems(LISTING, TODAY, RUN, date(2026, 12, 23)), [])
+        self.assertEqual(vault.problems(LISTING, TODAY, SAVED, date(2026, 12, 23)), [])
 
     def test_each_stale_or_missing_dataset_is_reported(self):
         for k in vault.RULES:
-            self.assertEqual(len(vault.problems([n for n in LISTING if not n.startswith(k)], TODAY, RUN, TODAY)), 1, k)
-        late = vault.problems(LISTING, date(2027, 1, 5), {**RUN, "finished_utc": "2027-01-05T00:00:00Z"}, date(2027, 1, 4))
+            self.assertEqual(len(vault.problems([n for n in LISTING if not n.startswith(k)], TODAY, SAVED, TODAY)), 1, k)
+        late = vault.problems(LISTING, date(2027, 1, 5), date(2027, 1, 5), date(2027, 1, 4))
         self.assertEqual(sorted(p.split(":")[0] for p in late), ["estimates", "macro", "prices"])
 
     def test_copy_of_a_dead_source_is_reported(self):
-        for run in (None, {**RUN, "status": "failure"}, {**RUN, "finished_utc": "2026-12-18T04:00:00Z"}):
-            self.assertEqual(len(vault.problems(LISTING, TODAY, run, TODAY)), 1)
-        self.assertEqual(len(vault.problems(LISTING, TODAY, RUN, date(2026, 12, 7))), 1)
+        for saved, bad in ((None, 1), (date(2026, 12, 20), 1), (date(2026, 12, 21), 0)):
+            self.assertEqual(len(vault.problems(LISTING, TODAY, saved, TODAY)), bad)
+        self.assertEqual(len(vault.problems(LISTING, TODAY, SAVED, date(2026, 12, 7))), 1)
 
     def test_dates(self):
         self.assertEqual([vault.as_date(x) for x in ("202602b", "202611a", "20261223")],
@@ -110,10 +113,36 @@ class Workflow(unittest.TestCase):
         self.assertIn("github.ref == 'refs/heads/master'", text)
         inside = ("$VAULT/", "$RUNNER_TEMP/", "data_system/public")
         moves = re.findall(r'rclone (copy|copyto) "[^"]*" "?([^"\s]*)', text)
-        self.assertGreaterEqual(len(moves), 6)
+        self.assertEqual(len(moves), 5)
         for _, target in moves:
             self.assertTrue(target.startswith(inside), target)
         self.assertEqual(re.findall(r"rclone (?:delete\w*|purge|sync|move\w*) .*", text), ['rclone deletefile "$VAULT/$old"'])
+
+    def step(self, name):
+        """Run one step as GitHub does (bash -e) with a collector that writes its file and then fails."""
+        text = (ROOT / ".github" / "workflows" / "data_vault_weekly.yml").read_text(encoding="utf-8")
+        body = re.search(rf"- name: {re.escape(name)}\n.*?run: \|\n(.*?)(?=\n\n|\Z)", text, re.S)[1]
+        d = Path(tempfile.mkdtemp())
+        (d / "bin").mkdir()
+        (d / "out").mkdir()
+        (d / "private" / "macro_fred").mkdir(parents=True)
+        (d / "private" / "macro_fred" / "X.csv").write_text("x")
+        for tool, line in {"python": 'while [ $# -gt 0 ]; do [ "$1" = --out ] && echo row > "$2"; shift; done; exit 1',
+                           "rclone": f'echo "$@" >> "{d}/calls"'}.items():
+            (d / "bin" / tool).write_text(f"#!/bin/bash\n{line}\n")
+            (d / "bin" / tool).chmod(0o755)
+        (d / "s.sh").write_text(textwrap.dedent(body))
+        r = subprocess.run(["bash", "-e", str(d / "s.sh")], cwd=ROOT, capture_output=True, text=True, env={
+            "PATH": f"{d}/bin:{os.environ['PATH']}", "OUT": f"{d}/out", "RUNNER_TEMP": str(d), "VAULT": "V", "DAY": "20261226",
+            "STAMP": "20261226T1117Z", "R1000_PRIVATE_DATA_DIR": f"{d}/private"})
+        return r.returncode, (d / "calls").read_text() if (d / "calls").exists() else ""
+
+    def test_a_failed_collector_is_still_stored_and_reported(self):
+        for name, stored in (("Analyst estimates (forward-only)", "V/estimates/estimates_20261226T1117Z.jsonl.gz"),
+                             ("Macro series", "V/macro/macro_20261226.tar.gz")):
+            code, calls = self.step(name)
+            self.assertEqual(code, 1, name)
+            self.assertIn(stored, calls, name)
 
 
 if __name__ == "__main__":

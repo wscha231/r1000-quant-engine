@@ -101,7 +101,7 @@ jobs:
         id: estimates
         continue-on-error: true
         run: |
-          set -uo pipefail
+          set +e -uo pipefail   # GitHub starts bash with -e, which would stop before the upload
           f="$OUT/estimates_${STAMP}.jsonl.gz"
           python data_system/collectors/yahoo_estimates.py --out "$f"; code=$?
           # A thin snapshot is still kept, because it cannot be collected again later.
@@ -112,10 +112,10 @@ jobs:
         id: macro
         continue-on-error: true
         run: |
-          set -uo pipefail
+          set +e -uo pipefail
           python data_system/collectors/fred_macro.py; code=$?
           mkdir -p "$RUNNER_TEMP/macro/public" "$RUNNER_TEMP/macro/private"
-          cp data_system/public/macro_fred/*.csv "$RUNNER_TEMP/macro/public/"
+          cp data_system/public/macro_fred/*.csv "$RUNNER_TEMP/macro/public/" || code=1
           cp "$R1000_PRIVATE_DATA_DIR"/macro_fred/*.csv "$RUNNER_TEMP/macro/private/" || code=1
           tar -czf "$OUT/macro_${DAY}.tar.gz" -C "$RUNNER_TEMP/macro" . || code=1
           rclone copyto "$OUT/macro_${DAY}.tar.gz" "$VAULT/macro/macro_${DAY}.tar.gz" || code=1
@@ -150,9 +150,9 @@ jobs:
         run: |
           set -uo pipefail
           rclone lsf -R --files-only "$VAULT" > "$RUNNER_TEMP/listing.txt" || exit 1
-          rclone copyto "$PAPER/LAST_RUN.json" "$RUNNER_TEMP/LAST_RUN.json" || true
+          store="$(rclone lsf --format t "$PAPER/private_store.tar")" || store=""   # when the paper run last saved it
           code=0
-          python data_system/vault.py check "$RUNNER_TEMP/listing.txt" --last-run "$RUNNER_TEMP/LAST_RUN.json" \
+          python data_system/vault.py check "$RUNNER_TEMP/listing.txt" --store-saved "$store" \
             --macro data_system/public/macro_fred | tee "$RUNNER_TEMP/check.txt" || code=1
           for o in $OUTCOMES; do
             [ "${o#*=}" = success ] || { echo "::error::[vault] step ${o%=*} ended as ${o#*=}"; code=1; }
