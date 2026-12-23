@@ -21,6 +21,8 @@ Codex, Claude, 사람 누구나 언제든 같은 자료로 연구·백테스트�
 | 일별 가격 | 약 1,230종목과 벤치마크·섹터·팩터·채권·금·달러 ETF, VIX | 2018-12 ~ 현재 | 비공개 (Yahoo) |
 | 거시·금리 | 금리·커브·기대인플레·연준 자산·TGA·지준·M2·달러·실업수당·고용·물가·산업생산·소매판매 24개 | 시리즈별 | 공개 (미국 정부) |
 | 거시 (제3자) | 역레포, Sahm, NFCI, STLFSI, HY/IG 스프레드, VIXCLS 9개 | 시리즈별 | 비공개 |
+| 이익 추정치 | Yahoo 추정치, 상향·하향 수, 다음 발표일. 약 1,019종목 | 2026-12-23부터 매주 | 비공개 (Yahoo) |
+| SEC 결제 실패 파일 | 사라진 종목의 가격까지 든 SEC 원본 | 2026-11부터 | 공개 자료, 드라이브 보관 |
 
 ### 종목 코드
 해외 본사 기업(Medtronic, Chubb, Aon 등)은 N-PORT에 CUSIP이 `000000000`으로 적혀 있어 ISIN으로 식별한다(`security_key`).
@@ -49,7 +51,10 @@ data_system/
     fred_macro.py          거시·금리 (공개/비공개 구분 저장)
     verify_identifiers.py  가격 대조로 티커 확정, 커버리지 계산
     sec_company_profile.py 티커 → SEC CIK·SIC·FF12 업종
-    refresh_all.py         전체를 순서대로 실행
+    yahoo_estimates.py     이익 추정치 주간 저장 (비공개)
+    sec_fails_prices.py    새 SEC 결제 실패 파일
+    refresh_all.py         전체를 순서대로 실행 (추정치와 결제 실패 파일은 제외)
+  vault.py             드라이브 보관소의 기한과 보관 규칙
   public/              GitHub에 올리는 공개 자료
     iwb_membership/  identifiers/  macro_fred/  status.json
   private/             이용권 있는 자료 (git 제외, 로컬 전용)
@@ -64,7 +69,17 @@ data_system/
 - 키·개인 주소는 어디에도 넣지 않는다. SEC 접속에는 `SEC_USER_AGENT` 환경변수를 쓰고, 없으면 일반 연구용 이름을 쓴다.
 - 파일 하나는 2MB를 넘지 않는다(PR 검사 규칙).
 
-비공개 자료를 여러 에이전트가 함께 쓸 보관소는 소유자가 정한다. 후보는 비공개 GitHub 저장소와 Google Drive 폴더다. 정해지기 전에는 각자 `yahoo_prices.py`로 다시 받는다. 전 종목을 처음 받는 데 약 10분 걸린다.
+비공개 자료의 보관소는 Google Drive `r1000_top30_institutional/data_vault/`다(2026-12-23 소유자 결정). `.github/workflows/data_vault_weekly.yml`이 매주 토요일에 채운다.
+
+| 폴더 | 내용 | 며칠 넘게 낡으면 빨간불 |
+|---|---|---:|
+| `estimates/` | Yahoo 이익 추정치. 지우지 않고 쌓는다 | 9 |
+| `macro/` | 거시·금리 33개 시리즈의 그날 값 | 9 |
+| `sec_fails/` | SEC 결제 실패 파일 원본 | 48 |
+| `prices/` | Paper 가격 저장소 사본. 최근 4개만 남긴다 | 9 |
+| `archive_20261223/` | 2026년 12월까지의 연구 자료. 복원 방법은 그 안의 `RESTORE.md` | 해당 없음 |
+
+기한과 규칙은 `vault.py`에 있다. 가격을 바로 받으려면 `yahoo_prices.py`를 쓴다. 전 종목을 처음 받는 데 약 10분 걸린다.
 
 ## 5. 사용법
 
