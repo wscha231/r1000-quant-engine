@@ -13386,3 +13386,95 @@ Do not register a lane's own smoke test in `tools/run_pr_validation.py`:
 that runner is pinned by the A6 proof inventory and the long-history
 auto profile, so a one-line registration fails CI and would invalidate the
 standing macro profile. Run the test as a step of the lane's own workflow.
+
+## 2026-12-23 - Portfolio B rule F failed its pre-registered 2016-2018 test
+
+F returned 10.46% a year against 21.04% for QQQ (2016-02-29 to 2018-11-30,
+25bp per side). It ranked at the 20th percentile of 5,000 random portfolios
+drawn from the same candidates. The verdict under the committed rules is FAIL:
+stop tuning F and keep QQQ as the default. See
+`research/portfolio_b/results/F_OOS_2016_2018_V1_RESULT.md`.
+
+- The candidate list moved the result as much as the rule did. Two cash-flow and
+  revenue tag spellings that the original loader rejects cover about 40% of 2016
+  candidates. Without them the percentile is 54, but coverage is only 73%.
+  Check tag coverage by year before reusing a loader on an older period.
+- The original development panel lacks about half of the since-delisted small
+  caps, so its backtest may carry survivorship bias. SEC fails-to-deliver files
+  give usable, sparse prices for those names.
+- Averages can hide offsetting errors. The bridge test's mean CAGR gap was
+  -0.04pp while single schedules differed by -4.2pp and +4.4pp.
+- The Drive connector refuses downloads over 10 MB. Split private archives into
+  parts of 9 MB or less and verify the joined SHA-256.
+
+## 2026-12-23 - QQQ core draft: design traps found before any return was seen
+
+The document is `research/qqq_core/prereg/QQQ_CORE_V1.md`. No strategy return had
+been computed when these were found.
+
+- A percentile against randomly re-drawn portfolios is not a 5% test when the
+  rule keeps similar names from quarter to quarter. In a synthetic world with no
+  edge, 18-24% of runs reached the 95th percentile. A t-value of 1.65 on
+  beta-adjusted excess return let 4-5% through. Rule F failed at the 20th
+  percentile, so its verdict does not change.
+- Average exposure near 1 does not mean index-like risk. A volatility target set
+  to the expanding median carried only 61-90% of the index volatility. Compare
+  realised volatility, not average exposure, when choosing a target.
+- SEC fails-to-deliver files price Nasdaq-100 members on about 30% of days before
+  September 2008 and 70-80% after. They carry no volume, so a dollar-volume
+  filter cannot be applied to names delisted before other sources begin.
+
+## 2026-12-23 - Volatility-scaled QQQ (0 to 1.5x) failed its registered test
+
+Registered in `research/qqq_core/prereg/QQQ_CORE_V1.md`, result in
+`research/qqq_core/results/PART1_V1_RESULT.md`. Verdict FAIL: keep QQQ and do not
+retry with other numbers.
+
+- Over 1999-2026 the rule beat QQQ (11.97% against 10.43% a year, 25bp per side)
+  with a shallower drawdown. The gain came from the 2000-2002 crash. From 2012 it
+  trailed by 1.48 percentage points a year.
+- Ten foreign indexes gave a pooled t-value of 0.32. A US-only test would have
+  shown 2.05 and looked convincing, because the crash was already known.
+- It loses most after a fast crash and rebound (2020 and 2025).
+
+## 2026-12-23 - Nasdaq-100 momentum tilt failed its registered test
+
+Registered in `research/qqq_core/prereg/QQQ_CORE_V1.md`, result in
+`research/qqq_core/results/PART2_V1_RESULT.md`. Verdict FAIL: keep QQQ and do not
+retry with other numbers.
+
+- Top 10 names at index weight, 20 momentum names in place of the other 90:
+  16.08% a year against 15.50% for QQQ (2007-12-31 to 2026-12-18, 25bp per side),
+  same drawdown. Beta-adjusted t-value 0.62; 1.65 was required.
+- The strategy beat 95.4% of 5,000 random picks, so a percentile gate would have
+  passed it. Prefer a t-value of returns against the rebuilt benchmark.
+- Reusable data result: QQQ can be rebuilt with public data including delisted
+  members (daily correlation 0.996, 0.23 percentage points a year apart).
+  Use QQQ filings for weights and SEC fails-to-deliver prices for names Yahoo has
+  dropped. A fails row carries the close of the trading day before its date.
+  Those prices need splits and spin-offs applied by hand and carry no dividends.
+
+## 2026-12-23 - Classic large-cap stock signals failed after 2006
+
+Registered in `research/qqq_core/prereg/SIGNALS_V1.md`, result in
+`research/qqq_core/results/SIGNALS_V1_RESULT.md`. Verdict FAIL: no money on picked
+stocks from these signals.
+
+- Kenneth French portfolios, largest size fifth. Momentum, low issuance, low asset
+  growth and low accruals passed t >= 2.0 on 1963-2006. Their average fell from
+  5.7% a year (t 4.89) to 1.2% (t 0.63) on 2007-2026, before costs.
+- The market-adjusted reference value was t 2.17. The registered gate was the raw
+  spread, so this does not change the verdict. Test it only on data not seen yet.
+
+## 2026-12-23 - Trend and unemployment ladder with a 2x ETF failed its foreign test
+
+Registered in `research/qqq_core/prereg/EXPOSURE_V2.md`, result in
+`research/qqq_core/results/EXPOSURE_V2_RESULT.md`. Verdict FAIL: hold QQQ at 100%.
+
+- On QQQ it returned 12.52% a year against 10.43% (1999-2026, 25bp per side) with a
+  shallower drawdown and passed every US gate. Seventeen foreign markets gave a
+  pooled t-value of 1.37; 2.0 was required after three earlier failures.
+- Since 2006 most of the gain equals a constant 1.12x exposure. Always compare an
+  exposure rule with a fixed mix of the same average exposure.
+- FRED/OECD share prices are monthly averages. Skip one month between decision and
+  return, or averaging creates a false trend profit.
