@@ -32,7 +32,7 @@ HOT_FIRST, TWO_YEARS, YEAR, QUARTER, RUN_UP = "2016-06-30", 504, 252, 63, 1.0
 EASE, TIGHT, STEP = 1.25, 0.75, 0.25           # exposure when the short rate fell / rose by STEP points in 12 months
 MANAGERS = {"berkshire": "0001067983", "duquesne": "0001536411"}
 COPY_FIRST = "2014-08-29"
-RESULT = HERE / "results" / "masters_v1.json"
+RESULT = HERE / "results" / "masters_v1_corrected.json"    # masters_v1.json is the run before the erratum
 
 
 # ---------------------------------------------------------------- fundamentals
@@ -164,13 +164,22 @@ def compounders(f: pd.DataFrame, ciks: dict, A, names, sector, t) -> pd.DataFram
     return x
 
 
+def monthly(growth: np.ndarray) -> np.ndarray:
+    """Monthly returns of a group bought once in equal amounts; `growth` has one row a month (first row: 1) and one column a stock."""
+    v = growth.mean(axis=1)
+    return v[1:] / v[:-1] - 1
+
+
 def held(picks: dict, ret: dict, hold: int = HOLD) -> pd.Series:
-    """Monthly return when each month's picks are kept `hold` months: the average of the groups still held."""
-    days, out = list(picks), {}
+    """Monthly return when each month's picks are bought once and kept `hold` months: the average of the groups still held."""
+    days = list(picks)
+    total, live = np.zeros(len(days)), np.zeros(len(days))
     for j, t in enumerate(days):
-        live = [picks[d] for d in days[max(0, j - hold + 1): j + 1] if len(picks[d])]
-        out[t] = np.mean([ret[t][p].mean() for p in live]) if live else np.nan
-    return pd.Series(out)
+        if len(picks[t]):
+            r = np.array([ret[u][picks[t]].to_numpy() for u in days[j: j + hold]])
+            total[j: j + hold] += monthly(np.vstack([np.ones(r.shape[1]), np.cumprod(1 + r, axis=0)]))
+            live[j: j + hold] += 1
+    return pd.Series(np.divide(total, live, out=np.full(len(days), np.nan), where=live > 0), index=days)
 
 
 def split(p: dict, big: int | None = None) -> tuple[dict, dict]:
@@ -249,15 +258,18 @@ def follow(target: dict, ret: dict) -> pd.Series:
     return pd.Series(out)
 
 
-def after_exit(h: pd.DataFrame, A: pd.DataFrame, names_at) -> dict:
-    """Stocks gone from a filing: their next 252 sessions from the close after the filing day, less the average stock."""
+def after_exit(h: pd.DataFrame, A: pd.DataFrame, names: dict) -> dict:
+    """Stocks gone from a filing: their next 252 sessions from the close after the filing day, less the average stock.
+
+    The average is over the newest month-end list known by then; sales before the first list are left out."""
     f, rows, prev = A.ffill(), [], None
     for q, g in h.dropna(subset=["ticker"]).groupby("period"):
         have = set(g["ticker"]) & set(A.columns)
         i = A.index.searchsorted(g["filed"].iloc[0], side="right")
-        if prev is not None and i + YEAR < len(A):
+        known = [t for t in names if t <= A.index[min(i, len(A) - 1)]]
+        if prev is not None and known and i + YEAR < len(A):
             r = f.iloc[i + YEAR] / f.iloc[i] - 1
-            avg = r[names_at(A.index[i])].mean()
+            avg = r[names[known[-1]]].mean()
             rows += [r[c] - avg for c in sorted(prev - have) if A[c].iloc[i] == A[c].iloc[i]]
         prev = have
     x = np.array(rows)
@@ -307,14 +319,15 @@ def placebo(n: int = 1000) -> int:
         days, total = list(sets), np.zeros((n, len(sets)))
         live = np.array([min(j + 1, HOLD) for j in range(len(days))])
         for j, t in enumerate(days):
-            y = np.array([ret[u][sets[t][0]].to_numpy() for u in days[j: j + HOLD]])
+            r = np.array([ret[u][sets[t][0]].to_numpy() for u in days[j: j + HOLD]])
+            g = np.vstack([np.ones(r.shape[1]), np.cumprod(1 + r, axis=0)])
             for b in range(n):
-                total[b, j: j + HOLD] += pick(y, rng.permutation(y.shape[1]), sets[t][1])
+                total[b, j: j + HOLD] += pick(g, rng.permutation(g.shape[1]), sets[t][1])
         x = total / live
         return float((x.mean(1) / (x.std(1, ddof=1) / np.sqrt(len(days))) >= PASS_T).mean())
 
-    a = rate({t: (list(x.index), len(x) // 5) for t, x in p.items()}, lambda y, q, k: y[:, q[-k:]].mean(1) - y[:, q[:k]].mean(1))
-    b = rate({t: (list(x.index), int(x["hot"].sum())) for t, x in hot.items()}, lambda y, q, k: y.mean(1) - y[:, q[:k]].mean(1))
+    a = rate({t: (list(x.index), len(x) // 5) for t, x in p.items()}, lambda g, q, k: monthly(g[:, q[-k:]]) - monthly(g[:, q[:k]]))
+    b = rate({t: (list(x.index), int(x["hot"].sum())) for t, x in hot.items()}, lambda g, q, k: monthly(g) - monthly(g[:, q[:k]]))
     ex, world = liquidity_inputs()
     size, ts = min(len(e) for e, _ in world.values()), []
     for _ in range(n):
@@ -382,9 +395,7 @@ def run() -> int:
     for k, w in target.items():
         x = follow(w, r)
         copy[k] = summary(x) | {"vs_QQQ_per_year": float((x - qqq).mean() * 12), "vs_QQQ_t": base.tstat(x - qqq), "vs_SPY_t": base.tstat(x - spy)}
-    keys = list(names)
-    at = lambda d: names[max([t for t in keys if t <= d], default=keys[0])]  # noqa: E731
-    copy["after_exit"] = {k: after_exit(d, A, at) for k, d in own.items()}
+    copy["after_exit"] = {k: after_exit(d, A, names) for k, d in own.items()}
     one["copying"] = copy
 
     out = {"code": code, "fundamentals_sha256": hashlib.sha256(fundamentals_file().read_bytes()).hexdigest(), **one}

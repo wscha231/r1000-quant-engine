@@ -87,6 +87,25 @@ def test_groups_are_kept_twelve_months():
     assert np.allclose(m.held(picks, ret, 1).iloc[:2], [0.12, 0.0])
 
 
+def test_weights_inside_a_group_move_with_prices():
+    days = list(pd.date_range("2020-01-31", periods=3, freq="ME"))
+    ret = dict(zip(days, (pd.Series({"a": 1.0, "b": 0.0}), pd.Series({"a": 0.0, "b": 1.0}), pd.Series({"a": 0.0, "b": 0.0}))))
+    h = m.held({days[0]: ["a", "b"], days[1]: [], days[2]: []}, ret)
+    assert np.allclose(h, [0.5, 1 / 3, 0.0]), h.tolist()                                 # bought once, not reset to half and half
+
+
+def test_sold_stocks_are_compared_only_with_known_candidates():
+    A = market(700, 3)
+    q = [A.index[k] for k in (10, 100, 200, 300)]
+    h = pd.DataFrame([{"period": d, "filed": d + 5 * DAY, "ticker": c} for d, own in zip(q, ("S00 S01", "S00", "S00 S02", "S00")) for c in own.split()])
+    first = A.index[250]
+    x = m.after_exit(h, A, {first: ["S00", "S01", "S02"]})
+    assert x["exits"] == 1                                                               # the sale before the first list is left out
+    i = A.index.searchsorted(q[3] + 5 * DAY, side="right")
+    r = A.iloc[i + 252] / A.iloc[i] - 1
+    assert np.isclose(x["mean_vs_average_stock"], r["S02"] - r.mean())
+
+
 def test_overheated_group():
     A = market()
     V = pd.DataFrame(1e6, index=A.index, columns=A.columns)
