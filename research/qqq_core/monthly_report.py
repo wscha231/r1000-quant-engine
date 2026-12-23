@@ -3,7 +3,7 @@
 The report is named after the month the target applies to: the decision made at the last close of December is
 the January report. It holds target weights, not orders. Run:
     python research/qqq_core/monthly_report.py --ledger <qqq100.jsonl> --out <dir> \
-        [--stocks summary.json] [--stocks-run LAST_RUN.json] [--vault listing.txt]
+        [--copy <duquesne.jsonl>] [--stocks summary.json] [--stocks-run LAST_RUN.json] [--vault listing.txt]
 """
 from __future__ import annotations
 
@@ -51,7 +51,7 @@ def data_state(listing: list[str] | None, stocks_run: dict | None, today: date) 
     return rows + [["종목 계좌 갱신", ran or "없음", "정상" if ok and fresh else "확인 필요"]]
 
 
-def performance(lines: list[dict]) -> str:
+def performance(lines: list[dict], name: str = "Paper 계좌") -> str:
     ends = [i for i, x in enumerate(lines) if x["decision"]]
     if len(lines) < 2 or len(ends) < 2:
         return "<p>Paper 계좌 기록이 아직 한 달이 되지 않았습니다.</p>"
@@ -61,12 +61,26 @@ def performance(lines: list[dict]) -> str:
     dd = (f / f.cummax() - 1).min()
     rows = [["지난 한 달", *(pct(f[k].iloc[-1] / f[k].iloc[before] - 1) for k in "aq")],
             ["시작 이후", *(pct(f[k].iloc[-1] - 1) for k in "aq")], ["최대 낙폭", *(pct(dd[k]) for k in "aq")]]
-    return (table(["", "Paper 계좌", "QQQ (배당 포함)"], rows)
+    return (table(["", name, "QQQ (배당 포함)"], rows)
             + f"<p>{lines[0]['session']}에 10만 달러로 시작했습니다. 비용은 사고팔 때마다 0.25%입니다.</p>")
 
 
+def watched(lines: list[dict], signal: str) -> str:
+    """The account that copies Duquesne's filings, as of the same month-end as the report; empty before it opens."""
+    made = [x["decision"] for x in lines if x["decision"]]
+    if not made:
+        return ""
+    d, head = made[-1], "<h2>관찰만 하는 듀케인 따라 사기 계좌</h2>"
+    if d["signal"] != signal:
+        return head + "<p>월말 기록이 늦어 이번 보고서에서는 성과를 뺐습니다.</p>"
+    top = ", ".join(f"{t} {w:.0%}" for t, w in sorted(d["weights"].items(), key=lambda x: -x[1])[:5])
+    return head + performance(lines, "듀케인 따라 사기") + (
+        f"<p>{d['period']} 기준 공시({d['filed']} 접수)의 {len(d['weights'])}종목을 따라 담습니다. 큰 순서로 {escape(top)}입니다. "
+        "관찰용이라 목표 비중에는 넣지 않았습니다.</p>")
+
+
 def build(month: str, target: dict, previous: dict, lines: list[dict], signal: str, stocks: list[dict] | None,
-          state: list[list[str]], decide: list[str] = ()) -> str:
+          state: list[list[str]], decide: list[str] = (), copy: list[dict] = ()) -> str:
     names = sorted(set(target) | set(previous), key=lambda t: -target.get(t, 0))
     rows = [[t, f"{previous.get(t, 0):.0%}", f"{target.get(t, 0):.0%}",
              "그대로" if target.get(t, 0) == previous.get(t, 0) else
@@ -87,7 +101,7 @@ def build(month: str, target: dict, previous: dict, lines: list[dict], signal: s
         + (f"바꿀 종목은 {escape(', '.join(changed))}입니다." if changed else "이번 달에 바꿀 종목은 없습니다.") + "</b></p>",
         f"<p>{escape(signal)} 종가까지의 자료로 정했습니다. 주문은 직접 하시면 됩니다.</p>",
         "<h2>목표 비중</h2>", table(["종목", "지난달", "이번 달", "할 일"], rows),
-        "<h2>성과</h2>", performance(lines), seen,
+        "<h2>성과</h2>", performance(lines), watched(list(copy), signal), seen,
         "<h2>자료 상태</h2>", table(["자료", "마지막 날짜", "상태"], state),
         "<h2>결정할 일</h2>", "<ul>" + "".join(f"<li>{escape(t)}</li>" for t in todo) + "</ul>" if todo else "<p>없습니다.</p>",
         "</body></html>"])
@@ -113,6 +127,7 @@ def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--ledger", type=Path, required=True)
     ap.add_argument("--out", type=Path, required=True)
+    ap.add_argument("--copy", type=Path)
     ap.add_argument("--stocks", type=Path)
     ap.add_argument("--stocks-run", type=Path)
     ap.add_argument("--vault", type=Path)
@@ -126,9 +141,10 @@ def main(argv: list[str] | None = None) -> int:
     month, target, previous, signal = new
     listing = a.vault.read_text(encoding="utf-8").splitlines() if a.vault and a.vault.exists() else None
     state = data_state(listing, read(a.stocks_run), pd.Timestamp.now(tz="UTC").date())
+    copy = [json.loads(x) for x in a.copy.read_text(encoding="utf-8").splitlines()] if a.copy and a.copy.exists() else []
     a.out.mkdir(parents=True, exist_ok=True)
     (a.out / f"월간보고서_{month}.html").write_text(
-        build(month, target, previous, lines, signal, read(a.stocks), state), encoding="utf-8")
+        build(month, target, previous, lines, signal, read(a.stocks), state, copy=copy), encoding="utf-8")
     print(f"[report] {month} written")
     return 0
 
