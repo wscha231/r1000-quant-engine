@@ -13533,5 +13533,8 @@ stays QQQ 100%.
   this next to any concentrated stock account: beating random picks is not beating QQQ.
 - A price store built from index members can keep only the small holdings that grew later. Repeat
   a holdings copy with members of that date only (here 24.6%, so it did not matter).
+- The same store also leaves out holdings that never entered the index. With 93% of the reported
+  value priced (SEC fails files for tickers, Yahoo for prices) the Duquesne copy fell to 22.1% a
+  year, t 0.70, and nothing above QQQ without 2024. Do not quote a copy that prices 70% of a filing.
 - FRED/OECD US three-month rates have no 2020-04 value. Treat an unknown signal as the neutral
   weight, and look for NaN in a random-price run before the real one.
