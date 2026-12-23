@@ -38,6 +38,7 @@ Run:
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import math
 import os
@@ -60,12 +61,13 @@ HERE = Path(__file__).resolve().parent
 if str(HERE) not in sys.path:
     sys.path.insert(0, str(HERE))
 import bt  # noqa: E402
+from paper_actions import Blocked, apply_actions, read_terms, yahoo_events  # noqa: E402
 
 SCHEMA = "clean_v2_paper_state_v1"
 INIT_CASH = 100_000.0
 COST = 0.0025                      # per side, every trade (stocks and the BIL sleeve)
 DEFENSIVE = "BIL"                  # bt.run with regime "none" parks unused weight here
-STALE_EXIT_SESSIONS = 10           # a held name with no quote this long is sold at its last price
+STALE_EXIT_SESSIONS = 10           # after this many missing closes require evidence, never assume a fill
 NY = "America/New_York"
 CLOSE_READY = pd.Timedelta("16h30min")   # a session counts once 16:30 New York passed
 GENESIS_FILE = "GENESIS.json"
@@ -88,10 +90,6 @@ COLUMNS = {
     "events": ["session", "type", "ticker", "detail"],
     "picks": ["session", "signal_session", "rank", "ticker", "score", "selected"],
 }
-
-
-class Blocked(RuntimeError):
-    """The account cannot advance safely; nothing is written."""
 
 
 # ---------------------------------------------------------------- exchange calendar
@@ -130,6 +128,20 @@ class Market:
     h: pd.DataFrame          # IWB membership with `avail` and `ticker`
     sector_of: dict = field(default_factory=dict)
 
+    terms: dict = field(default_factory=dict)
+    price_dir: Path | None = None
+    actions: dict = field(default_factory=dict)
+
+    def action_row(self, t, day, missing_ok=False):
+        if t not in self.actions and self.price_dir is not None:
+            self.actions[t] = yahoo_events(self.price_dir / f"{t}.parquet")
+        frame = self.actions.get(t)
+        if frame is None or day not in frame.index:
+            if self.price_dir is not None and not missing_ok:
+                raise Blocked("missing daily action fields")
+            return {"Dividends": 0., "Stock Splits": 0.}
+        return frame.loc[day].to_dict()
+
     def __post_init__(self) -> None:
         idx = self.A.index
         for name in ("C", "V", "P"):
@@ -155,13 +167,17 @@ def completed_sessions(index: pd.DatetimeIndex, now: pd.Timestamp) -> pd.Datetim
     return index[ready < now.tz_convert(NY)]
 
 
-def load_market(now: pd.Timestamp, extra: tuple[str, ...] = ()) -> Market:
+def load_market(now: pd.Timestamp, extra: tuple[str, ...] = (),
+                state_dir: Path | None = None) -> Market:
     """bt.load()'s frames, plus any held or picked name that left the verified universe
     (its quotes are still needed to value and sell it)."""
     h, A, C, V = bt.load()
     P = bt.AS_TRADED
     from verify_identifiers import raw_close   # bt.load() put the collectors on sys.path
-    for t in sorted(set(extra) - set(A.columns)):
+    keep = completed_sessions(A.index, now)
+    terms = read_terms(state_dir, h, CALENDAR, keep[-1]) if state_dir and len(keep) else {}
+    children = {a.child for a in terms.values() if a.child}
+    for t in sorted((set(extra) | children) - set(A.columns)):
         f = bt.PRIV / "prices_yahoo" / f"{t}.parquet"
         if not f.exists():
             continue
@@ -170,9 +186,9 @@ def load_market(now: pd.Timestamp, extra: tuple[str, ...] = ()) -> Market:
         C[t] = df["Close"].reindex(A.index)
         V[t] = df["Volume"].reindex(A.index)
         P[t] = raw_close(df).reindex(A.index)
-    keep = completed_sessions(A.index, now)
     A, C, V, P = (x.loc[keep] for x in (A, C, V, P))
-    return Market(A=A, C=C, V=V, P=P, h=h, sector_of=bt.sectors())
+    return Market(A=A, C=C, V=V, P=P, h=h, sector_of=bt.sectors(), terms=terms,
+                  price_dir=bt.PRIV / "prices_yahoo")
 
 
 # ---------------------------------------------------------------- decisions
@@ -201,6 +217,11 @@ def select(mk: Market, d: pd.Timestamp, picks_w: dict, stopped: set, fresh: set,
 # ---------------------------------------------------------------- account
 def _d(x: pd.Timestamp) -> str:
     return pd.Timestamp(x).strftime("%Y-%m-%d")
+
+
+def bindings_digest(bindings: dict) -> str:
+    raw = json.dumps(bindings, sort_keys=True, separators=(",", ":")).encode()
+    return hashlib.sha256(raw).hexdigest()
 
 
 class Account:
@@ -250,6 +271,17 @@ class Account:
         n = len(self.ledger["nav"])
         if n and str(self.ledger["nav"]["session"].iloc[-1]) != last:
             raise Blocked(f"{self.name}: last nav row is not the committed session")
+
+        # Cross-check the state marker against the independent committed event
+        # stream. Legacy accounts without a reviewed distribution have no pin.
+        events = self.ledger["events"]
+        pins = events.loc[events["type"] == "action_bindings", "detail"]
+        bindings = st.get("action_bindings", {})
+        if (not isinstance(bindings, dict) or not set(bindings).issubset(st["shares"])
+                or (len(pins) and pins.iloc[-1] != bindings_digest(bindings))
+                or (not len(pins) and (bindings or events["type"].isin(
+                    ["stock_merger", "spin_off", "cash_merger"]).any()))):
+            raise Blocked("committed action bindings do not match ledger")
 
     def reset(self) -> None:
         """No committed state: any ledger rows on disk were never committed."""
@@ -354,44 +386,18 @@ class Account:
             else:
                 self.event(d, "selection_empty", "", f"signal_session={_d(prev)}")
 
-        # 2. corporate actions between prev and d close
-        for t in sorted(st["shares"]):
-            n = st["shares"][t]
-            s0, s1 = mk.val(mk.S, t, prev), mk.val(mk.S, t, d)
-            if np.isfinite(s0) and np.isfinite(s1) and s1 > 0 and abs(s0 / s1 - 1) > 0.01:
-                new = n * s0 / s1
-                whole = math.floor(new + 1e-9)
-                lieu = (new - whole) * mk.val(mk.Pf, t, d)
-                st["cash"] += lieu
-                st["shares"][t] = whole
-                self.event(d, "split", t, f"ratio={s0 / s1:.6g} shares={n}->{whole}")
-                n = whole
-            f0, f1 = mk.val(mk.F, t, prev), mk.val(mk.F, t, d)
-            c0 = mk.val(mk.Cf, t, prev)
-            if np.isfinite(f0) and np.isfinite(f1) and np.isfinite(c0) and f1 > f0 * 1.00001:
-                # C is split-adjusted to today's share basis; S at d converts it to the
-                # as-traded basis of the share count held after any split above
-                s_now = mk.val(mk.S, t, d)
-                dps = c0 * (1 - f0 / f1) * (s_now if np.isfinite(s_now) else 1.0)
-                st["cash"] += n * dps
-                self.event(d, "dividend", t, f"shares={n}")
-            if st["shares"][t] <= 0:
-                del st["shares"][t]
+        # 2. Settle opening lots before trading and before the trailing-stop test.
+        before_bindings = st.get("action_bindings", {})
+        economic_returns = apply_actions(self, mk, prev, d)
 
-        # 3. quotes; a name unquoted for too long is sold at its last price
+        # 3. A stale mark is never evidence of a sale or merger proceeds.
         for t in sorted(st["shares"]):
             if np.isfinite(mk.val(mk.P, t, d)):
                 st["no_quote"].pop(t, None)
                 continue
             st["no_quote"][t] = st["no_quote"].get(t, 0) + 1
             if st["no_quote"][t] >= STALE_EXIT_SESSIONS:
-                px = mk.val(mk.Pf, t, d)
-                q = st["shares"].pop(t)
-                st["cash"] += q * px * (1 - COST)
-                self.order(d, t, -q, px, "stale_exit")
-                self.event(d, "stale_exit", t, f"sessions_without_quote={st['no_quote'].pop(t)}")
-                st["trackers"].pop(t, None)
-                stopped.add(t)
+                raise Blocked("missing closes require lifecycle review")
 
         # 4. execute a pending rebalance at d's close
         if st["pending"]:
@@ -420,7 +426,7 @@ class Account:
             a, a0 = mk.val(mk.A, t, d), mk.val(mk.Af, t, prev)
             if not (np.isfinite(a) and np.isfinite(a0) and a0 > 0):
                 continue
-            tr["level"] *= a / a0
+            tr["level"] *= economic_returns.get(t, a / a0)
             tr["peak"] = max(tr["peak"], tr["level"])
             if acct["stop"] and tr["level"] < tr["peak"] * (1 - acct["stop"]) and t not in stopped:
                 stopped.add(t)
@@ -432,6 +438,13 @@ class Account:
         st["stopped"] = sorted(stopped)
         st["no_quote"] = {t: k for t, k in st["no_quote"].items()
                           if t in st["shares"] or t in st["picks_w"]}
+        if "action_bindings" in st:
+            st["action_bindings"] = {t: v for t, v in st["action_bindings"].items() if t in st["shares"]}
+        bindings = st.get("action_bindings", {})
+        if bindings != before_bindings or any(
+                event["session"] == _d(d) and event["type"] in ("cash_merger", "stock_merger", "spin_off")
+                for event in reversed(self.rows["events"])):
+            self.event(d, "action_bindings", detail=bindings_digest(bindings))
         st["last_session"] = _d(d)
 
     def execute(self, mk: Market, d: pd.Timestamp, stopped: set) -> list[str]:
@@ -695,7 +708,7 @@ def main(argv: list[str] | None = None) -> int:
         print(probe(now))
         return 0
     try:
-        mk = load_market(now, held_or_picked(Path(args.state_dir)))
+        mk = load_market(now, held_or_picked(Path(args.state_dir)), Path(args.state_dir))
         results = run(Path(args.state_dir), mk, now, args.code_sha)
     except Blocked as exc:
         print(f"[paper] BLOCKED {exc}")

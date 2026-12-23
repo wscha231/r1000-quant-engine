@@ -6,7 +6,7 @@
 4. Data after a session never changes what was recorded for it.
 5. Splits keep the account value continuous; dividends are paid to cash.
 6. Uncommitted ledger rows are dropped; a lost state blocks; a half-written genesis restarts.
-7. A session counts only after its close; an unquoted holding is sold after the limit.
+7. A session counts only after its close; a prolonged quote gap blocks settlement.
 8. Prices that skip an NYSE session, or a genesis on stale prices, block without writing.
 
 Run: python tests/clean_v2_paper_smoke.py
@@ -208,8 +208,9 @@ def test_split_and_dividend():
     P.loc[days[0], "X"] = 100.0                    # as traded before a 2:1 split on day 1
     A = C.copy()
     A["X"] = C["X"] * np.array([1.0, 1.0, 1.01, 1.01])   # ex-dividend on day 2
-    V = pd.DataFrame(1e6, index=days, columns=C.columns)
-    mk = paper.Market(A=A, C=C, V=V, P=P, h=pd.DataFrame(columns=["ticker", "avail", "pct"]))
+    mk = paper.Market(A=A, C=C, V=C, P=P, h=pd.DataFrame())
+    mk.actions["X"] = pd.DataFrame({"Stock Splits": [0., 2., 0., 0.],
+                                    "Dividends": [0., 0., 51 * (1 - 1 / 1.01), 0.]}, index=days)
     with tempfile.TemporaryDirectory() as tmp:
         acc = _one_name_account(Path(tmp), mk, 10)
         acc.step(mk, days[1], days[0])
@@ -222,22 +223,211 @@ def test_split_and_dividend():
         assert kinds == ["split", "dividend"], kinds
 
 
-def test_unquoted_holding_exits_after_limit():
-    days = pd.bdate_range("2025-03-03", periods=paper.STALE_EXIT_SESSIONS + 3)
+def test_stale_holding_is_not_a_merger_settlement():
+    days = pd.bdate_range("2025-03-03", periods=paper.STALE_EXIT_SESSIONS + 1)
     C = pd.DataFrame({"X": 50.0, "SPY": 400.0, "BIL": 91.0}, index=days)
-    C.loc[days[2]:, "X"] = np.nan
-    A, P = C.copy(), C.copy()
-    V = pd.DataFrame(1e6, index=days, columns=C.columns)
-    mk = paper.Market(A=A, C=C, V=V, P=P, h=pd.DataFrame(columns=["ticker", "avail", "pct"]))
+    C.loc[days[1]:, "X"] = np.nan
+    mk = paper.Market(A=C, C=C, V=C, P=C, h=pd.DataFrame())
     with tempfile.TemporaryDirectory() as tmp:
         acc = _one_name_account(Path(tmp), mk, 10)
-        for prev, d in zip(days[:-1], days[1:]):
+        for prev, d in zip(days[:-2], days[1:-1]):
             acc.step(mk, d, prev)
-        assert acc.state["shares"] == {}, acc.state["shares"]
-        assert abs(acc.state["cash"] - 10 * 50.0 * (1 - paper.COST)) < 1e-9
-        exits = [e for e in acc.rows["events"] if e["type"] == "stale_exit"]
-        assert len(exits) == 1 and exits[0]["session"] == str(days[1 + paper.STALE_EXIT_SESSIONS].date())
-        assert "X" in acc.state["stopped"]
+        _blocked(acc.step, mk, days[-1], days[-2])
+        assert acc.state["shares"] == {"X": 10} and not acc.rows["orders"]
+
+
+def _blocked(fn, *args):
+    try:
+        fn(*args)
+    except paper.Blocked:
+        return
+    raise AssertionError("expected blocked")
+
+
+def _actions(prices, adjusted=False):
+    days = pd.bdate_range("2025-03-03", periods=3)
+    p = pd.DataFrame({"X": prices, "Y": [20., 25., 35.], "SPY": 400., "BIL": 91.}, index=days)
+    a = p.copy()
+    if adjusted:
+        a.loc[days[0], "X"] = 75.
+    h = pd.DataFrame({"ticker": ["X"], "security_key": ["old"], "avail": [days[0]]})
+    return paper.Market(A=a, C=p.copy(), V=p, P=p, h=h), days
+
+
+def _terms(root, mk, kind="spin_off", **updates):
+    import hashlib
+    from unittest.mock import patch
+    import paper_actions as pa
+    d = mk.P.index[1]
+    r = dict(schema="clean_v2_action_v1", session=str(d.date()), kind=kind,
+             evidence_status="verified", review_status="approved", source_sha256="a" * 64,
+             available_utc="2025-03-03T12:00Z", received_utc="2025-03-03T13:00Z",
+             approved_utc="2025-03-03T14:00Z", parent="X", child="Y",
+             parent_key="old", child_key="new", numerator=1, denominator=1,
+             usd_per_old_share="0", usd_per_fractional_share=None, currency="USD")
+    r.update(updates)
+    raw = json.dumps(r).encode()
+    sha = hashlib.sha256(raw).hexdigest()
+    path = root / "actions" / (sha + ".json")
+    path.parent.mkdir(exist_ok=True)
+    path.write_bytes(raw)
+    with patch.dict(pa.PINS, {(str(d.date()), "X"): sha}):
+        mk.terms = pa.read_terms(root, mk.h, weekday_calendar, d)
+
+
+def test_spin_off_two_price_conventions_and_next_close():
+    for adjusted in (False, True):
+        mk, days = _actions([100., 75., 75.], adjusted)
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            _terms(root, mk)
+            for name in paper.ACCOUNTS:
+                acc = _one_name_account(root, mk, 10)
+                acc.acct = paper.ACCOUNTS[name]
+                acc.state["trackers"]["X"] = dict(level=1., peak=1., since=str(days[0].date()))
+                acc.step(mk, days[1], days[0])
+                assert acc.state["shares"] == {"X": 10, "Y": 10}
+                assert not acc.state["stopped"] and acc.state["cash"] == 0
+                assert acc.rows["nav"][-1]["equity"] == 1000
+                acc.step(mk, days[2], days[1])
+                assert acc.rows["nav"][-1]["equity"] == 1100
+                assert [e["type"] for e in acc.rows["events"]] == ["spin_off", "action_bindings"]
+
+
+def test_mergers_settle_opening_lots_no_phantom_sale():
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        for stock in (False, True):
+            mk, days = _actions([100., np.nan, np.nan])
+            acc = _one_name_account(root, mk, 11)
+            acc.state["shares"]["Y"] = 3
+            if stock:
+                _terms(root, mk, "stock_merger", denominator=2, usd_per_old_share="3.05",
+                       usd_per_fractional_share="24")
+            else:
+                _terms(root, mk, "cash_merger", child="", child_key="", numerator=0,
+                       usd_per_old_share="95.125")
+            acc.step(mk, days[1], days[0])
+            assert acc.state["shares"] == {"Y": 8 if stock else 3}
+            assert abs(acc.state["cash"] - (45.55 if stock else 1046.375)) < 1e-9
+            assert "X" not in acc.state["picks_w"] and not acc.rows["orders"]
+
+
+def test_action_evidence_blocks_before_commit():
+    from unittest.mock import patch
+    import paper_actions as pa
+    mk, days = _actions([100., 75., 75.], True)
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        for kw in (dict(approved_utc="2025-03-04T21:01Z"), dict(parent_key="reused"),
+                   dict(review_status="pending"), dict(denominator=0), dict(currency="EUR")):
+            _blocked(lambda: _terms(root, mk, **kw))
+        with patch.dict(pa.PINS, {("2025-03-04", "X"): "b" * 64}):
+            _blocked(pa.read_terms, root, mk.h, weekday_calendar, days[1])
+        acc = _one_name_account(root, mk, 11)
+        _blocked(acc.step, mk, days[1], days[0])    # unknown adjustment cannot become cash
+        _terms(root, mk, denominator=2)
+        _blocked(acc.step, mk, days[1], days[0])    # no fractional settlement
+        mk.P.loc[days[1], "Y"] = np.nan
+        _blocked(acc.step, mk, days[1], days[0])
+
+
+def test_reverse_split_fraction_and_parquet():
+    mk, days = _actions([10., 40., 42.])
+    mk.C.loc[days[0], "X"] = mk.A.loc[days[0], "X"] = 40.
+    mk.__post_init__()
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        mk.price_dir = root
+        pd.DataFrame({"Stock Splits": [0., .25, 0.], "Dividends": 0.},
+                     index=days).to_parquet(root / "X.parquet")
+        acc = _one_name_account(root, mk, 11)
+        _blocked(acc.step, mk, days[1], days[0])
+        _terms(root, mk, "split", child="", child_key="", denominator=4,
+               usd_per_fractional_share="38")
+        acc.step(mk, days[1], days[0])
+        assert acc.state["shares"] == {"X": 2} and acc.state["cash"] == 28.5
+        assert acc.rows["nav"][-1]["equity"] == 108.5
+
+
+def test_incoming_security_with_concurrent_split_blocks():
+    for kind in ("spin_off", "stock_merger"):
+        ex = 75. if kind == "spin_off" else np.nan
+        mk, days = _actions([100., ex, ex])
+        mk.P.loc[days[0], "Y"] = 40.
+        mk.__post_init__()
+        mk.actions["Y"] = pd.DataFrame({"Stock Splits": [0., 2., 0.], "Dividends": 0.}, index=days)
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            _terms(root, mk, kind)
+            acc = _one_name_account(root, mk, 10)
+            acc.save()
+            before = ledger(root, "main")
+            _blocked(paper.run, root, mk, after_close(days[-1]), "test", ["main"])
+            assert before == ledger(root, "main")
+
+
+def test_child_identity_and_pin_must_survive_restart():
+    mk, days = _actions([100., 75., 75.])
+    mk.h.loc[1] = ["Y", "new", days[0]]
+    mk.h.loc[2] = ["Y", "reused", days[2]]
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        _terms(root, mk)
+        acc = _one_name_account(root, mk, 10)
+        acc.step(mk, days[1], days[0])
+        acc.save()
+        before = ledger(root, "main")
+        _blocked(paper.run, root, mk, after_close(days[-1]), "test", ["main"])
+        assert before == ledger(root, "main")
+        mk.h = mk.h.iloc[:2]
+        mk.terms.clear()
+        _blocked(paper.run, root, mk, after_close(days[-1]), "test", ["main"])
+        assert before == ledger(root, "main")
+
+
+def test_missing_or_altered_bindings_cannot_restart():
+    mk, days = _actions([100., 75., 75.])
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        _terms(root, mk)
+        acc = _one_name_account(root, mk, 10)
+        acc.step(mk, days[1], days[0])
+        acc.save()
+        path = root / "main" / "state.json"
+        original = path.read_text()
+        for change in ("all", "child", "key", "digest"):
+            state = json.loads(original)
+            if change == "all":
+                del state["action_bindings"]
+            elif change == "child":
+                del state["action_bindings"]["Y"]
+            else:
+                state["action_bindings"]["Y"][change] = "different"
+            path.write_text(json.dumps(state))
+            before = ledger(root, "main")
+            _blocked(paper.run, root, mk, after_close(days[-1]), "test", ["main"])
+            assert before == ledger(root, "main")
+
+
+def test_action_restart_and_blocked_run_preserve_ledger():
+    mk, days = _actions([100., 75., 75.], True)
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        acc = _one_name_account(root, mk, 10)
+        acc.save()
+        before = ledger(root, "main")
+        _blocked(paper.run, root, mk, after_close(days[-1]), "test", ["main"])
+        assert before == ledger(root, "main")
+        _terms(root, mk)
+        paper.run(root, mk, after_close(days[-1]), "test", ["main"])
+        first = ledger(root, "main")
+        paper.run(root, mk, after_close(days[-1]), "test", ["main"])
+        assert first == ledger(root, "main")
+        restored = paper.Account(root, "main")
+        restored.load()
+        assert restored.state["shares"] == {"X": 10, "Y": 10}
+        assert list(restored.ledger["events"]["type"]) == ["spin_off", "action_bindings"]
 
 
 def test_commit_marker_and_guards():

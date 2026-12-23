@@ -1,5 +1,34 @@
 # Agent Shared Lessons Ledger
 
+## 2026-12-21 — An optional state key can bypass a restart check
+
+Verify the restored corporate-action map against a separate committed
+event digest before reading any new prices. Test a deleted map, a single
+missing receiving lot and altered values as well as the normal restart.
+
+## 2026-12-21 — Check both legs and the restored identities
+
+Reject a simultaneous split on a distributed security unless separately
+reconciled. Bind both identities through restart before admitting a later
+mark. Register new Paper tests in the runner and A6 inventory together.
+
+## 2026-12-21 — Missing prices and total-return adjustments cannot establish merger terms
+
+A missing quote supplies no sale price. Check explicit split and dividend records,
+apply stock and cash terms to opening lots only, and stop publication when the
+terms, identity, fraction or time are unresolved. On the 21 pending symbols
+including BIL, all 5,292 archived transitions reconciled the ordinary action
+fields. This checks the feed shape, not the completeness of its event coverage.
+
+## 2026-12-21 — Test both representations of a distributed security
+
+The clean_v2 Paper synthetic probe on ff37ecd3 showed two failure modes.
+An unadjusted parent drop can create a false trailing stop. A change in the
+total-return adjustment can create dividend cash while losing the child
+shares and their subsequent return. Check the entitlement, cash and both
+securities across the ex-date and a later price move. A successful save
+before the first fill proves persistence only. Verify order rows separately.
+
 ## 2026-12-21 — A digest of joined files does not fix where each file ends
 
 Hashing 14 quarterly files as one byte stream accepts a row moved from one
