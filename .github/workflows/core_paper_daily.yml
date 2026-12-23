@@ -5,6 +5,10 @@ name: Core Paper daily
 # every completed session since the last one, so a late or failed run is
 # repaired by the next slot. The ledger and the report stay in Google Drive.
 # Logs carry counts and dates only.
+#
+# A second, watched account copies Duquesne's 13F filings
+# (research/qqq_core/PAPER_COPY_V1.md). If it fails, the QQQ account and the
+# report are still recorded and only the last step turns the run red.
 
 on:
   schedule:
@@ -48,7 +52,9 @@ jobs:
             "pandas_market_calendars>=4.4.0"
 
       - name: Check the engine on synthetic prices
-        run: python tests/core_paper_smoke.py
+        run: |
+          python tests/core_paper_smoke.py
+          python tests/copy_paper_smoke.py
 
       - name: Configure rclone
         env:
@@ -88,6 +94,7 @@ jobs:
             echo "STOCKS=${ROOT}paper_clean_v2"
             echo "VAULT=${ROOT}data_vault"
             echo "LEDGER=$RUNNER_TEMP/core/qqq100.jsonl"
+            echo "COPY_LEDGER=$RUNNER_TEMP/core/duquesne.jsonl"
             echo "R1000_PRIVATE_DATA_DIR=$RUNNER_TEMP/private_store"
           } >> "$GITHUB_ENV"
 
@@ -105,7 +112,7 @@ jobs:
           fi
           if grep -qx 'qqq100.jsonl' "$RUNNER_TEMP/core_ls.txt"; then
             rclone copyto "$CORE/qqq100.jsonl" "$LEDGER"
-          elif grep -q '^history/' "$RUNNER_TEMP/core_ls.txt"; then
+          elif grep -q '^history/qqq100_' "$RUNNER_TEMP/core_ls.txt"; then
             echo "::error::the ledger is gone but monthly copies exist; restore it from paper_core/history first"
             exit 1
           else
@@ -125,13 +132,32 @@ jobs:
           rclone copyto "$LEDGER" "$CORE/qqq100.jsonl"
           rclone copyto "$LEDGER" "$CORE/history/qqq100_$(date -u +%Y-%m).jsonl"
 
+      - name: Record the watched copy account
+        id: copy
+        continue-on-error: true
+        run: |
+          set +e -uo pipefail   # GitHub starts bash with -e, which would stop before the upload
+          if grep -qx 'duquesne.jsonl' "$RUNNER_TEMP/core_ls.txt"; then
+            rclone copyto "$CORE/duquesne.jsonl" "$COPY_LEDGER" || exit 1
+          elif grep -q '^history/duquesne_' "$RUNNER_TEMP/core_ls.txt"; then
+            echo "::error::the copy ledger is gone but monthly copies exist; restore it from paper_core/history first"
+            exit 1
+          fi
+          python research/qqq_core/paper_copy.py run --ledger "$COPY_LEDGER" --code-sha "$GITHUB_SHA"; code=$?
+          # Also after a blocked run: sessions recorded before the block are complete and stay valid.
+          if [ -s "$COPY_LEDGER" ]; then
+            rclone copyto "$COPY_LEDGER" "$CORE/duquesne.jsonl" || code=1
+            rclone copyto "$COPY_LEDGER" "$CORE/history/duquesne_$(date -u +%Y-%m).jsonl" || code=1
+          fi
+          exit "$code"
+
       - name: Store the monthly report as a Google document
         run: |
           set -euo pipefail
           rclone copyto "$STOCKS/ledger/summary.json" "$RUNNER_TEMP/stocks.json" || true
           rclone copyto "$STOCKS/LAST_RUN.json" "$RUNNER_TEMP/stocks_run.json" || true
           rclone lsf -R --files-only "$VAULT" > "$RUNNER_TEMP/vault.txt" || true
-          python research/qqq_core/monthly_report.py --ledger "$LEDGER" --out "$RUNNER_TEMP/report" \
+          python research/qqq_core/monthly_report.py --ledger "$LEDGER" --out "$RUNNER_TEMP/report" --copy "$COPY_LEDGER" \
             --stocks "$RUNNER_TEMP/stocks.json" --stocks-run "$RUNNER_TEMP/stocks_run.json" --vault "$RUNNER_TEMP/vault.txt"
           # One document per month: written once, so notes added to it are never overwritten.
           asdoc=(--drive-import-formats html --drive-export-formats html)
@@ -147,3 +173,9 @@ jobs:
               echo "[report] stored"
             fi
           done
+
+      - name: Fail if the watched account failed
+        if: always() && steps.copy.outcome == 'failure'
+        run: |
+          echo "::error::the watched copy account was not updated; the QQQ account and the report were"
+          exit 1

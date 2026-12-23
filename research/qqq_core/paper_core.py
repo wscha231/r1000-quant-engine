@@ -56,7 +56,7 @@ def as_traded(raw: pd.DataFrame) -> pd.DataFrame:
     return px
 
 
-def load(path: Path) -> list[dict]:
+def load(path: Path, rules: dict = RULES) -> list[dict]:
     if not path.exists():
         return []
     try:
@@ -64,7 +64,7 @@ def load(path: Path) -> list[dict]:
         days = [x["session"] for x in lines]
     except (ValueError, KeyError) as exc:
         raise Blocked(f"ledger is not readable: {type(exc).__name__}") from exc
-    if not lines or lines[0].get("rules") != RULES or days != sorted(set(days)):
+    if not lines or lines[0].get("rules") != rules or days != sorted(set(days)):
         raise Blocked("ledger is empty, out of order, or was written under other rules")
     return lines
 
