@@ -13538,3 +13538,19 @@ stays QQQ 100%.
   year, t 0.70, and nothing above QQQ without 2024. Do not quote a copy that prices 70% of a filing.
 - FRED/OECD US three-month rates have no 2020-04 value. Treat an unknown signal as the neutral
   weight, and look for NaN in a random-price run before the real one.
+
+## 2026-12-24 - Early-leader model failed its sealed 2021-2026 period
+
+Registered in `research/qqq_core/prereg/LEADERS_V1.md`, result in
+`research/qqq_core/results/LEADERS_V1_RESULT.md`. Target stays QQQ 100%.
+
+- Method built on data cut at 2020-12-31, weights re-learnt yearly from finished one-year outcomes.
+  Development 2016-2020: 37.9% a year against 26.3% for QQQ. Sealed 2021-2026: 5.5% against 14.7%,
+  t -0.62, drawdown -55%, better than only 8% of random twenty-stock accounts.
+- Learning "ends in the top tenth" selects volatility. The best hundred names became leaders 1.5
+  times as often as others, and bottom-tenth stocks 2.3 times as often. Learn an average return or
+  count losers too, and look at both tails before registering.
+- A fixed quality, growth, margin and off-the-low score that beat QQQ in 2016-2020 had no edge on
+  about 800 large stocks of 2011-2015 (t -0.2). Test on an earlier period before spending a sealed one.
+- One year (2020) made most of the development gain. Report excess return by year when choosing.
+- Do not re-test a changed target or feature list on 2021-2026; that period has been read.
