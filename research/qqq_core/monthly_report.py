@@ -1,0 +1,134 @@
+"""One-page monthly report (Korean, HTML; the workflow stores it in Drive as a private Google document).
+
+The report is named after the month the target applies to: the decision made at the last close of December is
+the January report. It holds target weights, not orders. Run:
+    python research/qqq_core/monthly_report.py --ledger <qqq100.jsonl> --out <dir> \
+        [--stocks summary.json] [--stocks-run LAST_RUN.json] [--vault listing.txt]
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import re
+from datetime import date
+from html import escape
+from pathlib import Path
+
+import pandas as pd
+
+NAMES = {"main": "Main (20종목)", "concentrated": "Concentrated (8종목)", "conc_x80": "Concentrated 80% + 단기국채 20%"}
+VAULT = {"estimates": ("이익 추정치", 9), "macro": ("거시·금리", 9), "prices": ("종목 가격 사본", 9),
+         "sec_fails": ("SEC 결제 실패 파일", 48)}   # days a dataset may lag, as in data_system/vault.py
+STOCKS_DAYS = 5
+
+
+def pct(x: float | None) -> str:
+    return "-" if x is None else f"{x * 100:+.1f}%"
+
+
+def table(head: list[str], rows: list[list[str]]) -> str:
+    tr = lambda cells, tag: "<tr>" + "".join(f"<{tag}>{escape(str(c))}</{tag}>" for c in cells) + "</tr>"  # noqa: E731
+    return '<table border="1" cellpadding="5">' + tr(head, "th") + "".join(tr(r, "td") for r in rows) + "</table>"
+
+
+def file_day(name: str) -> date:
+    m = re.search(r"(\d{4})(\d{2})(\d{2}|[ab])", name)
+    y, mo, d = int(m[1]), int(m[2]), m[3]
+    return date(y, mo, {"a": 15, "b": 28}.get(d) or int(d))
+
+
+def data_state(listing: list[str] | None, stocks_run: dict | None, today: date) -> list[list[str]]:
+    """[dataset, newest date, state] rows; anything but '정상' needs a look."""
+    rows = []
+    for k, (label, limit) in VAULT.items():
+        days = [file_day(n) for n in listing or [] if n.startswith(k + "/") and re.search(r"\d{6}[ab\d]", n)]
+        newest = max(days, default=None)
+        rows.append([label, str(newest or "없음"),
+                     "없음" if newest is None else "정상" if (today - newest).days <= limit else "오래됨"])
+    ran = (stocks_run or {}).get("finished_utc", "")[:10]
+    ok = (stocks_run or {}).get("status") in ("success", "nothing_new")
+    fresh = bool(ran) and (today - date.fromisoformat(ran)).days <= STOCKS_DAYS
+    return rows + [["종목 계좌 갱신", ran or "없음", "정상" if ok and fresh else "확인 필요"]]
+
+
+def performance(lines: list[dict]) -> str:
+    ends = [i for i, x in enumerate(lines) if x["decision"]]
+    if len(lines) < 2 or len(ends) < 2:
+        return "<p>Paper 계좌 기록이 아직 한 달이 되지 않았습니다.</p>"
+    at, before = ends[-1], ends[-2]
+    f = pd.DataFrame({"a": [x["equity"] for x in lines[: at + 1]], "q": [x["qqq_index"] for x in lines[: at + 1]]})
+    f /= f.iloc[0]
+    dd = (f / f.cummax() - 1).min()
+    rows = [["지난 한 달", *(pct(f[k].iloc[-1] / f[k].iloc[before] - 1) for k in "aq")],
+            ["시작 이후", *(pct(f[k].iloc[-1] - 1) for k in "aq")], ["최대 낙폭", *(pct(dd[k]) for k in "aq")]]
+    return (table(["", "Paper 계좌", "QQQ (배당 포함)"], rows)
+            + f"<p>{lines[0]['session']}에 10만 달러로 시작했습니다. 비용은 사고팔 때마다 0.25%입니다.</p>")
+
+
+def build(month: str, target: dict, previous: dict, lines: list[dict], signal: str, stocks: list[dict] | None,
+          state: list[list[str]], decide: list[str] = ()) -> str:
+    names = sorted(set(target) | set(previous), key=lambda t: -target.get(t, 0))
+    rows = [[t, f"{previous.get(t, 0):.0%}", f"{target.get(t, 0):.0%}",
+             "그대로" if target.get(t, 0) == previous.get(t, 0) else
+             "늘리기" if target.get(t, 0) > previous.get(t, 0) else "줄이기"] for t in names]
+    changed = [r[0] for r in rows if r[3] != "그대로"]
+    goal = ", ".join(f"{t} {target[t]:.0%}" for t in names if target.get(t))
+    todo = [*decide, *(f"자료 확인: {r[0]} ({r[2]}, 마지막 {r[1]})" for r in state if r[2] != "정상")]
+    y, m = month.split("-")
+    seen = "" if not stocks else (
+        "<h2>관찰만 하는 종목 계좌</h2>" + table(["계좌", "시작", "수익률", "같은 기간 SPY", "최대 낙폭"], [
+            [NAMES.get(s["account"], s["account"]), s["genesis_signal_session"], pct(s.get("return_since_start")),
+             pct(s.get("spy_return_since_start")), pct(s.get("max_drawdown"))] for s in stocks])
+        + "<p>규칙을 검증 중인 계좌라 목표 비중에는 넣지 않았습니다.</p>")
+    return "".join([
+        '<html><head><meta charset="utf-8"></head><body>',
+        f"<h1>월간 보고서: {y}년 {int(m)}월</h1>",
+        f"<p><b>목표는 {escape(goal)}입니다. "
+        + (f"바꿀 종목은 {escape(', '.join(changed))}입니다." if changed else "이번 달에 바꿀 종목은 없습니다.") + "</b></p>",
+        f"<p>{escape(signal)} 종가까지의 자료로 정했습니다. 주문은 직접 하시면 됩니다.</p>",
+        "<h2>목표 비중</h2>", table(["종목", "지난달", "이번 달", "할 일"], rows),
+        "<h2>성과</h2>", performance(lines), seen,
+        "<h2>자료 상태</h2>", table(["자료", "마지막 날짜", "상태"], state),
+        "<h2>결정할 일</h2>", "<ul>" + "".join(f"<li>{escape(t)}</li>" for t in todo) + "</ul>" if todo else "<p>없습니다.</p>",
+        "</body></html>"])
+
+
+def month_after(day: str) -> str:
+    return str(pd.Period(day, freq="M") + 1)
+
+
+def latest(lines: list[dict]) -> tuple[str, dict, dict, str] | None:
+    """(month, target, previous target, signal day) of the newest month-end decision; None before the first one."""
+    made = [x["decision"] for x in lines if x["decision"]]
+    if len(made) < 2:               # the first decision only opens the account
+        return None
+    return month_after(made[-1]["signal"]), made[-1]["target"], made[-2]["target"], made[-1]["signal"]
+
+
+def main(argv: list[str] | None = None) -> int:
+    from paper_core import load
+    ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    ap.add_argument("--ledger", type=Path, required=True)
+    ap.add_argument("--out", type=Path, required=True)
+    ap.add_argument("--stocks", type=Path)
+    ap.add_argument("--stocks-run", type=Path)
+    ap.add_argument("--vault", type=Path)
+    a = ap.parse_args(argv)
+    read = lambda p: json.loads(p.read_text(encoding="utf-8")) if p and p.exists() else None  # noqa: E731
+    lines = load(a.ledger)
+    new = latest(lines)
+    if new is None:
+        print("[report] no month-end decision yet")
+        return 0
+    month, target, previous, signal = new
+    listing = a.vault.read_text(encoding="utf-8").splitlines() if a.vault and a.vault.exists() else None
+    state = data_state(listing, read(a.stocks_run), pd.Timestamp.now(tz="UTC").date())
+    a.out.mkdir(parents=True, exist_ok=True)
+    (a.out / f"월간보고서_{month}.html").write_text(
+        build(month, target, previous, lines, signal, read(a.stocks), state), encoding="utf-8")
+    print(f"[report] {month} written")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
