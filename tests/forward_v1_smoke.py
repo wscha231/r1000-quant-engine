@@ -14,14 +14,14 @@ def row(t, now, old, up, down, n, nested=True):
     w = (lambda v: {"raw": v, "fmt": str(v)}) if nested else (lambda v: v)
     q = {"epsTrend": {"current": w(now), "90daysAgo": w(old)}, "epsRevisions": {"upLast30days": w(up), "downLast30days": w(down)},
          "earningsEstimate": {"numberOfAnalysts": w(n)}}
-    return {"ticker": t, "data": {"earningsTrend": {"trend": [{"period": p, **q} for p in f.YEARS]}}}
+    return {"ticker": t, "status": "ok", "data": {"earningsTrend": {"trend": [{"period": p, **q} for p in f.YEARS]}}}
 
 
 class Forward(unittest.TestCase):
     def test_parts(self):
         x = f.revisions([row("UP", 3, 1, 4, 1, 10), row("PLAIN", 3, 1, 4, 1, 10, False), row("LOSS", -1, -3, 0, 12, 10),
                          row("ZERO", 0, 0, 0, 0, 5), row("FEW", 3, 1, 1, 0, 2), row("GAP", 3, None, 1, 0, 9),
-                         {"ticker": "NONE", "data": None}])
+                         {"ticker": "NONE", "status": "empty", "data": None}, {**row("OTHER", 3, 1, 4, 1, 10), "status": "name_mismatch"}])
         self.assertEqual(sorted(x.index), ["LOSS", "PLAIN", "UP", "ZERO"])
         self.assertTrue(np.allclose(x.loc["UP"], [1.0, 0.3]) and np.allclose(x.loc["PLAIN"], x.loc["UP"]))
         self.assertTrue(np.allclose(x.loc["LOSS"], [1.0, -1.0]))       # a smaller loss is an increase; share is capped

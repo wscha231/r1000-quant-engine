@@ -23,14 +23,17 @@ FIRST, LAST = "2016-02-29", "2026-10-30"      # signal month-ends
 WINDOW, COVER, MIN_FIRMS = 90, 365, 3         # calendar days, calendar days, firms
 MAX_LR = np.log(3)                            # a larger one-step target change is treated as a data error
 PASS_T, WATCH_T, BIG = 2.24, 1.0, 200
-RESULT = HERE / "results" / "analyst_v1.json"
+RESULT = HERE / "results" / "analyst_v1_corrected.json"    # analyst_v1.json is the run before the erratum
 
 
 # ---------------------------------------------------------------- inputs
-def split_adjusted(lr: float, day: pd.Timestamp, splits: pd.Series) -> float:
-    """A target set after a split is compared with one set before it; undo the split when that explains the gap."""
+def split_adjusted(lr: float, day: pd.Timestamp, splits: pd.Series, since: pd.Timestamp | None = None) -> float:
+    """A target set after a split is compared with one set before it; undo the split when that explains the gap.
+
+    `since` is the day of the firm's previous target: a split on or before it is already in both targets."""
+    start = max(day - pd.Timedelta(days=365), since) if since is not None else day - pd.Timedelta(days=365)
     for d, ratio in splits.items():
-        if day - pd.Timedelta(days=365) < d <= day and abs(lr + np.log(ratio)) < abs(lr):
+        if start < d <= day and abs(lr + np.log(ratio)) < abs(lr):
             lr += np.log(ratio)
     return lr
 
@@ -39,12 +42,15 @@ def events(rows, splits: dict[str, pd.Series]) -> pd.DataFrame:
     """One row per ticker, New York publication day and firm: grade step (+1, 0, -1) and log target change."""
     out = []
     for r in rows:
-        for e in (r["data"] or {}).get("events", []):
+        since = {}
+        for e in sorted((r["data"] or {}).get("events", []), key=lambda e: e["epochGradeDate"]):
             day = pd.Timestamp(e["epochGradeDate"], unit="s", tz="UTC").tz_convert("America/New_York").tz_localize(None)
             cur, prior = e.get("currentPriceTarget") or 0, e.get("priorPriceTarget") or 0
             lr = np.log(cur / prior) if cur > 0 and prior > 0 else 0.0
             if lr:
-                lr = split_adjusted(lr, day.normalize(), splits.get(r["ticker"], pd.Series(dtype=float)))
+                lr = split_adjusted(lr, day.normalize(), splits.get(r["ticker"], pd.Series(dtype=float)), since.get(e.get("firm")))
+            if cur > 0:
+                since[e.get("firm")] = day.normalize()
             out.append((r["ticker"], day, e.get("firm") or "", {"up": 1, "down": -1}.get(e.get("action"), 0),
                         lr if abs(lr) <= MAX_LR else 0.0))
     ev = pd.DataFrame(out, columns=["ticker", "time", "firm", "grade", "target"]).sort_values(["ticker", "time", "firm"])

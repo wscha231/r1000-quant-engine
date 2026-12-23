@@ -4,6 +4,7 @@ import tempfile
 import unittest
 import zipfile
 from pathlib import Path
+from unittest import mock
 
 import pandas as pd
 
@@ -28,6 +29,9 @@ class Signal(unittest.TestCase):
             old = ["X", "Y"] + [f"F{k}" for k in range(5)]
             new = ["F0", "F1", "F2", "F3", "F4", "X"] if i < 2 else ["X", "Y", "F0", "F1", "F2", "F3", "F4"]
             rows += filing(str(i), Q3, "2020-11-10", old) + filing(str(i), Q4, "2021-02-10", new + (["Z"] if i == 5 else []))
+        for i in range(3):                      # W: three holders, all replaced by three others = six in the two quarters
+            rows += filing(f"a{i}", Q3, "2020-11-10", ["W"]) + filing(f"a{i}", Q4, "2021-02-10", ["V"])
+            rows += filing(f"b{i}", Q3, "2020-11-10", ["V"]) + filing(f"b{i}", Q4, "2021-02-10", ["W"])
         rows += filing("late", Q3, "2020-11-10", ["X"]) + filing("late", Q4, "2021-03-20", ["Y"])      # filed too late
         rows += filing("new", Q4, "2021-02-01", ["X", "Y"])                                             # no earlier quarter
         x = f.parts(pd.DataFrame(rows), pd.Timestamp("2021-02-26"))
@@ -35,9 +39,30 @@ class Signal(unittest.TestCase):
         self.assertAlmostEqual(x.at["X", "conviction"], 4 / 6)
         self.assertAlmostEqual(x.at["Y", "flow"], -2 / 5)
         self.assertNotIn("Z", x.index)           # one holder is too few
+        self.assertAlmostEqual(x.at["W", "flow"], 0)
 
 
 class Build(unittest.TestCase):
+    def test_first_original_filing_counts_even_if_it_is_too_long(self):
+        d = Path(tempfile.mkdtemp())
+        filings = {"1": [("a", "13F-HR", "01-FEB-2021", "m1", 101)],                      # m1: 101 positions first ...
+                   "2": [("b", "13F-HR", "10-FEB-2021", "m1", 10), ("c", "13F-HR/A", "01-FEB-2021", "m2", 101),
+                         ("d", "13F-HR", "10-FEB-2021", "m2", 10),                        # an amendment is not a first filing
+                         ("f", "13F-HR", "10-FEB-2021", "m3", 20), ("e", "13F-HR", "10-FEB-2021", "m3", 10)]}
+        for name, rows in filings.items():
+            sub = ["ACCESSION_NUMBER\tFILING_DATE\tSUBMISSIONTYPE\tCIK\tPERIODOFREPORT"]
+            info = ["ACCESSION_NUMBER\tCUSIP\tVALUE\tSSHPRNAMTTYPE\tPUTCALL"]
+            for acc, kind, day, cik, n in rows:
+                sub.append(f"{acc}\t{day}\t{kind}\t{cik}\t31-DEC-2020")
+                info += [f"{acc}\t{i:09d}\t{100 + i}\tSH\t" for i in range(n)]
+            with zipfile.ZipFile(d / f"{name}.zip", "w") as z:
+                z.writestr("SUBMISSION.tsv", "\n".join(sub))
+                z.writestr("INFOTABLE.tsv", "\n".join(info))
+            f.reduce_zip(d / f"{name}.zip", d)
+        with mock.patch.dict("os.environ", INSTITUTIONS_DIR=str(d)):
+            held = f.load_holdings()
+        self.assertEqual(held.groupby("cik").size().to_dict(), {"m2": 10, "m3": 10})      # same day: one filing, not a mix
+
     def test_keeps_original_filings_of_concentrated_managers(self):
         d = Path(tempfile.mkdtemp())
         sub = ["ACCESSION_NUMBER\tFILING_DATE\tSUBMISSIONTYPE\tCIK\tPERIODOFREPORT"]

@@ -27,17 +27,19 @@ MIN_POS, MAX_POS, TOP = 10, 100, 5            # positions of a concentrated mana
 DEADLINE = pd.Timedelta(days=46)              # 13F is due 45 days after the quarter ends
 MIN_HOLDERS = 5
 MIN_STOCKS = 0.5                              # at least half of the reported value in index stocks we can identify
-RESULT = HERE / "results" / "institutions_v1.json"
+RESULT = HERE / "results" / "institutions_v1_corrected.json"    # institutions_v1.json is the run before the erratum
 
 
 # ---------------------------------------------------------------- SEC data sets
 def reduce_zip(path: Path, out: Path) -> tuple[str, int, int]:
-    """Original 13F-HR filings with 10-100 long share positions: one row per filing and CUSIP."""
+    """Original 13F-HR filings with 10-100 long share positions, one row per filing and CUSIP; and a list of all originals."""
     dst = out / f"{path.stem}.parquet"
     with zipfile.ZipFile(path) as z:
         name = {Path(n).name.upper(): n for n in z.namelist()}
         sub = pd.read_csv(z.open(name["SUBMISSION.TSV"]), sep="\t", dtype=str)
         sub = sub[sub["SUBMISSIONTYPE"] == "13F-HR"].set_index("ACCESSION_NUMBER")
+        sub = pd.DataFrame({"cik": sub["CIK"], "period": pd.to_datetime(sub["PERIODOFREPORT"], format="%d-%b-%Y"),
+                            "filed": pd.to_datetime(sub["FILING_DATE"], format="%d-%b-%Y")}).rename_axis("accession")
         parts = []
         for c in pd.read_csv(z.open(name["INFOTABLE.TSV"]), sep="\t", chunksize=500_000, quoting=3, on_bad_lines="skip",
                              usecols=["ACCESSION_NUMBER", "CUSIP", "VALUE", "SSHPRNAMTTYPE", "PUTCALL"],
@@ -51,10 +53,10 @@ def reduce_zip(path: Path, out: Path) -> tuple[str, int, int]:
     d = d[(n >= MIN_POS) & (n <= MAX_POS)]
     d["weight"] = d["VALUE"] / d.groupby("ACCESSION_NUMBER")["VALUE"].transform("sum")
     d["rank"] = d.groupby("ACCESSION_NUMBER")["VALUE"].rank(ascending=False, method="first").astype(int)
-    d = d.join(sub[["CIK", "FILING_DATE", "PERIODOFREPORT"]], on="ACCESSION_NUMBER")
-    d["filed"] = pd.to_datetime(d["FILING_DATE"], format="%d-%b-%Y")
-    d["period"] = pd.to_datetime(d["PERIODOFREPORT"], format="%d-%b-%Y")
-    d = d.rename(columns={"CIK": "cik", "CUSIP": "cusip"})[["cik", "period", "filed", "cusip", "weight", "rank"]]
+    d = d.join(sub, on="ACCESSION_NUMBER").rename(columns={"ACCESSION_NUMBER": "accession", "CUSIP": "cusip"})
+    d = d[["accession", "cik", "period", "filed", "cusip", "weight", "rank"]]
+    (out / "filings").mkdir(exist_ok=True)
+    sub.reset_index().to_parquet(out / "filings" / dst.name)
     d.to_parquet(dst)
     return path.name, d["cik"].nunique(), len(d)
 
@@ -70,11 +72,15 @@ def build(folder: Path) -> int:
 
 
 def load_holdings() -> pd.DataFrame:
-    """First original filing per manager and quarter, on or before a year after the quarter."""
-    d = pd.concat([pd.read_parquet(p) for p in sorted(Path(os.environ["INSTITUTIONS_DIR"]).glob("*.parquet"))])
-    d = d[(d["filed"] > d["period"]) & (d["filed"] <= d["period"] + pd.Timedelta(days=365))]
-    first = d.groupby(["cik", "period"])["filed"].transform("min")
-    return d[d["filed"] == first].drop_duplicates(["cik", "period", "cusip"]).reset_index(drop=True)
+    """First original filing per manager and quarter, on or before a year after the quarter; dropped if not concentrated.
+
+    The first is chosen among all originals, whatever their number of positions. Same day: lowest accession number."""
+    src = Path(os.environ["INSTITUTIONS_DIR"])
+    s = pd.concat([pd.read_parquet(p) for p in sorted((src / "filings").glob("*.parquet"))])
+    s = s[(s["filed"] > s["period"]) & (s["filed"] <= s["period"] + pd.Timedelta(days=365))]
+    first = s.sort_values(["filed", "accession"]).drop_duplicates(["cik", "period"])["accession"]
+    d = pd.concat([pd.read_parquet(p) for p in sorted(src.glob("*.parquet"))])
+    return d[d["accession"].isin(first)].drop_duplicates(["accession", "cusip"]).reset_index(drop=True)
 
 
 def tickers() -> dict[str, str]:
@@ -108,7 +114,8 @@ def parts(held: pd.DataFrame, t: pd.Timestamp) -> pd.DataFrame:
     gone = pd.Series([k[1] for k in b - a], dtype=object).value_counts()
     top = now[now["rank"] <= TOP].groupby("ticker")["cik"].nunique()
     x = pd.DataFrame({"now": n_now, "old": n_old, "new": new, "gone": gone, "top": top}).fillna(0.0)
-    x = x[x[["now", "old"]].max(axis=1) >= MIN_HOLDERS]
+    holders = pd.concat([now, old]).groupby("ticker")["cik"].nunique()       # held it in at least one of the two quarters
+    x = x[holders.reindex(x.index) >= MIN_HOLDERS]
     return pd.DataFrame({"flow": (x["new"] - x["gone"]) / x[["now", "old"]].mean(axis=1),
                          "conviction": x["top"] / x["now"].clip(lower=1)})
 

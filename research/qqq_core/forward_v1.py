@@ -26,6 +26,8 @@ def revisions(rows) -> pd.DataFrame:
     """Per ticker, averaged over this and next fiscal year: 90-day estimate change and net share of analysts revising up."""
     out = {}
     for r in rows:
+        if r["status"] != "ok":            # name_mismatch rows keep the data of another company
+            continue
         trend = {q.get("period"): q for q in ((r["data"] or {}).get("earningsTrend") or {}).get("trend", [])}
         got = []
         for y in YEARS:

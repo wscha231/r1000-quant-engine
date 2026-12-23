@@ -66,6 +66,16 @@ class Signal(unittest.TestCase):
         x, y = a.signal(ev, A, NAMES, {}, t), a.signal(pd.concat([ev, same_day]), B, NAMES, {}, t)
         pd.testing.assert_frame_equal(x, y)
 
+    def test_split_is_undone_only_for_a_target_set_before_it(self):
+        s = {"X": pd.Series([2.0], [pd.Timestamp("2016-03-01")])}
+        ev = a.events([row("X", ("2016-04-01", "new", "main", 60, 100), ("2016-03-10", "new", "main", 100, 95),    # newest first
+                           ("2016-04-01", "old", "main", 60, 100), ("2016-01-05", "old", "main", 100, 90),
+                           ("2016-04-01", "only", "main", 60, 100))], s)
+        got = ev[ev["day"] == "2016-04-01"].set_index("firm")["target"]
+        self.assertAlmostEqual(got["new"], np.log(0.6))      # both targets were set after the split: a real cut
+        self.assertAlmostEqual(got["old"], np.log(1.2))      # 100 before the split is 50 after it
+        self.assertAlmostEqual(got["only"], np.log(1.2))     # no earlier record: the size of the gap decides
+
     def test_needs_three_firms(self):
         A, ev = market(3, 0.0)
         ev = ev[~((ev["ticker"] == NAMES[0]) & (ev["firm"] != "A"))]
