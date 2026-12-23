@@ -13554,3 +13554,6 @@ Registered in `research/qqq_core/prereg/LEADERS_V1.md`, result in
   about 800 large stocks of 2011-2015 (t -0.2). Test on an earlier period before spending a sealed one.
 - One year (2020) made most of the development gain. Report excess return by year when choosing.
 - Do not re-test a changed target or feature list on 2021-2026; that period has been read.
+- Review after the run found capital spending used before it was public in 0.6% of quarters and random
+  accounts holding cash where the tested one holds QQQ. The corrected run keeps the verdict. A missing
+  value filled with zero still needs the date of the value when it does exist.
