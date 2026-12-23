@@ -1,0 +1,161 @@
+name: Data vault weekly
+
+# Weekly private snapshots in Google Drive (data_vault/): Yahoo estimates, FRED
+# macro, new SEC fails files and a copy of the paper price store. Rules are in
+# data_system/vault.py. Each collector runs even if another one failed; the last
+# step turns the run red if a step failed or a dataset is older than its limit.
+# Logs carry counts and dates only.
+
+on:
+  schedule:
+    - cron: '17 11 * * 6'   # Saturday, after the last weekday paper slot
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: data-vault
+  cancel-in-progress: false
+
+jobs:
+  vault:
+    # One writer: only the default branch's code may add to the vault.
+    if: github.ref == 'refs/heads/master'
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    env:
+      GDRIVE_FOLDER_NAME: r1000_top30_institutional
+      # Not RCLONE_*: rclone reads RCLONE_<FLAG> variables as its own flags.
+      VAULT_RCLONE_VERSION: 1.75.0
+      VAULT_RCLONE_ZIP_SHA256: aa2804e08f48250e71009c727124b6341cd0288465804a9a09d14663cabafbaa
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install "pandas>=2.2.0,<3.0" "numpy" "requests>=2.31.0" "yfinance>=0.2.40"
+
+      - name: Configure rclone
+        env:
+          GOOGLE_SERVICE_ACCOUNT_KEY: ${{ secrets.GOOGLE_SERVICE_ACCOUNT_KEY }}
+          RCLONE_CONFIG_GDRIVE: ${{ secrets.RCLONE_CONFIG_GDRIVE }}
+          GDRIVE_ROOT_FOLDER_ID: ${{ vars.GDRIVE_ROOT_FOLDER_ID || secrets.GDRIVE_ROOT_FOLDER_ID }}
+        run: |
+          set -euo pipefail
+          if [ -z "${RCLONE_CONFIG_GDRIVE:-}" ] && [ -z "${GOOGLE_SERVICE_ACCOUNT_KEY:-}" ]; then
+            echo "::error::No Google Drive auth: the vault has nowhere to store the data"
+            exit 1
+          fi
+          zip="$RUNNER_TEMP/rclone.zip"
+          curl -fsSLo "$zip" "https://downloads.rclone.org/v${VAULT_RCLONE_VERSION}/rclone-v${VAULT_RCLONE_VERSION}-linux-amd64.zip"
+          echo "${VAULT_RCLONE_ZIP_SHA256}  $zip" | sha256sum --check --strict
+          unzip -q "$zip" -d "$RUNNER_TEMP/rclone"
+          sudo install -m 0755 "$RUNNER_TEMP/rclone/rclone-v${VAULT_RCLONE_VERSION}-linux-amd64/rclone" /usr/local/bin/rclone
+          mkdir -p ~/.config/rclone
+          if [ -n "${RCLONE_CONFIG_GDRIVE:-}" ]; then
+            echo "$RCLONE_CONFIG_GDRIVE" > ~/.config/rclone/rclone.conf
+          else
+            echo "$GOOGLE_SERVICE_ACCOUNT_KEY" > "$RUNNER_TEMP/sa.json"
+            {
+              printf '%s\n' '[gdrive]' 'type = drive' 'scope = drive' "service_account_file = $RUNNER_TEMP/sa.json"
+              if [ -n "${GDRIVE_ROOT_FOLDER_ID:-}" ]; then
+                printf 'root_folder_id = %s\n' "$GDRIVE_ROOT_FOLDER_ID"
+              fi
+            } > ~/.config/rclone/rclone.conf
+          fi
+          if [ -n "${GDRIVE_ROOT_FOLDER_ID:-}" ]; then
+            ROOT="gdrive:"
+          else
+            ROOT="gdrive:${GDRIVE_FOLDER_NAME}/"
+          fi
+          {
+            echo "VAULT=${ROOT}data_vault"
+            echo "PAPER=${ROOT}paper_clean_v2"
+            echo "R1000_PRIVATE_DATA_DIR=$RUNNER_TEMP/private_store"
+            echo "OUT=$RUNNER_TEMP/out"
+            echo "DAY=$(date -u +%Y%m%d)"
+            echo "STAMP=$(date -u +%Y%m%dT%H%MZ)"
+          } >> "$GITHUB_ENV"
+
+      - name: List the vault and take the newest index membership
+        run: |
+          set -euo pipefail
+          mkdir -p "$OUT"
+          rclone lsf -R --files-only "$VAULT" > "$RUNNER_TEMP/listing.txt"
+          # The paper workflow refreshes membership and tickers weekly; use its copy when there is one.
+          if rclone lsf "$PAPER/public_overlay" >/dev/null 2>&1; then
+            rclone copy "$PAPER/public_overlay" data_system/public
+          fi
+
+      - name: Analyst estimates (forward-only)
+        id: estimates
+        continue-on-error: true
+        run: |
+          set -uo pipefail
+          f="$OUT/estimates_${STAMP}.jsonl.gz"
+          python data_system/collectors/yahoo_estimates.py --out "$f"; code=$?
+          # A thin snapshot is still kept, because it cannot be collected again later.
+          [ ! -s "$f" ] || rclone copyto "$f" "$VAULT/estimates/$(basename "$f")" || code=1
+          exit "$code"
+
+      - name: Macro series
+        id: macro
+        continue-on-error: true
+        run: |
+          set -uo pipefail
+          python data_system/collectors/fred_macro.py; code=$?
+          mkdir -p "$RUNNER_TEMP/macro/public" "$RUNNER_TEMP/macro/private"
+          cp data_system/public/macro_fred/*.csv "$RUNNER_TEMP/macro/public/"
+          cp "$R1000_PRIVATE_DATA_DIR"/macro_fred/*.csv "$RUNNER_TEMP/macro/private/" || code=1
+          tar -czf "$OUT/macro_${DAY}.tar.gz" -C "$RUNNER_TEMP/macro" . || code=1
+          rclone copyto "$OUT/macro_${DAY}.tar.gz" "$VAULT/macro/macro_${DAY}.tar.gz" || code=1
+          exit "$code"
+
+      - name: SEC fails-to-deliver files
+        id: fails
+        continue-on-error: true
+        run: |
+          set -euo pipefail
+          mkdir -p "$OUT/sec_fails"
+          python data_system/collectors/sec_fails_prices.py --out "$OUT/sec_fails" --have "$RUNNER_TEMP/listing.txt"
+          rclone copy "$OUT/sec_fails" "$VAULT/sec_fails"
+
+      - name: Copy of the paper price store
+        id: prices
+        continue-on-error: true
+        run: |
+          set -euo pipefail
+          rclone copyto "$PAPER/private_store.tar" "$VAULT/prices/private_store_${DAY}.tar"
+          rclone lsf -R --files-only "$VAULT" > "$RUNNER_TEMP/listing.txt"
+          # Only this workflow's own dated copies are ever removed (they go to the Drive trash).
+          python data_system/vault.py expired "$RUNNER_TEMP/listing.txt" | while read -r old; do
+            [ -z "$old" ] || rclone deletefile "$VAULT/$old"
+          done
+
+      - name: Check that everything is fresh
+        env:
+          OUTCOMES: >-
+            estimates=${{ steps.estimates.outcome }} macro=${{ steps.macro.outcome }}
+            sec_fails=${{ steps.fails.outcome }} prices=${{ steps.prices.outcome }}
+        run: |
+          set -uo pipefail
+          rclone lsf -R --files-only "$VAULT" > "$RUNNER_TEMP/listing.txt" || exit 1
+          rclone copyto "$PAPER/LAST_RUN.json" "$RUNNER_TEMP/LAST_RUN.json" || true
+          code=0
+          python data_system/vault.py check "$RUNNER_TEMP/listing.txt" --last-run "$RUNNER_TEMP/LAST_RUN.json" \
+            --macro data_system/public/macro_fred | tee "$RUNNER_TEMP/check.txt" || code=1
+          for o in $OUTCOMES; do
+            [ "${o#*=}" = success ] || { echo "::error::[vault] step ${o%=*} ended as ${o#*=}"; code=1; }
+          done
+          { echo "### Data vault"; echo "$OUTCOMES"; sed 's/^/    /' "$RUNNER_TEMP/check.txt"; } >> "$GITHUB_STEP_SUMMARY"
+          exit "$code"

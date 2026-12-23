@@ -1,6 +1,6 @@
 {
   "schema": "r1000-data-system-catalog-v1",
-  "updated": "2026-12-09",
+  "updated": "2026-12-23",
   "storage_rule": {
     "public": "Committed under data_system/public/. Only public-domain or openly licensed data: SEC filings, U.S. government statistics, OpenFIGI identifiers, and identifiers derived from them.",
     "private": "Licensed or terms-restricted data (Yahoo prices, Cboe VIX, ICE BofA spreads, Chicago Fed indexes). Never committed to this public repository. Location: R1000_PRIVATE_DATA_DIR (default data_system/private/, git-ignored). Shared copy: private store chosen by the owner (see README).",
@@ -79,6 +79,30 @@
       "coverage": "33 series",
       "schedule": "daily 08:00 KST; weekly series Friday; monthly series after release",
       "status": "active"
+    },
+    {
+      "id": "yahoo_estimates_weekly",
+      "what": "Analyst EPS and revenue estimates, revision counts, next report date, short interest and key statistics for the current Russell 1000. One raw JSON line per ticker.",
+      "source": "Yahoo Finance quoteSummary",
+      "license": "personal research use; never redistributed",
+      "storage": "private: Drive data_vault/estimates/",
+      "collector": "collectors/yahoo_estimates.py",
+      "pit_rule": "Usable from fetched_at_utc only. The 7/30/60/90-day look-back values are a vendor's later statement. Never use a snapshot as historical point-in-time evidence.",
+      "coverage": "1,019 tickers in the first snapshot (2026-12-23)",
+      "schedule": "weekly, Saturday 11:17 UTC (data_vault_weekly workflow)",
+      "status": "active once the workflow is on master"
+    },
+    {
+      "id": "sec_fails_to_deliver",
+      "what": "SEC half-month fails-to-deliver files as published. Each row carries the close of the trading day before its settlement date, also for issuers Yahoo dropped after delisting.",
+      "source": "SEC fails-to-deliver data page",
+      "license": "public (SEC)",
+      "storage": "private: Drive data_vault/sec_fails/ (kept with the other vault files; content is public)",
+      "collector": "collectors/sec_fails_prices.py",
+      "pit_rule": "Published 2-4 weeks after the half month. Prices are raw: no split, spin-off or dividend adjustment.",
+      "coverage": "from 2026-11; rows for 2008-2026 are in data_vault/archive_20261223",
+      "schedule": "weekly check (data_vault_weekly workflow)",
+      "status": "active once the workflow is on master"
     }
   ],
   "existing_system_datasets": [
@@ -114,7 +138,7 @@
     {
       "id": "earnings_estimates",
       "where": "Drive",
-      "status": "broken since 10/29; no point-in-time history before collection began"
+      "status": "replaced by yahoo_estimates_weekly: the old workflow was turned off on 2026-12-23 (no success since 10/29)"
     },
     {
       "id": "a4_primary_macro",
