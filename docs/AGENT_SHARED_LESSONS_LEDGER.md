@@ -13453,3 +13453,28 @@ retry with other numbers.
   Use QQQ filings for weights and SEC fails-to-deliver prices for names Yahoo has
   dropped. A fails row carries the close of the trading day before its date.
   Those prices need splits and spin-offs applied by hand and carry no dividends.
+
+## 2026-12-23 - Classic large-cap stock signals failed after 2006
+
+Registered in `research/qqq_core/prereg/SIGNALS_V1.md`, result in
+`research/qqq_core/results/SIGNALS_V1_RESULT.md`. Verdict FAIL: no money on picked
+stocks from these signals.
+
+- Kenneth French portfolios, largest size fifth. Momentum, low issuance, low asset
+  growth and low accruals passed t >= 2.0 on 1963-2006. Their average fell from
+  5.7% a year (t 4.89) to 1.2% (t 0.63) on 2007-2026, before costs.
+- The market-adjusted reference value was t 2.17. The registered gate was the raw
+  spread, so this does not change the verdict. Test it only on data not seen yet.
+
+## 2026-12-23 - Trend and unemployment ladder with a 2x ETF failed its foreign test
+
+Registered in `research/qqq_core/prereg/EXPOSURE_V2.md`, result in
+`research/qqq_core/results/EXPOSURE_V2_RESULT.md`. Verdict FAIL: hold QQQ at 100%.
+
+- On QQQ it returned 12.52% a year against 10.43% (1999-2026, 25bp per side) with a
+  shallower drawdown and passed every US gate. Seventeen foreign markets gave a
+  pooled t-value of 1.37; 2.0 was required after three earlier failures.
+- Since 2006 most of the gain equals a constant 1.12x exposure. Always compare an
+  exposure rule with a fixed mix of the same average exposure.
+- FRED/OECD share prices are monthly averages. Skip one month between decision and
+  return, or averaging creates a false trend profit.
