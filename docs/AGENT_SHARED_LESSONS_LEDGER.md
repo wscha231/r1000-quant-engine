@@ -13519,3 +13519,19 @@ Registered in `research/qqq_core/prereg/MASTERS_V1.md`, result in
   purchase price, not from the same monthly returns.
 - Run the whole program on random prices before registering. That found a crash in the last
   month of the reference section without showing any result.
+
+## 2026-12-24 - Ten-year accounts of the Buffett and Druckenmiller parts
+
+Registered in `research/qqq_core/prereg/MASTERS_ACCOUNT_V1.md`, result in
+`research/qqq_core/results/MASTERS_ACCOUNT_V1_RESULT.md`. A description, not a pass test. Target
+stays QQQ 100%.
+
+- 2016-03-01..2026-12-18 after 25bp per side: QQQ 19.6% a year, the combined rule 16.5%, twenty
+  quality stocks 16.7%, rate-based exposure 19.1%, copying Duquesne's 13F 24.2% (t 1.11; 1.3
+  points a year and t 0.31 without 2024).
+- Five random stocks per slot returned 11.7% a year and only 0.2% of 1,000 draws beat QQQ. Show
+  this next to any concentrated stock account: beating random picks is not beating QQQ.
+- A price store built from index members can keep only the small holdings that grew later. Repeat
+  a holdings copy with members of that date only (here 24.6%, so it did not matter).
+- FRED/OECD US three-month rates have no 2020-04 value. Treat an unknown signal as the neutral
+  weight, and look for NaN in a random-price run before the real one.
