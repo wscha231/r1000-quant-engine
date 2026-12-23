@@ -1,7 +1,7 @@
 """Early leaders: weights re-learnt every year from finished outcomes only. Rules: prereg/LEADERS_V1.md. RESEARCH ONLY.
 
   python research/qqq_core/leaders_v1.py dev     # data cut at 2020-12-31, prints only
-  python research/qqq_core/leaders_v1.py run     # once -> results/leaders_v1.json
+  python research/qqq_core/leaders_v1.py run     # once -> results/leaders_v1_corrected.json
 
 Private inputs: those of masters_v1.py and <store>/leaders_v1/fundamentals.parquet (leaders_data.py build).
 """
@@ -27,7 +27,7 @@ RIDGE = (0.3, 3.0)
 SETS = {"all": ld.FEATURES, "company": ld.FUNDAMENTAL + ld.VALUE, "no_size_no_risk": [c for c in ld.FEATURES if c not in ("size", "vol")]}
 FIRST, SEALED, END = pd.Timestamp("2016-02-29"), pd.Timestamp("2020-12-31"), pd.Timestamp("2026-12-18")
 DRAWS, REST = 1000, "QQQ"
-RESULT = HERE / "results" / "leaders_v1.json"
+RESULT = HERE / "results" / "leaders_v1_corrected.json"    # leaders_v1.json is the run before the erratum
 
 
 # ---------------------------------------------------------------- learning
@@ -69,6 +69,12 @@ def order(s: pd.Series) -> list[str]:
     return sorted(s.index, key=lambda c: (-round(s[c], 12), c))
 
 
+def fund(cash: float, spare: float, buys: int, before: float, slots: int, cost: float) -> tuple[float, float]:
+    """Money for each of `buys` new names, and how much of the waiting QQQ (`spare`) is sold to pay for them."""
+    each = min((cash + spare * (1 - cost)) / buys, 1.5 * before / slots)
+    return each, min(spare, max(0.0, each * buys - cash) / (1 - cost))
+
+
 def account(L: pd.DataFrame, ranked: dict, cik: dict, cost: float = COST, late: int = 1, slots: int = SLOTS, keep: int = KEEP):
     """Buy the best names at the close `late` days after the decision; sell a name only when it leaves the best `keep`.
 
@@ -94,10 +100,8 @@ def account(L: pd.DataFrame, ranked: dict, cik: dict, cost: float = COST, late: 
                     new.append(c)
                     owned.add(cik.get(c, c))
             if new:
-                spare = held.get(REST, 0.0) * v[i, col[REST]]
-                each = min((cash + spare * (1 - cost)) / len(new), 1.5 * before / slots)
-                if spare > 0 and each * len(new) > cash:
-                    part = min(spare, (each * len(new) - cash) / (1 - cost))
+                each, part = fund(cash, held.get(REST, 0.0) * v[i, col[REST]], len(new), before, slots, cost)
+                if part > 0:
                     held[REST] -= part / v[i, col[REST]]
                     cash += part * (1 - cost)
                 for c in new:
@@ -112,23 +116,30 @@ def account(L: pd.DataFrame, ranked: dict, cik: dict, cost: float = COST, late: 
 
 
 def luck(L: pd.DataFrame, names: dict, leave: float, draws: int = DRAWS, seed: int = 20261224) -> np.ndarray:
-    """Final value of accounts that pick at random from the same lists and replace as many names a month."""
+    """Final value of accounts that pick at random from the same lists and replace as many names a month.
+
+    Money that is left over waits in QQQ and pays for later purchases, as in `account`.
+    """
     rng, v, col, cal = np.random.default_rng(seed), L.to_numpy(), {c: k for k, c in enumerate(L.columns)}, L.index
     steps = [(cal.get_loc(t) + 1, [col[c] for c in names[t]]) for t in sorted(names) if cal.get_loc(t) + 1 < len(cal)]
     out = []
     for _ in range(draws):
-        cash, held = 1.0, {}
+        cash, held, rest = 1.0, {}, 0.0
         for i, pool in steps:
-            ok, before = set(pool), cash + sum(u * v[i, c] for c, u in held.items())
+            ok, q = set(pool), v[i, col[REST]]
+            before = cash + rest * q + sum(u * v[i, c] for c, u in held.items())
             for c in [c for c in held if c not in ok or rng.random() < leave]:
                 cash += held.pop(c) * v[i, c] * (1 - COST)
             new = [c for c in rng.permutation(pool) if c not in held][: SLOTS - len(held)]
             if new:
-                each = min(cash / len(new), 1.5 * before / SLOTS)
+                each, part = fund(cash, rest * q, len(new), before, SLOTS, COST)
+                rest, cash = rest - part / q, cash + part * (1 - COST)
                 for c in new:
                     held[c] = each * (1 - COST) / v[i, c]
                     cash -= each
-        out.append(cash + sum(u * v[-1, c] for c, u in held.items()))
+            if cash > 1e-9 * before:
+                rest, cash = rest + cash * (1 - COST) / q, 0.0
+        out.append(cash + rest * v[-1, col[REST]] + sum(u * v[-1, c] for c, u in held.items()))
     return np.array(out)
 
 

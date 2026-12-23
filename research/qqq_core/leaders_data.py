@@ -129,8 +129,8 @@ def measures(d: pd.DataFrame) -> dict[str, pd.DataFrame]:
         v, a = d[c] / rev, late(d["a_" + c], d.a_rev)
         add(n, v, [a])
         add("d_" + n, v - at(v, year), [a, at(a, year)])
-    spend = d.capex.fillna(0.0)
-    add("fcfm", (d.cfo - spend) / rev, [d.a_cfo, d.a_rev])
+    spend, a_spend = d.capex.fillna(0.0), d.a_capex.where(d.capex.notna()).fillna(d.a_cfo)
+    add("fcfm", (d.cfo - spend) / rev, [d.a_cfo, a_spend, d.a_rev])
     add("gpa", d.gp / d.assets, [d.a_gp, d.a_assets])
     add("cfoa", d.cfo / d.assets, [d.a_cfo, d.a_assets])
     add("roe", (d.ni / d.equity.where(d.equity > 0)).clip(-1, 1), [d.a_ni, d.a_equity])
@@ -141,7 +141,7 @@ def measures(d: pd.DataFrame) -> dict[str, pd.DataFrame]:
     add("opgrow", (d.op - at(d.op, year)) / rev0, [d.a_op, at(d.a_op, year), a_rev0])
     add("_logrev", np.log(rev), [d.a_rev])
     add("_ni", d.ni, [d.a_ni])
-    add("_fcf", d.cfo - spend, [d.a_cfo])
+    add("_fcf", d.cfo - spend, [d.a_cfo, a_spend])
     return out
 
 

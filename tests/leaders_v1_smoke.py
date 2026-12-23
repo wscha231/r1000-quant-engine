@@ -36,6 +36,17 @@ def test_measures_wait_for_their_last_input():
     assert ld.asof(x, ["1"], pd.Timestamp("2021-06-30")).isna().all().all()               # too old to use
 
 
+def test_free_cash_flow_waits_for_capital_spending():
+    d = filings()
+    d["capex"], d["a_capex"] = [5.0, np.nan, 9.0, np.nan], [d.a_cfo[0], pd.NaT, pd.Timestamp("2020-04-20"), pd.NaT]
+    x = ld.measures(d)
+    for name, val in (("fcfm", 13 / 150), ("_fcf", 13.0)):
+        r = x[name].set_index("end")
+        assert np.isclose(r.val["2019-12-31"], val) and r.avail["2019-12-31"] == pd.Timestamp("2020-04-20")
+        assert r.avail["2020-03-31"] == d.a_cfo[3]                                         # none reported: nothing to wait for
+    assert ld.asof(x, ["1"], pd.Timestamp("2020-04-19"))._fcf[0] != 13.0
+
+
 def test_price_measures_ignore_later_months():
     W = pd.DataFrame({"A": np.arange(1.0, 21), "B": 5.0}, index=pd.date_range("2019-01-31", periods=20, freq="ME"))
     a = ld.price_measures(W, 14, ["A", "B"])
@@ -104,8 +115,19 @@ def test_measures_and_verdict():
 def test_random_accounts_stay_near_the_average_name():
     cal = pd.bdate_range("2021-01-01", periods=60)
     L = pd.DataFrame({f"N{i}": 1.001 ** np.arange(60) for i in range(50)}, cal)
-    f = l.luck(L, {cal[0]: list(L.columns), cal[30]: list(L.columns)}, 0.1, 20)
+    pool = list(L.columns)
+    f = l.luck(L.assign(QQQ=1.0), {cal[0]: pool, cal[30]: pool}, 0.1, 20)
     assert np.all(f < 1.001 ** 58) and np.all(f > 0.99 * 1.001 ** 58)
+
+
+def test_random_accounts_park_waiting_money_like_the_tested_one():
+    cal = pd.bdate_range("2021-01-01", periods=12)
+    L = pd.DataFrame({f"N{i:02d}": 1.0 for i in range(23)}, cal).assign(QQQ=2.0 ** np.arange(12))
+    L.loc[cal[2]:, "N00"] = 9.0                                                              # sold far above one new name's limit
+    pools = {cal[0]: list(L.columns[:20]), cal[3]: list(L.columns[1:21]), cal[6]: list(L.columns[2:22])}
+    nav, log = l.account(L, pools, {}, keep=20)
+    assert log["log"][1][1]["QQQ"] > 0.1 and log["sold"] == 2
+    assert np.allclose(l.luck(L, pools, 0.0, 3), nav.iloc[-1])                                # no choice left: the same account
 
 
 if __name__ == "__main__":
