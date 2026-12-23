@@ -13478,3 +13478,17 @@ Registered in `research/qqq_core/prereg/EXPOSURE_V2.md`, result in
   exposure rule with a fixed mix of the same average exposure.
 - FRED/OECD share prices are monthly averages. Skip one month between decision and
   return, or averaging creates a false trend profit.
+
+## 2026-12-23 - Analyst changes and concentrated managers' holdings did not pass as stock signals
+
+Registered in `research/qqq_core/prereg/ANALYST_V1.md` and `INSTITUTIONS_V1.md`, result in
+`research/qqq_core/results/STOCK_SIGNALS_2_RESULT.md`. Target stays QQQ 100%.
+
+- Point-in-time Russell 1000, 2016-02..2026-10, top minus bottom fifth after removing past
+  returns and sector: analyst rating/target changes t -0.38 (FAIL), 13F holdings of managers
+  with 10-100 positions t 1.68 (WATCH, 2.24 required because two families were tested).
+- The 13F spread came from the bottom fifth. The top fifth beat the average by 0.3% a year,
+  below the cost of replacing about 29% of it each month. Report the long side separately
+  before planning a long-only book around a long-short result.
+- Yahoo rating history has no delisted tickers. These are rating and target changes, not
+  estimate revisions.
