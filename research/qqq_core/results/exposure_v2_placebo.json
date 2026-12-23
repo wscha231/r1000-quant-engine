@@ -1,0 +1,10 @@
+{
+ "commit": "7ed8df3d95b0ac369078aaa7ae863dd5903dfc5f",
+ "distinct_shifts_possible": 345,
+ "ok": true,
+ "share_all_gates": 0.0,
+ "share_foreign_t_at_least_2": 0.021,
+ "shifts": 1000,
+ "t_mean": -0.26344716940557716,
+ "t_sd": 1.1366462745342665
+}
