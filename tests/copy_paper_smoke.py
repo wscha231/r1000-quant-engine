@@ -199,6 +199,28 @@ class Account(unittest.TestCase):
         self.assertAlmostEqual(x["revision"], before * 0.2)
         self.assertEqual(sum("revised" in y for y in n), 1)
 
+    def test_a_gap_filled_after_the_next_session_changes_nothing(self):
+        whole = table({"2026-01-14": 1.2, "2026-01-15": 1.1})
+        with_gap = {"AAA": table(), "BBB": whole.drop(T("2026-01-14"))}
+        lines = run(with_gap, BOOK, at("2026-01-16", "05:30"))
+        self.assertEqual(lines[-1]["session"], "2026-01-15")                              # its move already spans the gap
+        n = run({"AAA": table(), "BBB": whole}, BOOK, at("2026-01-20"), lines)
+        never = run({"AAA": table(), "BBB": whole}, BOOK, at("2026-01-20"))
+        self.assertAlmostEqual(n[-1]["equity"], lines[-1]["equity"])
+        self.assertAlmostEqual(n[-1]["equity"], never[-1]["equity"])
+
+    def test_a_late_dividend_is_worth_what_it_grew_to_and_stops_at_a_sale(self):
+        books = {**BOOK, "q1": ("2026-02-10", "2026-02-20", {"BBB": (100, 1)})}
+        moves = {"2026-01-20": 1.1, "2026-03-04": 1.5}                                     # AAA is sold on 2026-03-02
+        lines = run({"AAA": table(moves), "BBB": table()}, books, at("2026-01-22"))
+        n = run({"AAA": table({**moves, "2026-01-14": 1.01}), "BBB": table()}, books, at("2026-01-23"), lines)
+        start = lines[1]["holdings"]["AAA"]
+        self.assertAlmostEqual(n[-1]["revision"], start * 1.1 * 0.01)
+        sold = run({"AAA": table(moves), "BBB": table()}, books, at("2026-03-05"))
+        m = run({"AAA": table({"2026-01-20": 1.1, "2026-02-26": 1.01, "2026-03-04": 1.5}), "BBB": table()}, books, at("2026-03-06"), sold)
+        held = next(x for x in sold if x["session"] == "2026-02-25")["holdings"]["AAA"]
+        self.assertAlmostEqual(m[-1]["revision"], held * 0.01)                            # nothing from the days after the sale
+
     def test_late_dividend_is_credited_once_and_reaches_the_index(self):
         without = {"AAA": table(), "BBB": table()}
         full = {"AAA": table({"2026-01-14": 1.01}), "BBB": table(), "QQQ": table({"2026-01-14": 1.002})}
@@ -255,6 +277,20 @@ class Report(unittest.TestCase):
             self.assertIn(text, html)
         self.assertIn("늦어", report.watched(lines, "2026-02-27"))
         self.assertEqual(report.watched([], "2026-01-30"), "")
+
+
+    def test_an_unreadable_copy_ledger_leaves_the_qqq_report_alone(self):
+        folder = Path(tempfile.mkdtemp())
+        decision = {"signal": "2026-01-30", "target": {"QQQ": 1.0}}
+        lines = [{"session": f"{d:%Y-%m-%d}", "month_end": True, "equity": 100_000.0, "qqq_index": 1.0, "decision": decision if i == 0 else None}
+                 for i, d in enumerate(pd.bdate_range("2026-01-30", "2026-02-03"))]
+        for k, text in enumerate(('{"session": "2026-01', '{"session": "2026-01-30"}\n', "[1]\n", "\xff\xfe")):
+            (folder / "copy.jsonl").write_bytes(text.encode("latin-1"))
+            with mock.patch.object(core, "load", lambda path: lines), contextlib.redirect_stdout(io.StringIO()):
+                self.assertEqual(report.main(["--ledger", "x", "--out", str(folder / str(k)), "--copy", str(folder / "copy.jsonl")]), 0)
+            html = next((folder / str(k)).glob("*.html")).read_text(encoding="utf-8")
+            self.assertIn("목표 비중", html)
+            self.assertIn("관찰 계좌의 기록을 읽지 못했습니다", html)
 
 
 class Workflow(unittest.TestCase):

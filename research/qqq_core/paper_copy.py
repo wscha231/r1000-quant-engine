@@ -203,14 +203,23 @@ def revisions(lines: list[dict], mk: Market) -> dict[str, dict[str, float]]:
 
 
 def corrected(lines: list[dict], revised: dict) -> tuple[float, float]:
-    """Dollars the corrections are worth to the account, and the factor for the QQQ index."""
-    known, held = recorded(lines), {b["session"]: a["holdings"] for a, b in zip(lines, lines[1:])}
-    money, index = 0.0, 1.0
-    for d, v in revised.items():
-        for t, r in v.items():
-            money += held[d].get(t, 0.0) * (r - known[(d, t)])
-            index *= r / known[(d, t)] if t == "QQQ" else 1.0
-    return money, index
+    """Dollars the corrections are worth to the account, and the factor for the QQQ index.
+
+    Between two trades a position grows by the product of its moves. A close that arrives late changes the move of its own
+    session and the opposite way that of the next one, so whole stretches are compared, not single sessions.
+    """
+    old = recorded(lines)
+    new = old | {(d, t): r for d, v in revised.items() for t, r in v.items()}
+    money, index, start, grown = 0.0, 1.0, {}, {}
+    settle = lambda: sum(start[t] * (b - a) for t, (a, b) in grown.items())  # noqa: E731
+    for x in lines[1:]:
+        d = x["session"]
+        grown = {t: (a * old[(d, t)], b * new[(d, t)]) for t, (a, b) in grown.items()}
+        index *= new[(d, "QQQ")] / old[(d, "QQQ")]
+        if "signal" in x:      # traded at this close, after the day's move
+            money += settle()
+            start, grown = x["holdings"], {t: (1.0, 1.0) for t in x["holdings"]}
+    return money + settle(), index
 
 
 def step(prev: dict, day: pd.Timestamp, mk: Market, money: float, index: float, revised: dict) -> dict:

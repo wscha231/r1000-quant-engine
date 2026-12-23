@@ -79,8 +79,18 @@ def watched(lines: list[dict], signal: str) -> str:
         "관찰용이라 목표 비중에는 넣지 않았습니다.</p>")
 
 
+def watched_file(path: Path | None, signal: str) -> str:
+    """The watched account from its ledger. It is optional: a ledger that cannot be read must not stop the QQQ report."""
+    if not path or not path.exists():
+        return ""
+    try:
+        return watched([json.loads(x) for x in path.read_text(encoding="utf-8").splitlines()], signal)
+    except (ValueError, KeyError, TypeError, IndexError, AttributeError):
+        return "<h2>관찰만 하는 듀케인 따라 사기 계좌</h2><p>관찰 계좌의 기록을 읽지 못했습니다. QQQ 계좌와 목표 비중에는 영향이 없습니다.</p>"
+
+
 def build(month: str, target: dict, previous: dict, lines: list[dict], signal: str, stocks: list[dict] | None,
-          state: list[list[str]], decide: list[str] = (), copy: list[dict] = ()) -> str:
+          state: list[list[str]], decide: list[str] = (), copy: str = "") -> str:
     names = sorted(set(target) | set(previous), key=lambda t: -target.get(t, 0))
     rows = [[t, f"{previous.get(t, 0):.0%}", f"{target.get(t, 0):.0%}",
              "그대로" if target.get(t, 0) == previous.get(t, 0) else
@@ -101,7 +111,7 @@ def build(month: str, target: dict, previous: dict, lines: list[dict], signal: s
         + (f"바꿀 종목은 {escape(', '.join(changed))}입니다." if changed else "이번 달에 바꿀 종목은 없습니다.") + "</b></p>",
         f"<p>{escape(signal)} 종가까지의 자료로 정했습니다. 주문은 직접 하시면 됩니다.</p>",
         "<h2>목표 비중</h2>", table(["종목", "지난달", "이번 달", "할 일"], rows),
-        "<h2>성과</h2>", performance(lines), watched(list(copy), signal), seen,
+        "<h2>성과</h2>", performance(lines), copy, seen,
         "<h2>자료 상태</h2>", table(["자료", "마지막 날짜", "상태"], state),
         "<h2>결정할 일</h2>", "<ul>" + "".join(f"<li>{escape(t)}</li>" for t in todo) + "</ul>" if todo else "<p>없습니다.</p>",
         "</body></html>"])
@@ -141,10 +151,9 @@ def main(argv: list[str] | None = None) -> int:
     month, target, previous, signal = new
     listing = a.vault.read_text(encoding="utf-8").splitlines() if a.vault and a.vault.exists() else None
     state = data_state(listing, read(a.stocks_run), pd.Timestamp.now(tz="UTC").date())
-    copy = [json.loads(x) for x in a.copy.read_text(encoding="utf-8").splitlines()] if a.copy and a.copy.exists() else []
     a.out.mkdir(parents=True, exist_ok=True)
     (a.out / f"월간보고서_{month}.html").write_text(
-        build(month, target, previous, lines, signal, read(a.stocks), state, copy=copy), encoding="utf-8")
+        build(month, target, previous, lines, signal, read(a.stocks), state, copy=watched_file(a.copy, signal)), encoding="utf-8")
     print(f"[report] {month} written")
     return 0
 
