@@ -13519,3 +13519,41 @@ Registered in `research/qqq_core/prereg/MASTERS_V1.md`, result in
   purchase price, not from the same monthly returns.
 - Run the whole program on random prices before registering. That found a crash in the last
   month of the reference section without showing any result.
+
+## 2026-12-24 - Ten-year accounts of the Buffett and Druckenmiller parts
+
+Registered in `research/qqq_core/prereg/MASTERS_ACCOUNT_V1.md`, result in
+`research/qqq_core/results/MASTERS_ACCOUNT_V1_RESULT.md`. A description, not a pass test. Target
+stays QQQ 100%.
+
+- 2016-03-01..2026-12-18 after 25bp per side: QQQ 19.6% a year, the combined rule 16.5%, twenty
+  quality stocks 16.7%, rate-based exposure 19.1%, copying Duquesne's 13F 24.2% (t 1.11; 1.3
+  points a year and t 0.31 without 2024).
+- Five random stocks per slot returned 11.7% a year and only 0.2% of 1,000 draws beat QQQ. Show
+  this next to any concentrated stock account: beating random picks is not beating QQQ.
+- A price store built from index members can keep only the small holdings that grew later. Repeat
+  a holdings copy with members of that date only (here 24.6%, so it did not matter).
+- The same store also leaves out holdings that never entered the index. With 93% of the reported
+  value priced (SEC fails files for tickers, Yahoo for prices) the Duquesne copy fell to 22.1% a
+  year, t 0.70, and nothing above QQQ without 2024. Do not quote a copy that prices 70% of a filing.
+- FRED/OECD US three-month rates have no 2020-04 value. Treat an unknown signal as the neutral
+  weight, and look for NaN in a random-price run before the real one.
+
+## 2026-12-24 - Early-leader model failed its sealed 2021-2026 period
+
+Registered in `research/qqq_core/prereg/LEADERS_V1.md`, result in
+`research/qqq_core/results/LEADERS_V1_RESULT.md`. Target stays QQQ 100%.
+
+- Method built on data cut at 2020-12-31, weights re-learnt yearly from finished one-year outcomes.
+  Development 2016-2020: 37.9% a year against 26.3% for QQQ. Sealed 2021-2026: 5.5% against 14.7%,
+  t -0.62, drawdown -55%, better than only 8% of random twenty-stock accounts.
+- Learning "ends in the top tenth" selects volatility. The best hundred names became leaders 1.5
+  times as often as others, and bottom-tenth stocks 2.3 times as often. Learn an average return or
+  count losers too, and look at both tails before registering.
+- A fixed quality, growth, margin and off-the-low score that beat QQQ in 2016-2020 had no edge on
+  about 800 large stocks of 2011-2015 (t -0.2). Test on an earlier period before spending a sealed one.
+- One year (2020) made most of the development gain. Report excess return by year when choosing.
+- Do not re-test a changed target or feature list on 2021-2026; that period has been read.
+- Review after the run found capital spending used before it was public in 0.6% of quarters and random
+  accounts holding cash where the tested one holds QQQ. The corrected run keeps the verdict. A missing
+  value filled with zero still needs the date of the value when it does exist.
