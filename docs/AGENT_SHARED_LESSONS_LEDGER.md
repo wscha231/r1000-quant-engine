@@ -13573,3 +13573,25 @@ Registered in `research/qqq_core/prereg/LEADERS_V1.md`, result in
 - Review after the run found capital spending used before it was public in 0.6% of quarters and random
   accounts holding cash where the tested one holds QQQ. The corrected run keeps the verdict. A missing
   value filled with zero still needs the date of the value when it does exist.
+
+## 2026-12-24 - Proven concentrated managers' largest positions failed the sealed 2021-2026 period
+
+Registered in `research/qqq_core/prereg/CONCENTRATION_V1.md`, result in
+`research/qqq_core/results/CONCENTRATION_V1_RESULT.md`. Target stays QQQ 100%.
+
+- Every quarter, the ten 13F filers of 5-30 stocks with the best 36-month copy record against QQQ;
+  equal money in each one's largest position. Development 2016-2020: 33.6% a year against 26.8%.
+  Sealed 2021-01 to 2026-11: -2.3% against 14.0%, t -1.60, drawdown -55%, better than 1.8% of
+  accounts that copy ten random managers. (First run, before the erratum: -3.1%, also a fail.)
+- The record-to-next-month rank correlation was +0.09 (t 3.6) before 2021 and -0.04 (t -1.4) after.
+  Persistence measured inside one growth-stock era is not skill. The chosen names had already
+  risen about sixfold in three years.
+- Fewer names alone only widen outcomes. Ten random large stocks beat QQQ in 2% of draws over
+  2016-2026, and need a real edge of 6-10 points a year per pick for better than even odds.
+- SEC fails files carry raw prices. A split shows up as a price move that offsets the median change
+  in holders' share counts; use the same set of holders when recomputing, or a few splits differ.
+- Do not re-test other manager counts, record lengths or position counts on 2021-2026.
+- Review after the run found three departures from the registered rules: a filing that does not count
+  must still end the older portfolio, a share "of the reported value" must use reported values, and a
+  random account must draw from everyone who could be chosen. The separate recomputation had matched
+  to 5e-16 because it shared the first two misreadings. Recompute from the registration, not the code.
