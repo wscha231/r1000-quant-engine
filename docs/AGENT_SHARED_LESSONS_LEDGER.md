@@ -13632,3 +13632,20 @@ Registered in `research/qqq_core/prereg/AI_PICKS_V1.md`. Forward only, no result
   Count the blanks before using a table.
 - To grade scores apart from industry and market bets, take industry and beta out of both the score and
   the return. Taking them out of the return alone dilutes the result.
+
+## 2026-12-24 - Rehearsals of the AI reading files found silent gaps
+
+Fixed in `research/qqq_core/ai_picks.py` before the first scores are sealed. Target stays QQQ 100%.
+
+- Two rehearsals ran to the end and every gap count of the build was zero, yet their readers reported pages
+  with holes. Count what a page should hold (quarters, figures of the outlook), not only whether it exists.
+- Rules that drop boilerplate also dropped content: releases laid out in tables lost their prose, guidance tables
+  lost their figures because only the heading names the outlook, and a defined term such as (the "Company")
+  made a paragraph look like a quotation. Compare what a filter drops with what it keeps on all companies,
+  then try it on a quarter that was not used to write it.
+- A company with a new SEC number has no history there. The SEC's frames list finds the old number: the
+  registrant with the same net income in the same quarters. One equal quarter is often chance (61 values above
+  $100 million were shared by several registrants in one quarter), so require two or more and no difference.
+- A new number without tagged data answers 404. That must blank one page, not stop the month.
+- Threaded yfinance downloads can lose a ticker to a locked cache. Ask once more without threads for what is
+  missing; filling the gap with the next company had hidden the loss.
