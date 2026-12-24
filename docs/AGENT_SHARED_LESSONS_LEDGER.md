@@ -13613,6 +13613,26 @@ Registered in `research/qqq_core/prereg/QLD_STOCKS_V1.md`, result in
   month, while the rule resets at quarter-ends. The recomputation had averaged them too. The erratum was
   committed first; the corrected run (z 0.98 to 0.99) is still a fail.
 
+## 2026-12-24 - Building the monthly reading files for AI stock picks
+
+Registered in `research/qqq_core/prereg/AI_PICKS_V1.md`. Forward only, no result yet. Target stays QQQ 100%.
+
+- A language model has already read about past prices and news, so a backtest of its picks partly measures
+  memory. Seal the scores first and grade only the returns that come later.
+- SEC companyfacts hide common lines. 77 of the 200 largest companies use neither `LongTermDebt` tag, some
+  tag no operating or pre-tax profit, and ten had no tagged numbers yet for a quarter already reported.
+  Take the largest tag that is up to date, derive the missing line, and say on the page where numbers stop.
+- Quarterly EPS mixes share counts from before and after a split. Leave it out or restate it.
+- Weighted-average share counts are averages, not flows: a fourth quarter is not the year minus nine months.
+  Subtracting them left 171 of 193 companies without a usable change in share count after an annual report.
+  Weight by days, and drop the quarter when a split lies between the two filings (review of PR #955).
+- A file's modification time comes from whoever uploaded it. Use the time Drive created the file
+  (`rclone --drive-use-created-date`) to decide when scores became available.
+- Yahoo showed no last close for about a third of names around 04:00 UTC and had them again by 07:30.
+  Count the blanks before using a table.
+- To grade scores apart from industry and market bets, take industry and beta out of both the score and
+  the return. Taking them out of the return alone dilutes the result.
+
 ## 2026-12-24 - Yahoo leaves last closes blank at night; Alpaca's closes are the same
 
 - About a third of the stocks had no close for the last session at 04:00 UTC on 2026-12-24. The stock Paper accounts

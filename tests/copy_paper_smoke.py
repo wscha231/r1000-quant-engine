@@ -347,11 +347,16 @@ class Fallback(unittest.TestCase):
 
 
 class Workflow(unittest.TestCase):
+    def test_only_the_watched_accounts_get_the_alpaca_key(self):
+        text = (ROOT / ".github" / "workflows" / "core_paper_daily.yml").read_text(encoding="utf-8")
+        steps = {s.split("\n")[0]: s for s in text.split("      - name: ")[1:]}
+        self.assertEqual([n for n, s in steps.items() if "secrets.ALPACA" in s], ["Record the watched copy account", "Record the watched account of AI picks"])
+
     def test_a_failure_leaves_the_qqq_account_and_the_report_alone(self):
         text = (ROOT / ".github" / "workflows" / "core_paper_daily.yml").read_text(encoding="utf-8")
         steps = {re.match(r"(.*)", s)[1]: s for s in text.split("      - name: ")[1:]}
         names = list(steps)
-        watched, last = "Record the watched copy account", "Fail if the watched account failed"
+        watched, last = "Record the watched copy account", "Fail if a watched account failed"
         self.assertIn("continue-on-error: true", steps[watched])
         self.assertLess(names.index("Save the ledger"), names.index(watched))
         self.assertLess(names.index(watched), names.index("Store the monthly report as a Google document"))
