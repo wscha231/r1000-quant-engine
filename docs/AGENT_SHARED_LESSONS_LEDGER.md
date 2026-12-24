@@ -13620,8 +13620,10 @@ Registered in `research/qqq_core/prereg/QLD_STOCKS_V1.md`, result in
   recorded nothing), and the first run of the Duquesne account could not open it (run 51498290570).
 - Alpaca's free plan serves the consolidated tape 15 minutes late. Its archived daily closes of 24 stocks equal Yahoo's
   to half a cent on 99.98% of 16,752 days from 2024-01 to 2026-10; the largest difference is 0.09%.
-- `data_system/collectors/alpaca_closes.py` fills only such blanks, after the last five closes agree. Its return from
-  `adjustment=all` on an ex-dividend day has not been seen live yet: compare the count `ex_dividend` in the first logs
+- `data_system/collectors/alpaca_closes.py` fills only such blanks, after the last five closes agree. Its dividend
+  comes from `adjustment=dividend` and has not been seen live yet: compare the count `ex_dividend` in the first logs
   with the dividends Yahoo shows for that day.
+- A stock split of eleven for ten looks like a dividend of 9% when raw prices are compared with fully adjusted ones.
+  Compare dividend-only with full adjustment: any difference is a split or a spin-off (review of PR #956).
 - A daily ledger that credits dividends from the change of adjusted against plain closes needs both from the same source
   on ordinary days, or rounding creates small false dividends.

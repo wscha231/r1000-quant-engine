@@ -330,6 +330,15 @@ class Fallback(unittest.TestCase):
         held = by_day(lines)["2026-01-06"]["holdings"]
         self.assertAlmostEqual(new[0]["equity"], lines[-1]["cash"] + held["AAA"] * (1.025 * 1.01 - 0.005) + held["BBB"])
 
+    def test_an_event_that_yahoo_names_without_a_close_is_seen(self):
+        x = table().loc[:self.BLANK]
+        x.loc[self.BLANK, ["Close", "Adj Close", "Stock Splits"]] = float("nan"), float("nan"), 2.0
+        mk, seen = FakeMarket({"AAA": x}), []
+        mk.last = self.BLANK
+        with mock.patch.object(copy.alpaca_closes, "fill", lambda tables, day: seen.append(tables["AAA"].at[day, "Stock Splits"]) or {"wait": 1}):
+            self.assertFalse(mk.has("AAA", self.BLANK))
+        self.assertEqual((seen, mk.lent), ([2.0], 0))
+
     def test_without_alpaca_the_session_waits_and_it_is_asked_once(self):
         mk, patch = self.market(self.BLANK, lends=False)
         with patch:

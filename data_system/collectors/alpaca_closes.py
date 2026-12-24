@@ -2,7 +2,8 @@
 
 Yahoo leaves the newest close of many stocks blank for some hours at night, and sometimes for a day. Alpaca serves the
 same consolidated closes: of 16,752 closes of 24 stocks from 2024-01 to 2026-10, 99.98% equal Yahoo's to half a cent and
-the largest difference is 0.09%. A stock is filled only if its last closes agree, and never on the day of a split.
+the largest difference is 0.09%. A stock is filled only if its last closes agree, and never on the day of a split or a
+spin-off, which Alpaca shows by adjusting prices for everything differently than for dividends alone.
 Yahoo's own value takes the place of a filled one at the next refresh.
 
 Needs ALPACA_API_KEY and ALPACA_API_SECRET. Without them, or when Alpaca fails, blank closes wait for Yahoo.
@@ -24,7 +25,7 @@ SYMBOL = re.compile(r"[A-Z]{1,5}(-[A-Z])?")      # one symbol Alpaca does not kn
 BATCH = 100                                      # symbols per request; the free plan allows 200 requests a minute
 OVERLAP, AGREE = 5, 0.002                        # closes compared before one is used, and how close they must be
 LONGEST = pd.Timedelta(days=10)                  # a longer gap is not a late close
-NOISE, SPLIT = 1e-4, 0.15                        # total return against price move: rounding below, a split or spin-off above
+CENT, LARGE = 0.0099, 0.15                       # a difference below a cent is rounding; a dividend above this share of the price waits
 
 
 def priced(x: pd.DataFrame) -> pd.Index:
@@ -48,25 +49,29 @@ def bars(session: requests.Session, tickers: list[str], start: pd.Timestamp, day
     return out
 
 
-def extended(x: pd.DataFrame, raw: pd.DataFrame, total: pd.DataFrame, day: pd.Timestamp) -> tuple[pd.DataFrame, str]:
-    """The table with its missing sessions up to `day`, and what happened. `raw`: prices as traded; `total`: adjusted for dividends and splits."""
-    prev = priced(x)[-1]
-    both = priced(x).intersection(raw.index).intersection(total.index)[-OVERLAP:]
+def extended(x: pd.DataFrame, raw: pd.DataFrame, paid: pd.DataFrame, total: pd.DataFrame, day: pd.Timestamp) -> tuple[pd.DataFrame, str]:
+    """The table with its missing sessions up to `day`, and what happened.
+
+    `raw`: prices as traded; `paid`: adjusted for cash dividends; `total`: also for splits and spin-offs.
+    """
+    prev, known = priced(x)[-1], raw.index.intersection(paid.index).intersection(total.index)
+    both = priced(x).intersection(known)[-OVERLAP:]
     if len(both) < OVERLAP or both[-1] != prev or (raw.loc[both, "c"] / x.loc[both, "Close"] - 1).abs().max() > AGREE:
         return x, "disagree"
-    out, scale, how = x.copy(), x.at[prev, "Close"] / raw.at[prev, "c"], "no_bar"
-    for d in raw.index[(raw.index > prev) & (raw.index <= day)].intersection(total.index):
-        move = raw.at[d, "c"] / raw.at[prev, "c"]
-        paid = total.at[d, "c"] / total.at[prev, "c"] / move        # above 1 on an ex-dividend day
-        paid = paid if abs(paid - 1) > NOISE else 1.0
-        shown = x.loc[d].reindex(["Dividends", "Stock Splits"]).fillna(0).gt(0).any() if d in x.index else False
-        if abs(paid - 1) > SPLIT or (shown and paid == 1):          # a split, or an event that only Yahoo knows of so far
+    out, how = x.copy(), "no_bar"
+    for d in known[(known > prev) & (known <= day)]:
+        bar, was = raw.loc[d], raw.at[prev, "c"]
+        left, whole = (y.at[prev, "c"] / y.at[d, "c"] * bar["c"] for y in (paid, total))      # the last close less the dividend; less any event
+        cash = was - left
+        told = {k: x.at[d, k] if d in x.index and k in x and x.at[d, k] > 0 else 0.0 for k in ("Dividends", "Stock Splits")}
+        if (abs(left - whole) > CENT or told["Stock Splits"]                    # a split or a spin-off
+                or not -CENT < cash < LARGE * was or (told["Dividends"] and abs(told["Dividends"] - cash) > CENT)):
             return x, "wait"
-        row = {k: raw.at[d, v] * scale for k, v in {"Open": "o", "High": "h", "Low": "l", "Close": "c"}.items()} | {
-            "Adj Close": out.at[prev, "Adj Close"] * move * paid, "Volume": raw.at[d, "v"], "Stock Splits": 0.0,
-            "Dividends": out.at[prev, "Close"] * (1 - 1 / paid)}
+        cash = cash if cash > CENT else 0.0
+        row = {k: bar[v] for k, v in {"Open": "o", "High": "h", "Low": "l", "Close": "c", "Volume": "v"}.items()} | {
+            "Adj Close": out.at[prev, "Adj Close"] * bar["c"] / (out.at[prev, "Close"] - cash), "Dividends": cash, "Stock Splits": 0.0}
         out.loc[d, out.columns] = [row.get(c, np.nan) for c in out.columns]
-        how = ("ex_dividend" if paid != 1 else "filled") if d == day else "no_bar"
+        how = "no_bar" if d != day else "ex_dividend" if cash else "filled"
         prev = d
     return out.sort_index(), how
 
@@ -84,12 +89,11 @@ def fill(tables: dict[str, pd.DataFrame], day: pd.Timestamp) -> Counter | None:
         for i in range(0, len(late), BATCH):
             names = late[i:i + BATCH]
             start = min(last[t] for t in names) - pd.Timedelta(days=12)        # five sessions, also around holidays
-            raw, total = (bars(session, names, start, day, a) for a in ("raw", "all"))
+            found = [bars(session, names, start, day, a) for a in ("raw", "dividend", "all")]
             for t in names:
-                if t in raw and t in total:
-                    tables[t], how = extended(tables[t], raw[t], total[t], day)
-                else:
-                    how = "no_bar"
+                how = "no_bar"
+                if all(t in y for y in found):
+                    tables[t], how = extended(tables[t], *(y[t] for y in found), day)
                 count[how] += 1
     except Exception as exc:      # noqa: BLE001 - the message holds the address with its symbols; the type is enough
         print(f"::warning::Alpaca cannot be used ({type(exc).__name__}); blank closes wait for Yahoo")

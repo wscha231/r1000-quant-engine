@@ -112,12 +112,12 @@ class Market:
         if ticker not in self.kept:
             x = self.fetch(ticker)
             if len(x):
+                one, got = {ticker: x.set_axis(pd.DatetimeIndex(x.index).tz_localize(None).normalize())}, None
+                if self.alpaca:
+                    got = alpaca_closes.fill(one, self.last)
+                    self.alpaca = got is not None       # after a failure it is not asked again in this run
+                x = one[ticker]
                 x = x[x["Close"].notna() & x["Adj Close"].notna()].copy()
-                x.index = pd.DatetimeIndex(x.index).tz_localize(None).normalize()
-            if len(x) and self.alpaca:
-                one = {ticker: x}
-                got = alpaca_closes.fill(one, self.last)
-                self.alpaca, x = got is not None, one[ticker]       # after a failure it is not asked again in this run
                 self.lent += self.last in x.index and bool(got)
             self.kept[ticker] = x
         return self.kept[ticker]

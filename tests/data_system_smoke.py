@@ -177,8 +177,8 @@ def _yahoo(blank: int = 1, adj: float = 0.9) -> pd.DataFrame:
     return x
 
 
-def _fill(tables: dict, closes: dict, total: dict | None = None, day: pd.Timestamp = DAY, page=None, keys=("k", "s")):
-    """alpaca_closes.fill with a stand-in for the service: `closes` by Alpaca symbol, `total` the dividend-adjusted ones."""
+def _fill(tables: dict, closes: dict, paid: dict | None = None, total: dict | None = None, day: pd.Timestamp = DAY, page=None, keys=("k", "s")):
+    """alpaca_closes.fill with a stand-in for the service: `closes` by Alpaca symbol, `paid` adjusted for dividends, `total` for splits too."""
     import contextlib
     import io
     import os
@@ -191,7 +191,7 @@ def _fill(tables: dict, closes: dict, total: dict | None = None, day: pd.Timesta
         asked.append(params)
         if page is Exception:
             raise RuntimeError(f"GET failed: {url}?symbols={params['symbols']}")
-        source = closes if params["adjustment"] == "raw" else {**closes, **(total or {})}
+        source = {"raw": closes, "dividend": {**closes, **(paid or {})}, "all": {**closes, **(paid or {}), **(total or {})}}[params["adjustment"]]
         bars = {s: [{"t": f"{d:%Y-%m-%d}T05:00:00Z", "o": c, "h": c, "l": c, "c": c, "v": 5} for d, c in source[s].items()]
                 for s in params["symbols"].split(",") if s in source}
         return mock.Mock(json=lambda: {"bars": bars, "next_page_token": page})
@@ -205,7 +205,7 @@ def test_a_blank_last_close_comes_from_alpaca() -> None:
     tables = {"AAA": _yahoo(), "BRK-B": _yahoo(2), "CCC": _yahoo(0), "^VIX": _yahoo(), "0700.HK": _yahoo()}
     count, asked, _ = _fill(tables, {"AAA": full, "BRK.B": full})
     assert count == {"filled": 2} and {a["symbols"] for a in asked} == {"AAA,BRK.B"}, (count, asked)
-    assert [a["adjustment"] for a in asked] == ["raw", "all"] and {a["feed"] for a in asked} == {"sip"}
+    assert [a["adjustment"] for a in asked] == ["raw", "dividend", "all"] and {a["feed"] for a in asked} == {"sip"}
     for t in ("AAA", "BRK-B", "CCC"):
         x = tables[t]
         assert np.allclose(x["Close"], full) and x["Volume"].notna().all() and x.index.equals(full.index)
@@ -220,24 +220,35 @@ def test_a_blank_last_close_comes_from_alpaca() -> None:
 def test_an_alpaca_close_on_an_ex_dividend_day_keeps_the_total_return() -> None:
     full = _yahoo(0)["Close"]                                    # 110 the day before, 111 on the day
     before = full.where(full.index == DAY, (full * (1 - 2.2 / 110)).round(2))
-    count, _, _ = _fill(tables := {"AAA": _yahoo()}, {"AAA": full}, {"AAA": before})
-    x = tables["AAA"]
-    assert count == {"ex_dividend": 1} and x.at[DAY, "Close"] == 111.0
-    assert abs(x["Adj Close"].iloc[-1] / x["Adj Close"].iloc[-2] - 111 / (110 - 2.2)) < 1e-4
-    assert abs(x.at[DAY, "Dividends"] - 2.2) < 0.01
+    for told in (0.0, 2.2):                                      # Yahoo may name the dividend before it has the close
+        table = _yahoo()
+        table.loc[DAY, "Dividends"] = told
+        count, _, _ = _fill(tables := {"AAA": table}, {"AAA": full}, {"AAA": before})
+        x = tables["AAA"]
+        assert count == {"ex_dividend": 1} and x.at[DAY, "Close"] == 111.0
+        assert abs(x["Adj Close"].iloc[-1] / x["Adj Close"].iloc[-2] - 111 / (110 - 2.2)) < 1e-9
+        assert abs(x.at[DAY, "Dividends"] - 2.2) < 1e-9
+    low = full / 7                                               # two blank days, the dividend on the second: adjusted prices are rounded to a cent
+    before = low.round(2).where(full.index == DAY, (low.round(2) * 0.9871).round(2))
+    x = _yahoo(2).assign(**{c: lambda t, c=c: t[c] / 7 for c in ("Open", "Close", "Adj Close")})
+    assert _fill(tables := {"AAA": x}, {"AAA": low.round(2)}, {"AAA": before})[0] == {"ex_dividend": 1}
+    assert tables["AAA"]["Dividends"].iloc[-2] == 0 < tables["AAA"]["Dividends"].iloc[-1]
 
 
 def test_an_alpaca_close_that_cannot_be_trusted_is_not_used() -> None:
     full = _yahoo(0)["Close"]
-    split = full.where(full.index < DAY, full / 2)               # two for one: the raw close halves, the adjusted one does not
-    known = _yahoo()
+    halved = full.where(full.index < DAY, full / 2)              # two for one: the raw close halves, the adjusted one does not
+    small = full.where(full.index < DAY, full / 1.1)             # eleven for ten looks like a dividend of 9%
+    known, named = _yahoo(), _yahoo()
     known.loc[DAY, "Dividends"] = 0.5                            # Yahoo names a dividend that Alpaca does not show yet
+    named.loc[DAY, "Stock Splits"] = 1.1
     other = full.where(full.index != full.index[-3], full * 1.004)
     short = full.drop(full.index[-2])                            # Alpaca lacks the last session that Yahoo has
-    for name, table, closes, total, how in (("split", _yahoo(), split, full / 2, "wait"), ("event", known, full, full, "wait"),
-                                            ("price", _yahoo(), other, other, "disagree"), ("gap", _yahoo(), short, short, "disagree"),
-                                            ("no bar", _yahoo(), full.iloc[:-1], full.iloc[:-1], "no_bar")):
-        count, _, _ = _fill(tables := {"AAA": table}, {"AAA": closes}, {"AAA": total})
+    for name, table, closes, total, how in (
+            ("split", _yahoo(), halved, full / 2, "wait"), ("small split", _yahoo(), small, full / 1.1, "wait"), ("named split", named, full, full, "wait"),
+            ("spin-off", _yahoo(), full, full.where(full.index == DAY, full * 0.97), "wait"), ("dividend", known, full, full, "wait"),
+            ("price", _yahoo(), other, other, "disagree"), ("gap", _yahoo(), short, short, "disagree"), ("no bar", _yahoo(), full.iloc[:-1], full.iloc[:-1], "no_bar")):
+        count, _, _ = _fill(tables := {"AAA": table}, {"AAA": closes}, None, {"AAA": total})
         assert count == {how: 1} and np.isnan(tables["AAA"].at[DAY, "Close"]), (name, count)
     assert _fill(tables := {"AAA": _yahoo()}, {})[0] == {"no_bar": 1} and np.isnan(tables["AAA"].at[DAY, "Close"])
     old = _yahoo().iloc[:-9]                                     # more than ten days: not a late close
