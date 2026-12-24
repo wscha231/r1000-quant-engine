@@ -159,6 +159,7 @@ jobs:
             [ "$gap" -gt "$days" ] && days="$gap"
           fi
           echo "refresh_days=$days" >> "$GITHUB_OUTPUT"
+          echo "latest=$latest" >> "$GITHUB_OUTPUT"
 
       - name: Restore the private price store and public overlay
         if: steps.hours.outputs.run == 'yes' && steps.probe.outputs.work == 'yes'
@@ -197,9 +198,12 @@ jobs:
         if: steps.hours.outputs.run == 'yes' && steps.probe.outputs.work == 'yes'
         env:
           REFRESH_DAYS: ${{ steps.probe.outputs.refresh_days }}
+          LATEST: ${{ steps.probe.outputs.latest }}
+          ALPACA_API_KEY: ${{ secrets.ALPACA_API_KEY }}
+          ALPACA_API_SECRET: ${{ secrets.ALPACA_API_SECRET }}
         run: |
           set -uo pipefail
-          python data_system/collectors/yahoo_prices.py --refresh-days "$REFRESH_DAYS" \
+          python data_system/collectors/yahoo_prices.py --refresh-days "$REFRESH_DAYS" ${LATEST:+--fill-through "$LATEST"} \
             || echo "::warning::some tickers kept their stored history (see log); paper.py checks coverage"
 
       - name: Verify tickers and sectors (weekly)

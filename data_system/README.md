@@ -34,6 +34,8 @@ N-PORT에는 분기말 평가액과 주식수가 있어 그날 가격을 역산�
 
 가격 갱신(`yahoo_prices.py`)은 최근 며칠만 다시 받아 이어 붙인다. 같은 날짜는 새로 받은 값이 우선하지만, 새 행에 가격(Close, Adj Close)이 비어 있으면 저장된 가격을 그대로 둔다. 그 사이 배당이나 분할이 생기면 Yahoo는 과거 수정주가 전체를 다시 계산하므로, 겹치는 날의 값이 달라지면 그 종목은 전체 기간을 다시 받는다. 그래야 이음매에 가짜 수익률이 생기지 않는다. 다시 받은 기록이 짧으면(시작이 늦거나, 끝이 이르거나, 거래일이 2% 넘게 빠지면) 기존 파일을 그대로 두고 `status.json`의 `refetch_rejected`에 사유를 남긴 뒤 실패(종료 코드 1)로 알린다.
 
+**빈 종가:** Yahoo는 밤사이 많은 종목의 마지막 종가를 몇 시간, 길면 하루까지 비워 둔다. `--fill-through <거래일>`을 주면 그 종가를 Alpaca(미국 전체 거래소 시세, 무료 요금제는 15분 늦음)에서 가져온다. 24종목의 2024-01~2026-10 종가 16,752개를 비교하면 99.98%가 0.5센트 안에서 같고, 가장 큰 차이는 0.09%다. 최근 다섯 종가가 두 곳에서 0.2% 안에서 같은 종목만 채우고, 분할이나 분사가 있는 날은 Yahoo를 기다린다. 배당이 있는 날은 Alpaca의 배당 금액을 쓰되, Yahoo가 적은 금액과 다르면 기다린다. 채운 값은 다음 갱신 때 Yahoo 값으로 바뀐다. 키(`ALPACA_API_KEY`, `ALPACA_API_SECRET`)가 없거나 Alpaca가 응답하지 않으면 예전처럼 Yahoo를 기다린다.
+
 ### 알려진 한계 (생존 편향)
 Yahoo는 상장폐지 종목 가격을 대부분 지운다(SIVB, FRC, ATVI, ABMD 등). 그래서 2019년 지수 비중의 약 9%, 2026년의 약 3%는 가격이 없다(`public/identifiers/quarterly_price_coverage.csv`). 가격이 남은 종목만의 지수 수익률은 IWB보다 연 약 0.6%p 높다(`research/clean_v2/surv.py`). 백테스트 결과에는 이 두 값을 함께 적는다. 완전히 없애려면 상장폐지 종목 가격을 유료로 구해야 한다(아래 6절).
 
@@ -48,6 +50,7 @@ data_system/
     sec_iwb_membership.py  SEC N-PORT → 편입 이력
     openfigi_cusip_map.py  CUSIP → 후보 티커
     yahoo_prices.py        일별 가격 (비공개 저장)
+    alpaca_closes.py       Yahoo가 비워 둔 마지막 종가를 Alpaca로 채움
     fred_macro.py          거시·금리 (공개/비공개 구분 저장)
     verify_identifiers.py  가격 대조로 티커 확정, 커버리지 계산
     sec_company_profile.py 티커 → SEC CIK·SIC·FF12 업종

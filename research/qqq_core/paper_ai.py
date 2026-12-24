@@ -135,13 +135,14 @@ def main(argv: list[str] | None = None) -> int:
     now = pd.Timestamp(datetime.now(timezone.utc))
     try:
         lines, files, new = core.load(a.ledger, RULES), score_files(a.scores), 0
-        for x in advance(lines, copy.Market(prices_from(lines, now)), files, now):      # saved one by one: a later stop keeps them
+        mk = copy.Market(prices_from(lines, now))
+        for x in advance(lines, mk, files, now):      # saved one by one: a later stop keeps them
             core.append(a.ledger, [x | {"recorded_at_utc": now.isoformat(timespec="seconds"), "code_sha": a.code_sha}])
             new += 1
         lines = core.load(a.ledger, RULES)
         corrs, state = standing(lines)
         print(f"[ai_paper] new_sessions={new} last={lines[-1]['session'] if lines else 'none'} sessions={len(lines)} score_files={len(files)} "
-              f"trades={sum('scores' in x for x in lines)} graded={len(corrs)} state={state}")
+              f"trades={sum('scores' in x for x in lines)} graded={len(corrs)} state={state} closes_from_alpaca={mk.lent}")
     except Blocked as exc:
         print(f"::error::[ai_paper] BLOCKED {exc}")
         return 2
