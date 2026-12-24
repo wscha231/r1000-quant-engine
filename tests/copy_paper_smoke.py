@@ -293,6 +293,50 @@ class Report(unittest.TestCase):
             self.assertIn("관찰 계좌의 기록을 읽지 못했습니다", html)
 
 
+class Fallback(unittest.TestCase):
+    """Alpaca's close stands in for a last close that Yahoo still leaves blank; tests/data_system_smoke.py checks which ones are accepted."""
+    BLANK, NEXT = T("2026-01-07"), T("2026-01-08")
+
+    def setUp(self):
+        self.start = run({"AAA": table(), "BBB": table()}, BOOK, at("2026-01-06"))      # both bought at this close
+
+    def market(self, upto, close=None, lends=True):
+        full = table({"2026-01-07": 1.02, "2026-01-08": 1.01})
+        mk = FakeMarket({"QQQ": table().loc[:upto], "AAA": full.loc[:upto].drop(self.BLANK) if upto == self.BLANK else full.loc[:upto],
+                         "BBB": table().loc[:upto]})
+        mk.last, self.asked = upto, []
+
+        def fill(tables, day):
+            (ticker, x), = tables.items()
+            self.asked.append(ticker)
+            if not lends:
+                return None
+            if day in x.index:
+                return {}
+            tables[ticker] = pd.concat([x, x.iloc[-1:].set_axis([day]).assign(**{"Close": close, "Adj Close": close})])
+            return {"filled": 1}
+        return mk, mock.patch.object(copy.alpaca_closes, "fill", fill)
+
+    def test_the_session_is_recorded_at_once_and_corrected_when_yahoo_differs(self):
+        mk, patch = self.market(self.BLANK, close=102.5)
+        with patch:
+            lines = self.start + list(copy.advance(self.start, mk, FakeSource(BOOK), at("2026-01-07")))
+        self.assertEqual((lines[-1]["session"], lines[-1]["ratio"]["AAA"], mk.lent), ("2026-01-07", 1.025, 1))
+        mk, patch = self.market(self.NEXT)
+        with patch:
+            new = list(copy.advance(lines, mk, FakeSource(BOOK), at("2026-01-08")))
+        self.assertEqual([x["session"] for x in new], ["2026-01-08"])
+        self.assertAlmostEqual(new[0]["revised"]["2026-01-07"]["AAA"], 1.02)
+        held = by_day(lines)["2026-01-06"]["holdings"]
+        self.assertAlmostEqual(new[0]["equity"], lines[-1]["cash"] + held["AAA"] * (1.025 * 1.01 - 0.005) + held["BBB"])
+
+    def test_without_alpaca_the_session_waits_and_it_is_asked_once(self):
+        mk, patch = self.market(self.BLANK, lends=False)
+        with patch:
+            self.assertEqual(list(copy.advance(self.start, mk, FakeSource(BOOK), at("2026-01-07"))), [])
+        self.assertEqual((len(self.asked), mk.lent), (1, 0))
+
+
 class Workflow(unittest.TestCase):
     def test_a_failure_leaves_the_qqq_account_and_the_report_alone(self):
         text = (ROOT / ".github" / "workflows" / "core_paper_daily.yml").read_text(encoding="utf-8")

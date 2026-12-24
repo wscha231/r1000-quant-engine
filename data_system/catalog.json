@@ -58,7 +58,7 @@
     {
       "id": "yahoo_prices_private",
       "what": "Daily OHLCV, dividends and splits for the R1000 universe (2018-12 onward) plus benchmarks: SPY, QQQ, RSP, IWB, sector ETFs, factor ETFs, HYG/LQD/IEF/TLT/SHY/BIL/TIP, GLD, UUP, ^VIX, ^VIX3M.",
-      "source": "Yahoo Finance via yfinance",
+      "source": "Yahoo Finance via yfinance; a last close that is still blank comes from Alpaca (SIP) until the next refresh",
       "license": "private research use only; not redistributable",
       "storage": "PRIVATE/prices_yahoo/<ticker>.parquet",
       "collector": "collectors/yahoo_prices.py",

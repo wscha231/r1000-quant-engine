@@ -135,6 +135,9 @@ jobs:
       - name: Record the watched copy account
         id: copy
         continue-on-error: true
+        env:
+          ALPACA_API_KEY: ${{ secrets.ALPACA_API_KEY }}
+          ALPACA_API_SECRET: ${{ secrets.ALPACA_API_SECRET }}
         run: |
           set +e -uo pipefail   # GitHub starts bash with -e, which would stop before the upload
           if grep -qx 'duquesne.jsonl' "$RUNNER_TEMP/core_ls.txt"; then
