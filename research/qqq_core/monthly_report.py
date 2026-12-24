@@ -3,7 +3,7 @@
 The report is named after the month the target applies to: the decision made at the last close of December is
 the January report. It holds target weights, not orders. Run:
     python research/qqq_core/monthly_report.py --ledger <qqq100.jsonl> --out <dir> \
-        [--copy <duquesne.jsonl>] [--stocks summary.json] [--stocks-run LAST_RUN.json] [--vault listing.txt]
+        [--copy <duquesne.jsonl>] [--ai <ai_picks.jsonl>] [--stocks summary.json] [--stocks-run LAST_RUN.json] [--vault listing.txt]
 """
 from __future__ import annotations
 
@@ -79,14 +79,50 @@ def watched(lines: list[dict], signal: str) -> str:
         "관찰용이라 목표 비중에는 넣지 않았습니다.</p>")
 
 
-def watched_file(path: Path | None, signal: str) -> str:
-    """The watched account from its ledger. It is optional: a ledger that cannot be read must not stop the QQQ report."""
+def picks(lines: list[dict], signal: str) -> str:
+    """The account that holds the AI's picks, as of the same month-end as the report; empty before it opens."""
+    from ai_picks import t_value
+    from paper_ai import standing
+    lines, head = [x for x in lines if x["session"] <= signal], "<h2>관찰만 하는 AI 종목 선별 계좌</h2>"
+    if not lines:
+        return ""
+    corrs, state = standing(lines)
+    if lines[-1]["session"] != signal and state != "fail":
+        return head + "<p>월말 기록이 늦어 이번 보고서에서는 성과를 뺐습니다.</p>"
+    trades = [x for x in lines if "scores" in x]
+    if not trades:
+        return head + "<p>계좌를 열었습니다. 다음 종가에 첫 종목을 담습니다.</p>"
+    now, before = trades[-1], set(trades[-2]["holdings"]) if len(trades) > 1 else set()
+    new, gone = sorted(set(now["holdings"]) - before), sorted(before - set(now["holdings"]))
+    moved = f" 새로 담은 종목은 {', '.join(new) or '없고'}, 뺀 종목은 {', '.join(gone) or '없습니다'}." if before else ""
+    graded = (f"채점은 {len(corrs)}번 했고, 점수 순위와 실제 수익 순위의 상관은 평균 {sum(corrs) / len(corrs):+.3f}입니다(0이면 실력 없음"
+              + (f", t값 {t_value(corrs):.1f}" if len(corrs) > 1 else "") + ").") if corrs else "첫 채점은 다음 점수로 바꾸는 날에 합니다."
+    readers = [x["scores"]["reader"] for x in trades]
+    if readers[-1] != readers[-2:][0]:
+        graded += f" 이번 점수부터 읽은 모델이 {readers[-2]}에서 {readers[-1]}로 바뀌었습니다."
+    result = {"running": "판정은 24번째와 36번째 채점 뒤에 합니다.", "pass": "등록한 기준을 통과했습니다.", "watch": "36번째 채점에서 관찰로 판정했습니다.",
+              "fail": f"등록한 기준에 미치지 못해 {lines[-1]['session']} 종가에 계좌를 멈췄습니다."}[state]
+    return head + performance([x | {"decision": x["month_end"]} for x in lines], "AI 종목 선별") + "".join(f"<p>{escape(p)}</p>" for p in (
+        f"{now['session']} 종가에 고른 {len(now['holdings'])}종목입니다: {', '.join(sorted(now['holdings']))}.{moved}",
+        f"{graded} {result}", "관찰용이라 목표 비중에는 넣지 않았습니다."))
+
+
+def optional(show, path: Path | None, signal: str, title: str) -> str:
+    """A watched account from its ledger. It is optional: a ledger that cannot be read must not stop the QQQ report."""
     if not path or not path.exists():
         return ""
     try:
-        return watched([json.loads(x) for x in path.read_text(encoding="utf-8").splitlines()], signal)
+        return show([json.loads(x) for x in path.read_text(encoding="utf-8").splitlines()], signal)
     except (ValueError, KeyError, TypeError, IndexError, AttributeError):
-        return "<h2>관찰만 하는 듀케인 따라 사기 계좌</h2><p>관찰 계좌의 기록을 읽지 못했습니다. QQQ 계좌와 목표 비중에는 영향이 없습니다.</p>"
+        return f"<h2>관찰만 하는 {title} 계좌</h2><p>관찰 계좌의 기록을 읽지 못했습니다. QQQ 계좌와 목표 비중에는 영향이 없습니다.</p>"
+
+
+def watched_file(path: Path | None, signal: str) -> str:
+    return optional(watched, path, signal, "듀케인 따라 사기")
+
+
+def picks_file(path: Path | None, signal: str) -> str:
+    return optional(picks, path, signal, "AI 종목 선별")
 
 
 def build(month: str, target: dict, previous: dict, lines: list[dict], signal: str, stocks: list[dict] | None,
@@ -138,6 +174,7 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--ledger", type=Path, required=True)
     ap.add_argument("--out", type=Path, required=True)
     ap.add_argument("--copy", type=Path)
+    ap.add_argument("--ai", type=Path)
     ap.add_argument("--stocks", type=Path)
     ap.add_argument("--stocks-run", type=Path)
     ap.add_argument("--vault", type=Path)
@@ -153,7 +190,8 @@ def main(argv: list[str] | None = None) -> int:
     state = data_state(listing, read(a.stocks_run), pd.Timestamp.now(tz="UTC").date())
     a.out.mkdir(parents=True, exist_ok=True)
     (a.out / f"월간보고서_{month}.html").write_text(
-        build(month, target, previous, lines, signal, read(a.stocks), state, copy=watched_file(a.copy, signal)), encoding="utf-8")
+        build(month, target, previous, lines, signal, read(a.stocks), state, copy=watched_file(a.copy, signal) + picks_file(a.ai, signal)),
+        encoding="utf-8")
     print(f"[report] {month} written")
     return 0
 
