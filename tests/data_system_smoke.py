@@ -166,6 +166,135 @@ def test_price_refresh_splice_keeps_stored_quote_over_blank_row() -> None:
     assert len(yahoo_prices.quoted(out)) == 11
 
 
+DAY = pd.Timestamp("2026-12-23")
+
+
+def _yahoo(blank: int = 1, adj: float = 0.9) -> pd.DataFrame:
+    """Twelve sessions up to DAY whose last `blank` rows have a date but no price, as Yahoo shows them at night."""
+    x = pd.DataFrame({"Close": [100.0 + k for k in range(12)]}, index=pd.bdate_range(end=DAY, periods=12))
+    x = x.assign(**{"Open": x.Close, "Adj Close": x.Close * adj, "Volume": 1000, "Dividends": 0.0, "Stock Splits": 0.0})
+    x.iloc[len(x) - blank:, x.columns.get_indexer(["Open", "Close", "Adj Close", "Volume"])] = np.nan
+    return x
+
+
+def _fill(tables: dict, closes: dict, paid: dict | None = None, total: dict | None = None, day: pd.Timestamp = DAY, page=None, keys=("k", "s")):
+    """alpaca_closes.fill with a stand-in for the service: `closes` by Alpaca symbol, `paid` adjusted for dividends, `total` for splits too."""
+    import contextlib
+    import io
+    import os
+    from unittest import mock
+
+    import alpaca_closes
+    asked, out = [], io.StringIO()
+
+    def get(session, url, *, params, **kwargs):
+        asked.append(params)
+        if page is Exception:
+            raise RuntimeError(f"GET failed: {url}?symbols={params['symbols']}")
+        source = {"raw": closes, "dividend": {**closes, **(paid or {})}, "all": {**closes, **(paid or {}), **(total or {})}}[params["adjustment"]]
+        bars = {s: [{"t": f"{d:%Y-%m-%d}T05:00:00Z", "o": c, "h": c, "l": c, "c": c, "v": 5} for d, c in source[s].items()]
+                for s in params["symbols"].split(",") if s in source}
+        return mock.Mock(json=lambda: {"bars": bars, "next_page_token": page})
+    with mock.patch.object(alpaca_closes, "get_with_retry", get), contextlib.redirect_stdout(out), \
+            mock.patch.dict(os.environ, {"ALPACA_API_KEY": keys[0], "ALPACA_API_SECRET": keys[1]}):
+        return alpaca_closes.fill(tables, day), asked, out.getvalue()
+
+
+def test_a_blank_last_close_comes_from_alpaca() -> None:
+    full = _yahoo(0)["Close"]
+    tables = {"AAA": _yahoo(), "BRK-B": _yahoo(2), "CCC": _yahoo(0), "^VIX": _yahoo(), "0700.HK": _yahoo()}
+    count, asked, _ = _fill(tables, {"AAA": full, "BRK.B": full})
+    assert count == {"filled": 2} and {a["symbols"] for a in asked} == {"AAA,BRK.B"}, (count, asked)
+    assert [a["adjustment"] for a in asked] == ["raw", "dividend", "all"] and {a["feed"] for a in asked} == {"sip"}
+    for t in ("AAA", "BRK-B", "CCC"):
+        x = tables[t]
+        assert np.allclose(x["Close"], full) and x["Volume"].notna().all() and x.index.equals(full.index)
+        factor = x["Adj Close"] / x["Close"]
+        assert (factor / 0.9 - 1).abs().max() < 1e-12, "no dividend may appear on an ordinary day"
+    assert tables["^VIX"]["Close"].isna().any() and tables["0700.HK"]["Close"].isna().any()
+    x = _yahoo().iloc[:-1]                                       # Yahoo has no row at all for the day
+    _fill(one := {"AAA": x}, {"AAA": full})
+    assert one["AAA"].at[DAY, "Close"] == full[DAY]
+
+
+def test_an_alpaca_close_on_an_ex_dividend_day_keeps_the_total_return() -> None:
+    full = _yahoo(0)["Close"]                                    # 110 the day before, 111 on the day
+    before = full.where(full.index == DAY, (full * (1 - 2.2 / 110)).round(2))
+    for told in (0.0, 2.2):                                      # Yahoo may name the dividend before it has the close
+        table = _yahoo()
+        table.loc[DAY, "Dividends"] = told
+        count, _, _ = _fill(tables := {"AAA": table}, {"AAA": full}, {"AAA": before})
+        x = tables["AAA"]
+        assert count == {"ex_dividend": 1} and x.at[DAY, "Close"] == 111.0
+        assert abs(x["Adj Close"].iloc[-1] / x["Adj Close"].iloc[-2] - 111 / (110 - 2.2)) < 1e-9
+        assert abs(x.at[DAY, "Dividends"] - 2.2) < 1e-9
+    low = full / 7                                               # two blank days, the dividend on the second: adjusted prices are rounded to a cent
+    before = low.round(2).where(full.index == DAY, (low.round(2) * 0.9871).round(2))
+    x = _yahoo(2).assign(**{c: lambda t, c=c: t[c] / 7 for c in ("Open", "Close", "Adj Close")})
+    assert _fill(tables := {"AAA": x}, {"AAA": low.round(2)}, {"AAA": before})[0] == {"ex_dividend": 1}
+    assert tables["AAA"]["Dividends"].iloc[-2] == 0 < tables["AAA"]["Dividends"].iloc[-1]
+
+
+def test_an_alpaca_close_that_cannot_be_trusted_is_not_used() -> None:
+    full = _yahoo(0)["Close"]
+    halved = full.where(full.index < DAY, full / 2)              # two for one: the raw close halves, the adjusted one does not
+    small = full.where(full.index < DAY, full / 1.1)             # eleven for ten looks like a dividend of 9%
+    known, named = _yahoo(), _yahoo()
+    known.loc[DAY, "Dividends"] = 0.5                            # Yahoo names a dividend that Alpaca does not show yet
+    named.loc[DAY, "Stock Splits"] = 1.1
+    other = full.where(full.index != full.index[-3], full * 1.004)
+    short = full.drop(full.index[-2])                            # Alpaca lacks the last session that Yahoo has
+    for name, table, closes, total, how in (
+            ("split", _yahoo(), halved, full / 2, "wait"), ("small split", _yahoo(), small, full / 1.1, "wait"), ("named split", named, full, full, "wait"),
+            ("spin-off", _yahoo(), full, full.where(full.index == DAY, full * 0.97), "wait"), ("dividend", known, full, full, "wait"),
+            ("price", _yahoo(), other, other, "disagree"), ("gap", _yahoo(), short, short, "disagree"), ("no bar", _yahoo(), full.iloc[:-1], full.iloc[:-1], "no_bar")):
+        count, _, _ = _fill(tables := {"AAA": table}, {"AAA": closes}, None, {"AAA": total})
+        assert count == {how: 1} and np.isnan(tables["AAA"].at[DAY, "Close"]), (name, count)
+    assert _fill(tables := {"AAA": _yahoo()}, {})[0] == {"no_bar": 1} and np.isnan(tables["AAA"].at[DAY, "Close"])
+    old = _yahoo().iloc[:-9]                                     # more than ten days: not a late close
+    assert _fill({"AAA": old}, {"AAA": full})[:2] == ({}, [])
+
+
+def test_alpaca_is_optional_and_never_asked_for_the_last_minutes() -> None:
+    full = _yahoo(0)["Close"]
+    assert _fill({"AAA": _yahoo()}, {"AAA": full}, keys=("", "s"))[:2] == (None, [])
+    for page in (Exception, "more"):
+        tables = {"AAA": _yahoo()}
+        count, _, out = _fill(tables, {"AAA": full}, page=page)
+        assert count is None and np.isnan(tables["AAA"].at[DAY, "Close"]) and "AAA" not in out and "::warning::" in out
+    now = pd.Timestamp.now(tz="UTC")
+    today = now.tz_localize(None).normalize()
+    late = _yahoo().set_axis(pd.bdate_range(end=today + pd.offsets.BDay(0), periods=12))
+    asked = _fill({"AAA": late}, {"AAA": full}, day=late.index[-1])[1]
+    assert asked and all(pd.Timestamp(a["end"]) < now - pd.Timedelta("15min") for a in asked)
+    refresh = (ROOT / ".github" / "workflows" / "clean_v2_paper_daily.yml").read_text(encoding="utf-8")
+    assert refresh.count("secrets.ALPACA_API_KEY") == 1 and '--fill-through "$LATEST"' in refresh
+
+
+def test_the_price_refresh_stores_the_filled_close() -> None:
+    import tempfile
+    from unittest import mock
+
+    import yahoo_prices
+    asked = []
+
+    def fill(tables: dict, day: pd.Timestamp) -> dict:
+        asked.append((sorted(tables), day))
+        tables["AAA"].loc[DAY, ["Close", "Adj Close"]] = 111.0, 99.9
+        return {"filled": 1}
+    with tempfile.TemporaryDirectory() as tmp:
+        folder = Path(tmp)
+        _yahoo(0).iloc[:-1].to_parquet(folder / "AAA.parquet")
+        for argv, close in (([], None), (["--fill-through", "2026-12-23"], 111.0)):
+            with mock.patch.multiple(yahoo_prices, PRICES=folder, universe=lambda: ["AAA"], record_status=lambda *a, **k: None,
+                                     download=lambda tickers, start, end: {t: _yahoo().iloc[-4:] for t in tickers}), \
+                    mock.patch.object(yahoo_prices.alpaca_closes, "fill", fill), mock.patch.object(sys, "argv", ["x", *argv]):
+                assert yahoo_prices.main() == 0
+            x = pd.read_parquet(folder / "AAA.parquet")
+            assert len(x) == 12 and (np.isnan(x["Close"].iloc[-1]) if close is None else x["Close"].iloc[-1] == close)
+    assert asked == [(["AAA"], DAY)]
+
+
 def _backtest_module():
     import os
     import tempfile

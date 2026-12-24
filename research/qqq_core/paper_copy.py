@@ -25,6 +25,7 @@ from pathlib import Path
 import pandas as pd
 
 sys.path[:0] = [str(Path(__file__).resolve().parent), str(Path(__file__).resolve().parents[2] / "data_system" / "collectors")]
+import alpaca_closes  # noqa: E402
 import paper_core as core  # noqa: E402
 from paper_core import Blocked, completed_sessions  # noqa: E402
 
@@ -88,10 +89,16 @@ def symbols(files: int = 4) -> dict[str, str]:
 
 
 class Market:
-    """Yahoo tables (Close, Adj Close, Stock Splits), fetched once per ticker and run. No table means no price."""
+    """Yahoo tables (Close, Adj Close, Stock Splits), fetched once per ticker and run. No table means no price.
+
+    A last close that Yahoo has not filled yet comes from Alpaca, if its key is set; `lent` counts those tables.
+    """
 
     def __init__(self, start: pd.Timestamp):
-        self.start, self.kept = start, {}
+        self.start, self.kept, self.lent, self.alpaca = start, {}, 0, True
+        now = pd.Timestamp(datetime.now(timezone.utc))
+        today = now.tz_localize(None).normalize()
+        self.last = completed_sessions(pd.DatetimeIndex(core.CALENDAR(today - pd.Timedelta(days=10), today).index), now)[-1]
         logging.getLogger("yfinance").setLevel(logging.CRITICAL)        # it prints ticker names
 
     def fetch(self, ticker: str) -> pd.DataFrame:
@@ -105,8 +112,13 @@ class Market:
         if ticker not in self.kept:
             x = self.fetch(ticker)
             if len(x):
+                one, got = {ticker: x.set_axis(pd.DatetimeIndex(x.index).tz_localize(None).normalize())}, None
+                if self.alpaca:
+                    got = alpaca_closes.fill(one, self.last)
+                    self.alpaca = got is not None       # after a failure it is not asked again in this run
+                x = one[ticker]
                 x = x[x["Close"].notna() & x["Adj Close"].notna()].copy()
-                x.index = pd.DatetimeIndex(x.index).tz_localize(None).normalize()
+                self.lent += self.last in x.index and bool(got)
             self.kept[ticker] = x
         return self.kept[ticker]
 
@@ -317,13 +329,14 @@ def main(argv: list[str] | None = None) -> int:
                   "names:", [len(d["weights"]) for d in made])
             return 0
         lines, new = core.load(a.ledger, RULES), 0
-        back = pd.Timestamp(lines[-1]["session"]) if lines else now.tz_localize(None).normalize()
-        for x in advance(lines, Market(back - WINDOW), Source(), now):      # saved one by one: a later stop keeps them
+        mk = Market((pd.Timestamp(lines[-1]["session"]) if lines else now.tz_localize(None).normalize()) - WINDOW)
+        for x in advance(lines, mk, Source(), now):      # saved one by one: a later stop keeps them
             core.append(a.ledger, [x | {"recorded_at_utc": now.isoformat(timespec="seconds"), "code_sha": a.code_sha}])
             new += 1
         lines = core.load(a.ledger, RULES)
         print(f"[copy_paper] new_sessions={new} last={lines[-1]['session'] if lines else 'none'} sessions={len(lines)} "
-              f"names={len(lines[-1]['holdings']) if lines else 0} unpriced={len(lines[-1].get('stale', [])) if lines else 0}")
+              f"names={len(lines[-1]['holdings']) if lines else 0} unpriced={len(lines[-1].get('stale', [])) if lines else 0} "
+              f"closes_from_alpaca={mk.lent}")
     except Blocked as exc:
         print(f"::error::[copy_paper] BLOCKED {exc}")
         return 2
