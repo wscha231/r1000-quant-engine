@@ -28,6 +28,18 @@ def test_account_by_hand():
     assert np.isclose(r.iloc[3], 0.4 * 0.20)                                              # April starts from 40/60 again
 
 
+def test_every_holding_is_kept_until_the_quarter_ends():
+    two, three = months("2020-01", 4), pd.DataFrame(0.0, pd.period_range("2020-01", periods=4, freq="M"), ["XLP", "XLV", "XLU"])
+    three.loc["2020-01", "XLP"], three.loc["2020-02", "XLP"] = 1.0, -0.5
+    r = v1.account(two, three, side=0.01, inner=0.0)
+    assert np.allclose(r, [0.2, -1 / 6, 0, 0])                                            # up and back again: nothing gained, nothing to reset
+    three.loc["2020-02", "XLP"] = 0.0
+    r = v1.account(two, three, side=0.01, inner=0.0)
+    assert np.isclose(r.iloc[2], -0.01 * ((0.4 - 0.4 / 1.2) + 2 * (0.2 - 0.2 / 1.2) + (0.4 / 1.2 - 0.2)))     # March: all four are reset and paid for
+    three.loc["2020-03", "XLV"] = np.nan
+    assert v1.account(two, three).isna().any()                                            # a missing month is not averaged away
+
+
 def test_cost_inside_the_stocks_is_charged_every_month():
     r = v1.account(months("2020-01", 12), months("2020-01", 12), side=0.0, inner=0.012)
     assert np.allclose(r, -0.6 * 0.001, atol=2e-6)
@@ -96,6 +108,28 @@ def test_same_risk_mix_hits_the_volatility():
     q = pd.Series(rng.normal(.01, .05, 240), pd.period_range("2000-01", periods=240, freq="M"))
     d = v1.same_risk(2 * q - .003, q, 1.2 * q.std() * 12 ** .5)
     assert abs(d["vol"] / (q.std() * 12 ** .5) - 1.2) < .02
+
+
+def test_the_run_keeps_the_funds_and_industries_apart():
+    rng, old = np.random.default_rng(5), (v1.RAW, v1.stocks)
+    span = pd.period_range("1926-07", "2026-11", freq="M")
+    s = pd.DataFrame(rng.normal(.008, .05, (len(span), 10)), span,
+                     ["low_beta", "low_variance", "profitable", "cheap", *v1.SAFE, "market", "tech", "rf"]).assign(rf=.002)
+    days = pd.period_range("2006-06", "2026-11", freq="M").to_timestamp("M")
+    v1.RAW, v1.stocks = Path(tempfile.mkdtemp()), lambda: s
+    pd.DataFrame(100 * np.exp(rng.normal(.008, .05, (len(days), len(v1.TICKERS))).cumsum(axis=0)), days, v1.TICKERS).to_csv(v1.RAW / "prices.csv")
+    try:
+        out, p = v1.run(), v1.monthly(pd.read_csv(v1.RAW / "prices.csv", index_col=0, parse_dates=True))
+    finally:
+        v1.RAW, v1.stocks = old
+    o = s.loc[v1.OLD[0]:v1.OLD[1]]
+    for got, two, three in ((out["etf"], p["QLD"].iloc[1:], p[v1.FUNDS].iloc[1:]),
+                            (out["old"], 2 * o["tech"] - o["rf"] - v1.FUND / 12, o[v1.SAFE])):
+        want, worth = np.array([.4, .2, .2, .2]), 1.0
+        for _, x in pd.concat([two, three - v1.INNER / 12], axis=1).groupby(two.index.asfreq("Q")):      # quarter by quarter, by hand
+            end = want * (1 + x).prod().to_numpy()
+            worth *= end.sum() * (1 - (v1.SIDE * np.abs(end / end.sum() - want).sum() if x.index[-1].month % 3 == 0 else 0))
+        assert np.isclose(got["cagr"], worth ** (12 / len(two)) - 1)
 
 
 if __name__ == "__main__":

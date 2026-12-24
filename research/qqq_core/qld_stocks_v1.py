@@ -4,7 +4,7 @@ Inputs in <R1000_PRIVATE_DATA_DIR>/qqq_core/qld_stocks: Kenneth French CSV zips 
 
   python research/qqq_core/qld_stocks_v1.py fetch   # download the inputs
   python research/qqq_core/qld_stocks_v1.py dev     # Nasdaq Composite, 1971-03 to 2006-06
-  python research/qqq_core/qld_stocks_v1.py run     # the single registered run -> results/qld_stocks_v1.json
+  python research/qqq_core/qld_stocks_v1.py run     # once -> results/qld_stocks_v1_corrected.json
 """
 from __future__ import annotations
 
@@ -24,7 +24,7 @@ sys.path.insert(0, str(HERE))
 from signals_long import table  # noqa: E402
 
 RAW = Path(os.environ.get("R1000_PRIVATE_DATA_DIR") or (HERE.parents[1] / "data_system" / "private")) / "qqq_core" / "qld_stocks"
-RESULT = HERE / "results" / "qld_stocks_v1.json"
+RESULT = HERE / "results" / "qld_stocks_v1_corrected.json"      # the first run, qld_stocks_v1.json, is kept
 
 # ---- registered constants
 LEVERED, SIDE, INNER, FUND = 0.40, 0.0025, 0.0025, 0.0145     # share in the 2x fund; cost per side; yearly cost inside the stocks; loan spread + fee
@@ -57,20 +57,20 @@ def stocks() -> pd.DataFrame:
     ff, ind = french(FILES[0]), french(FILES[1])
     big = {k: french(f)[c] for k, f, c in (("low_beta", FILES[2], "BIG LoBETA"), ("low_variance", FILES[3], "BIG LoVAR"),
                                            ("profitable", FILES[4], "BIG HiOP"), ("cheap", FILES[5], "BIG HiBM"))}
-    return pd.DataFrame({**big, "safe_industries": ind[SAFE].mean(axis=1, skipna=False), "market": ff["Mkt-RF"] + ff["RF"],
+    return pd.DataFrame({**big, **ind[SAFE], "market": ff["Mkt-RF"] + ff["RF"],
                          "tech": ind["BusEq"], "rf": ff["RF"]})
 
 
-def account(two: pd.Series, stock: pd.Series, share: float = LEVERED, side: float = SIDE, inner: float = INNER) -> pd.Series:
-    """Monthly returns of `share` in the 2x fund and the rest in the stocks, reset at each quarter-end."""
-    a, b, out = share, 1 - share, []
-    for m, x, y in zip(two.index, two, stock - inner / 12):
-        a, b = a * (1 + x), b * (1 + y)
-        total = a + b
-        a, b = a / total, b / total
-        fee = side * (abs(a - share) + abs(b - 1 + share)) if m.month % 3 == 0 else 0.0
-        if m.month % 3 == 0:
-            a, b = share, 1 - share
+def account(two: pd.Series, stock: pd.Series | pd.DataFrame, share: float = LEVERED, side: float = SIDE, inner: float = INNER) -> pd.Series:
+    """Monthly returns of `share` in the 2x fund and equal parts of the rest in every stock column, reset only at quarter-ends."""
+    y = pd.DataFrame(stock) - inner / 12
+    want = np.r_[share, np.full(y.shape[1], (1 - share) / y.shape[1])]
+    w, out = want, []
+    for m, x in zip(two.index, np.c_[two, y]):
+        w = w * (1 + x)
+        total, reset = w.sum(), m.month % 3 == 0
+        fee = side * np.abs(w / total - want).sum() if reset else 0.0
+        w = want if reset else w / total
         out.append(total * (1 - fee) - 1)
     return pd.Series(out, two.index)
 
@@ -118,13 +118,14 @@ def run() -> dict:
     q, two, two_old = p["QQQ"].reindex(a.index), p["QLD"].reindex(a.index), 2 * o["tech"] - o["rf"] - FUND / 12
     if (len(a), len(o), len(e)) != tuple(len(pd.period_range(*x, freq="M")) for x in (SEALED, OLD, ETF)):
         raise SystemExit("BLOCKED: a test period is incomplete")
-    sealed, old = compare(account(two, a["low_beta"]), q), compare(account(two_old, o["safe_industries"]), o["tech"])
-    etf = compare(account(e["QLD"], e[FUNDS].mean(axis=1, skipna=False)), e["QQQ"])
+    sealed, old = compare(account(two, a["low_beta"]), q), compare(account(two_old, o[SAFE]), o["tech"])
+    etf = compare(account(e["QLD"], e[FUNDS]), e["QQQ"])
     word, z = verdict(sealed, old, etf)
-    other = {k: compare(account(two, a[k]), q) for k in ("low_variance", "profitable", "cheap", "safe_industries", "market")}
+    kinds = {k: a[k] for k in ("low_beta", "low_variance", "profitable", "cheap", "market")} | {"safe_industries": a[SAFE]}
+    other = {k: compare(account(two, x), q) for k, x in kinds.items() if k != "low_beta"}
     return {"verdict": word, "z": z, "sealed": sealed, "old": old, "etf": etf,
             "described": {"same_risk_qqq": same_risk(two, q, sealed["vol"][0]),
-                          "stocks_alone": {k: cagr(a[k]) for k in ("low_beta", *other)},
+                          "stocks_alone": {k: cagr(account(two, x, 0.0, inner=0.0)) for k, x in kinds.items()},
                           "other_stocks": {k: {j: v[j] for j in ("cagr", "excess", "drop", "vol", "t")} for k, v in other.items()}}}
 
 
