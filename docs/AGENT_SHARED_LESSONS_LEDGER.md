@@ -13565,8 +13565,8 @@ Registered in `research/qqq_core/prereg/CONCENTRATION_V1.md`, result in
 
 - Every quarter, the ten 13F filers of 5-30 stocks with the best 36-month copy record against QQQ;
   equal money in each one's largest position. Development 2016-2020: 33.6% a year against 26.8%.
-  Sealed 2021-01 to 2026-11: -3.1% against 14.0%, t -1.68, drawdown -55%, better than 1.5% of
-  accounts that copy ten random managers.
+  Sealed 2021-01 to 2026-11: -2.3% against 14.0%, t -1.60, drawdown -55%, better than 1.8% of
+  accounts that copy ten random managers. (First run, before the erratum: -3.1%, also a fail.)
 - The record-to-next-month rank correlation was +0.09 (t 3.6) before 2021 and -0.04 (t -1.4) after.
   Persistence measured inside one growth-stock era is not skill. The chosen names had already
   risen about sixfold in three years.
@@ -13575,3 +13575,7 @@ Registered in `research/qqq_core/prereg/CONCENTRATION_V1.md`, result in
 - SEC fails files carry raw prices. A split shows up as a price move that offsets the median change
   in holders' share counts; use the same set of holders when recomputing, or a few splits differ.
 - Do not re-test other manager counts, record lengths or position counts on 2021-2026.
+- Review after the run found three departures from the registered rules: a filing that does not count
+  must still end the older portfolio, a share "of the reported value" must use reported values, and a
+  random account must draw from everyone who could be chosen. The separate recomputation had matched
+  to 5e-16 because it shared the first two misreadings. Recompute from the registration, not the code.
