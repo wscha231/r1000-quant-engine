@@ -71,7 +71,7 @@ class Vault(unittest.TestCase):
 class Estimates(unittest.TestCase):
     def test_statuses_and_file(self):
         replies = {"AAA": [yahoo("Alpha Inc")], "BBB": [Reply(500), yahoo("Beta plc", trend=False)],
-                   "CCC": [yahoo("Another Company")], "DDD": [Reply(404)], "EEE": [Reply(500)] * 3}
+                   "CCC": [yahoo("Another Company")], "DDD": [Reply(404)], "EEE": [Reply(500)] * 9}
         out = Path(tempfile.mkdtemp()) / "e.jsonl.gz"
         c = est.run({"AAA": "", "BBB": "BETA", "CCC": "GAMMA", "DDD": "", "EEE": ""}, out,
                     get=lambda u, **k: replies[u.rsplit("/", 1)[1]].pop(0), sleep=lambda s: None)
@@ -79,6 +79,27 @@ class Estimates(unittest.TestCase):
         self.assertEqual([r["status"] for r in rows], ["ok", "ok", "name_mismatch", "not_found", "error:RuntimeError"])
         self.assertEqual(c, {"tickers": 5, "ok": 2, "name_mismatch": 1, "with_estimates": 1})
         self.assertTrue(all(r["fetched_at_utc"].endswith("+00:00") for r in rows))
+
+    def refusing(self, names, refused, broken=""):
+        """Yahoo refuses the first requests (its token is blocked for a while) and always those for `broken`."""
+        asked, out = [], Path(tempfile.mkdtemp()) / "e.jsonl.gz"
+
+        def get(url, **_):
+            asked.append(url.rsplit("/", 1)[1])
+            return Reply(401) if len(asked) <= refused or asked[-1] == broken else yahoo("Alpha Inc")
+        est.run(dict.fromkeys(names, ""), out, get=get, sleep=lambda s: None)
+        rows = [json.loads(x) for x in gzip.open(out, "rt")]
+        self.assertEqual(sorted(r["ticker"] for r in rows), sorted(names))              # each once
+        return asked, {r["ticker"]: r["status"] for r in rows}
+
+    def test_what_yahoo_refuses_for_a_while_is_asked_for_again(self):
+        _, status = self.refusing("ABCDE", 7)                                            # the first two names and a try of the third
+        self.assertEqual(set(status.values()), {"ok"})
+        asked, status = self.refusing("ABCDE", 0, broken="C")
+        self.assertEqual(status, dict.fromkeys("ABDE", "ok") | {"C": "error:RuntimeError"})
+        self.assertEqual(asked.count("C"), 9)
+        asked, status = self.refusing([f"T{i}" for i in range(500)], 10**9)              # for good: soon given up
+        self.assertEqual((len(asked), {s.split(":")[0] for s in status.values()}), (180, {"error"}))
 
     def test_universe_covers_the_index(self):
         names, unmapped = est.universe()

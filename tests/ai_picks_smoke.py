@@ -211,6 +211,26 @@ class Downloads(unittest.TestCase):
             with self.assertRaises(RuntimeError):
                 ai.tagged(8, Path(tmp), None)
 
+    def test_estimates_refused_for_a_while_are_asked_for_again(self):
+        asked, stop = [], []
+
+        def get(url, **_):
+            asked.append(url.rsplit("/", 1)[1])
+            if asked[-1] in stop:
+                raise KeyboardInterrupt
+            if len(asked) <= 5:                                                         # the largest companies come first
+                raise RuntimeError("401")
+            return mock.Mock(status_code=200, json=lambda: {"quoteSummary": {"result": [{"price": {"n": asked[-1]}}]}})
+        yahoo = {"yfinance": mock.Mock(), "yfinance.data": mock.Mock(YfData=lambda: mock.Mock(get=get))}
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.dict(sys.modules, yahoo), mock.patch("time.sleep"):
+            path = Path(tmp) / "estimates.json"
+            rows = ai.analysts(["NVDA", "AAPL", "KO"], path)
+            self.assertEqual((set(rows), json.loads(path.read_text())), ({"NVDA", "AAPL", "KO"}, rows))
+            stop.append("GE")
+            with self.assertRaises(KeyboardInterrupt):                                  # stopped: what came before is on disk
+                ai.analysts(["NVDA", "V", "GE"], path)
+            self.assertEqual(set(json.loads(path.read_text())), {"NVDA", "AAPL", "KO", "V"})
+
     def test_a_failed_price_download_is_repeated_alone(self):
         d, asked = pd.date_range("2026-12-01", periods=3), []
 

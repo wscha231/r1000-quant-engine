@@ -485,18 +485,16 @@ def download(tickers: list[str]) -> pd.DataFrame:
 
 
 def analysts(tickers: list[str], path: Path) -> dict[str, dict]:
-    from yahoo_estimates import fetch
+    """Yahoo's estimates, stored after every company, so that a stopped build can go on."""
+    from yahoo_estimates import fetch_all
     rows = json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
     missing = [t for t in tickers if t not in rows]
     if missing:
         from yfinance.data import YfData
-        get = YfData().get
-        for t in missing:
-            data = fetch(get, t)[1]
+        for t, _, data in fetch_all(YfData().get, missing, 0.2, time.sleep, patience=30):
             if data:
                 rows[t] = data
-            time.sleep(0.2)
-        path.write_text(json.dumps(rows), encoding="utf-8")
+                path.write_text(json.dumps(rows), encoding="utf-8")
     return rows
 
 
