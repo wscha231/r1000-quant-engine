@@ -64,6 +64,22 @@ def fetch(get, ticker: str, sleep=time.sleep) -> tuple[str, dict | None]:
     return "error:" + err, None
 
 
+def fetch_all(get, tickers, pause: float = 0.25, sleep=time.sleep, patience: int = 60):
+    """(ticker, status, data) of every ticker, once. Now and then Yahoo refuses every request for some minutes: what failed is
+    asked for again after the others, twice at most, and after `patience` failures in a row nothing more is asked for."""
+    queue, failed = [(t, 2) for t in tickers], 0
+    for t, more in queue:                         # the list grows while it is read
+        status, data = "error:refused", None
+        if failed < patience:
+            status, data = fetch(get, t, sleep)
+            sleep(pause)
+            failed = failed + 1 if status.startswith("error") else 0
+            if failed and more:
+                queue.append((t, more - 1))
+                continue
+        yield t, status, data
+
+
 def name_ok(data: dict | None, word: str) -> bool:
     p = (data or {}).get("price") or {}
     return not word or word in f"{p.get('longName')} {p.get('shortName')}".upper()
@@ -85,15 +101,13 @@ def run(names: dict[str, str], out: Path, get=None, pause: float = 0.25, sleep=t
     out.parent.mkdir(parents=True, exist_ok=True)
     tmp = out.with_name(out.name + ".partial")
     with gzip.open(tmp, "wt", encoding="utf-8") as fh:
-        for t, word in names.items():
-            status, data = fetch(get, t, sleep)
-            if status == "ok" and not name_ok(data, word):
+        for t, status, data in fetch_all(get, names, pause, sleep):
+            if status == "ok" and not name_ok(data, names[t]):
                 status = "name_mismatch"
             row = {"ticker": t, "fetched_at_utc": datetime.now(timezone.utc).isoformat(timespec="seconds"),
                    "source": "yahoo quoteSummary", "status": status, "data": data}
             rows.append(row)
             fh.write(json.dumps(row) + "\n")
-            sleep(pause)
     tmp.replace(out)
     return coverage(rows)
 

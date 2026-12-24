@@ -13664,3 +13664,12 @@ Fixed in `research/qqq_core/ai_picks.py` before the first scores are sealed. Tar
 - A new number without tagged data answers 404. That must blank one page, not stop the month.
 - Threaded yfinance downloads can lose a ticker to a locked cache. Ask once more without threads for what is
   missing; filling the gap with the next company had hidden the loss.
+
+## 2026-12-24 - A refused Yahoo token dropped the largest companies first
+
+- Yahoo refuses its access token now and then for some minutes (HTTP 429), and `yfinance` then fails every request that
+  needs it. The AI reading asked for estimates in order of index weight, so a full build lost the two largest
+  companies while the count of gaps (2 of 200) stayed far below its limit of 10%.
+- `fetch_all` in `data_system/collectors/yahoo_estimates.py` asks again at the end for what failed. Replayed with the
+  real library, refusals of up to 14 minutes leave no gap, and a lasting one ends after 17 minutes instead of two hours.
+- When rows are missing, look at which ones, not only at how many.
