@@ -599,6 +599,66 @@ def test_declared_single_partial_core_field_is_missing_neutral() -> None:
 class NativeFinancialContextTests(unittest.TestCase):
     """Synthetic boundaries; unittest checks remain active under python -O."""
 
+    def test_fsds_comparatives_cannot_supply_current_balances_or_flows(self):
+        import r1000_pipeline as pipe
+        from types import SimpleNamespace
+
+        cfg = SimpleNamespace(fund_ttm_ffill_quarters=0, fund_balance_ffill_quarters=0)
+        filings = pd.DataFrame([dict(
+            adsh="a", cik=1, period=20250331, fy=2025, fp="Q1",
+            accepted="2025-05-03 14:31:09", form="10-Q", name="Sample",
+        )])
+
+        def build(dates, extra=()):
+            facts = pd.DataFrame(list(extra) + [
+                dict(adsh="a", tag=tag, ddate=date, qtrs=q, uom="USD", value=value)
+                for date in dates
+                for tag, q, value in (
+                    ("Assets", 0, 14.0 if date == 20250331 else 999.0),
+                    ("Revenues", 1, 0.0 if date == 20250331 else 888.0),
+                )
+            ])
+            with (
+                patch.object(pipe, "quarter_list_last_n", return_value=[(2025, 2)]),
+                patch.object(pipe, "download_fsds_zip", return_value=Path("unused.zip")),
+                patch.object(pipe, "read_fsds_tables", return_value=(filings, facts)),
+            ):
+                return pipe.build_fund_panel_for_ciks(cfg, {}, ["0000000001"], 1)
+
+        clean = build([20250331])
+        self.assertEqual(len(clean), 1)
+        self.assertEqual(clean.iloc[0]["assets"], 14)
+        self.assertEqual(clean.iloc[0]["revenues"], 0)
+        self.assertEqual(clean.iloc[0]["accepted"], pd.Timestamp("2025-05-03 14:31:09"))
+        other = [20240331, 20250630, 20250229, ""]
+        for dates in ([20250331, *other], [*other, 20250331]):
+            pd.testing.assert_frame_equal(clean, build(dates))
+        self.assertTrue(build(other).empty)
+
+        later = "2025-05-06 10:05:00"
+        filings.loc[1] = dict(filings.iloc[0], adsh="b", accepted=later, form="10-Q/A")
+        amendment = dict(adsh="b", tag="Revenues", ddate=20240331, qtrs=1, uom="USD", value=77)
+        pd.testing.assert_frame_equal(clean, build([20250331], [amendment]))
+        amendment["ddate"] = 20250331
+        for bad_value in (None, np.nan, np.inf, -np.inf, "missing"):
+            for tag, quarters in (("Revenues", 1), ("Assets", 0)):
+                bad = dict(amendment, tag=tag, qtrs=quarters, value=bad_value)
+                pd.testing.assert_frame_equal(clean, build([20250331], [bad]))
+        for context in ("segments", "coreg"):
+            scoped = dict(amendment, **{context: "sub-entity"})
+            pd.testing.assert_frame_equal(clean, build([20250331], [scoped]))
+        no_parent = dict(amendment, qtrs=4)
+        pd.testing.assert_frame_equal(clean, build([20250331], [no_parent]))
+        revised = build([20250331], [amendment])
+        self.assertEqual(revised.iloc[0]["revenues"], 77)
+        self.assertEqual(revised.iloc[0]["accepted"], pd.Timestamp(later))
+        for invalid in ("", "2025-03-30 12:00:00"):
+            filings.loc[1, "accepted"] = invalid
+            pd.testing.assert_frame_equal(clean, build([20250331], [amendment]))
+
+        filings.loc[0, "period"] = 20250229
+        self.assertTrue(build([20250229]).empty)
+
     def test_fsds_integer_report_dates_keep_filing_clock(self):
         import r1000_pipeline as pipe
 

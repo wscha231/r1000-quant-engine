@@ -10764,6 +10764,22 @@ Actual POSIX signal delivery and product CI remain future deployment checks.
   conversion. A prefix replay does not reprocess the archive or validate
   historical publication clocks or point-in-time admission.
 
+## 2026-12-16 — Bind FSDS values to the reporting period before pivoting
+
+- An accession can contain facts from several periods. In 20 retained
+  submissions from 2025Q2, the old reader selected different values or
+  missingness in 150 raw fields when other periods were present. Compare
+  num.ddate to sub.period before tag selection and YTD arithmetic. Reject
+  missing dates and preserve genuine zeros. Derive the reporting clock
+  from contributing facts so an unrelated amendment cannot retime a row.
+  Drop unusable inputs and uncomputable flows before deduplication to
+  avoid replacing an observed zero with a later empty cell.
+- Exclude segment and co-registrant rows before dropping their context
+  columns. With period, scope and missing-data guards, the sample differed
+  from the baseline in 178 raw fields.
+- Replay against a copy containing only matching dates. Agreement on this
+  sample does not validate all units, amendments, or training rights.
+
 ## 2026-11-06 — Batch one verified Form345 generation into the existing review store
 
 - Parse the same Source bytes that were hashed. A second read from the live
