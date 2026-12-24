@@ -13604,8 +13604,11 @@ Registered in `research/qqq_core/prereg/QLD_STOCKS_V1.md`, result in
 - A 2x fund frees money, so what sits beside it must beat cash and the fund's cost, not QQQ. This lowers
   the hurdle, but the extra return is mostly the premium on about 140% stock exposure.
 - Development 1971-2006: +2.5 points a year at the index's volatility. Sealed 2006-07 to 2026-10: +0.45
-  points with higher volatility and a drawdown of -61% against -50%. 1926-1971 stand-in: +1.19. Pooled z 0.98.
+  points with higher volatility and a drawdown of -61% against -50%. 1926-1971 stand-in: +1.21. Pooled z 0.99.
 - Always compare a levered mix with QQQ plus QLD at the same volatility: that simple mix did better (17.0%
   against 16.6%) in the sealed period.
 - Gold and Treasuries beside QLD were dropped in development (-0.4 points a year, 1975-2006).
 - Do not re-test other QLD shares or other stock groups in this structure on these periods.
+- Review after the run found one departure: averaging the monthly returns of three funds resets them every
+  month, while the rule resets at quarter-ends. The recomputation had averaged them too. The erratum was
+  committed first; the corrected run (z 0.98 to 0.99) is still a fail.
