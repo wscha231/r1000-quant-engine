@@ -1,7 +1,7 @@
 """Best ideas of small-portfolio managers with a proven copy record. Rules: prereg/CONCENTRATION_V1.md. RESEARCH ONLY.
 
   python research/qqq_core/concentration_v1.py dev     # filings and prices cut at 2020-12-31, prints only
-  python research/qqq_core/concentration_v1.py run     # once -> results/concentration_v1.json
+  python research/qqq_core/concentration_v1.py run     # once -> results/concentration_v1_corrected.json
 
 Private inputs: <store>/concentration_v1/*.parquet (concentration_data.py) and the price store of analyst_v1.py.
 """
@@ -22,17 +22,21 @@ COST, RECORD, MANAGERS, FEWEST, LARGEST = 0.0025, 36, 10, 5, 30
 RICH, KNOWN, DECIDE = 1e8, 0.75, (2, 5, 8, 11)
 CUT, END = pd.Timestamp("2020-12-31"), pd.Timestamp("2026-11-30")
 DRAWS = 1000
-RESULT = HERE / "results" / "concentration_v1.json"
+RESULT = HERE / "results" / "concentration_v1_corrected.json"      # the first run, concentration_v1.json, is kept
 MONTH = pd.offsets.MonthEnd
 
 
 # ---------------------------------------------------------------- copy records
-def copies(h: pd.DataFrame, F: pd.DataFrame, P: pd.DataFrame) -> pd.DataFrame:
+def copies(h: pd.DataFrame, s: pd.DataFrame, F: pd.DataFrame, P: pd.DataFrame) -> pd.DataFrame:
     """month x manager: return of holding the newest filed portfolio, bought at the month-end after filing and left alone.
 
-    A portfolio counts for at most six months after its quarter-end, or until a newer one takes over. NaN when less than 75% of
-    the reported value has a price, or when the filing reports less than 100 million dollars.
+    A portfolio counts for at most six months after its quarter-end, or until a newer filing takes over, also one with too few or
+    too many positions to count itself. `s`: every original filing. NaN when 75% or less of the reported value has a price, or when
+    the filing reports less than 100 million dollars.
     """
+    s = s.assign(buy=s["filed"] + MONTH(1)).sort_values(["cik", "period"], ascending=[True, False])      # the month-end after filing
+    after = s.groupby("cik")["buy"].transform(lambda x: x.shift().cummin())
+    over = dict(zip(zip(s["cik"], s["period"]), after))
     at, col = {m: i for i, m in enumerate(F.index)}, {c: j for j, c in enumerate(F.columns)}
     V = F.to_numpy(dtype=float)
     L = np.nancumsum(np.log(V), axis=0)
@@ -45,16 +49,16 @@ def copies(h: pd.DataFrame, F: pd.DataFrame, P: pd.DataFrame) -> pd.DataFrame:
         q = at.get(pd.Timestamp(periods[a]) + MONTH(0))
         if q is None:
             continue
-        buy = pd.Timestamp(days[a]) + MONTH(1)      # the first month-end after the filing day
+        buy, end = pd.Timestamp(days[a]) + MONTH(1), over[ciks[a], pd.Timestamp(periods[a])]
         w, ok = value[a:b], ~np.isnan(columns[a:b])
-        j, unknown, rich = columns[a:b][ok].astype(int), w[~ok].sum(), w.sum() * unit[a] >= RICH
+        j, rich = columns[a:b][ok].astype(int), w.sum() * unit[a] >= RICH
         for i in range(q + 1, min(q + 7, len(F))):
-            if F.index[i] <= buy:
+            if F.index[i] <= buy or F.index[i] > end:
                 continue
             x, r = w[ok] * np.exp(L[i - 1, j] - L[q, j]), V[i, j]
             priced = np.isfinite(r)
-            held = x[priced].sum()
-            out[(F.index[i], ciks[a])] = (x[priced] * r[priced]).sum() / held - 1 if rich and held > KNOWN * (x.sum() + unknown) else np.nan
+            enough = rich and w[ok][priced].sum() > KNOWN * w.sum()
+            out[(F.index[i], ciks[a])] = (x[priced] * r[priced]).sum() / x[priced].sum() - 1 if enough else np.nan
     return pd.Series(out).unstack()
 
 
@@ -107,21 +111,23 @@ def account(books: dict, F: pd.DataFrame, cost: float = COST) -> pd.Series:
 
 def luck(ready: dict, F: pd.DataFrame, draws: int, cost: float = COST) -> pd.DataFrame:
     """month x draw: the same account when the managers are drawn at random from everyone who could be chosen that day."""
-    rng, V, days = np.random.default_rng(20261224), F.fillna(1.0).to_numpy(), sorted(ready)
+    rng, days = np.random.default_rng(20261224), sorted(ready)
+    V = np.c_[F.fillna(1.0).to_numpy(), np.full(len(F), np.nan)]      # the last column: a manager without a priced name
     ends = [F.index.get_loc(t) for t in days] + [len(F) - 1]
     out, old = [], [{} for _ in range(draws)]
     for t, a, b in zip(days, ends, ends[1:]):
         s, g = ready[t]
         first = g[g["cusip"].isin(F.columns[F.loc[t].notna()])].sort_values(["cik", "value", "cusip"], ascending=[True, False, True]).drop_duplicates("cik")
-        j = F.columns.get_indexer(first["cusip"])
+        j = F.columns.get_indexer(first.set_index("cik")["cusip"].reindex(sorted(s.index)))
         pick = np.array([rng.choice(j, MANAGERS, replace=False) for _ in range(draws)])
         fee = []
         for k, p in enumerate(pick):
-            new = {c: n / MANAGERS for c, n in zip(*np.unique(p, return_counts=True))}
+            p = p[p >= 0]
+            new = {c: n / len(p) for c, n in zip(*np.unique(p, return_counts=True))}
             fee.append(cost * sum(abs(new.get(c, 0.0) - old[k].get(c, 0.0)) for c in {*new, *old[k]}))
             grown = {c: w * V[a + 1:b + 1, c].prod() for c, w in new.items()}
             old[k] = {c: w / sum(grown.values()) for c, w in grown.items()}
-        v = np.cumprod(V[a + 1:b + 1][:, pick], axis=0).mean(axis=2)
+        v = np.nanmean(np.cumprod(V[a + 1:b + 1][:, pick], axis=0), axis=2)
         r = v / np.vstack([np.ones(draws), v[:-1]])
         r[0] *= 1 - np.array(fee)
         out.append(r - 1)
@@ -166,20 +172,20 @@ def prepare(end: pd.Timestamp) -> tuple:
     import analyst_v1 as base
     import institutions_v1 as inst
     import part2_data
-    h, P = (pd.read_parquet(cd.folder() / f"{k}.parquet") for k in ("holdings", "prices"))
-    h, P = h[h["filed"] <= end], P.loc[:end]
+    h, s, P = (pd.read_parquet(cd.folder() / f"{k}.parquet") for k in ("holdings", "filings", "prices"))
+    h, s, P = h[h["filed"] <= end], s[s["filed"] <= end], P.loc[:end]
     last = lambda x: x.loc[:end].groupby(x.loc[:end].index.to_period("M")).last().pipe(lambda y: y.set_axis(y.index.to_timestamp("M").normalize()))  # noqa: E731
     A = last(base.load(with_events=False)[0].ffill(limit=5))
     A = A / A.shift(1)
     store = pd.DataFrame({c: A[t] for c, t in inst.tickers().items() if t in A.columns})
     F = cd.factors(P, h.assign(pm=h["period"] + MONTH(0))[["cik", "cusip", "pm", "shares"]], store)
     q = last(part2_data.build()["qqq"])
-    return h, F, P, (q / q.shift(1) - 1).dropna()
+    return h, s, F, P, (q / q.shift(1) - 1).dropna()
 
 
-def study(h: pd.DataFrame, F: pd.DataFrame, P: pd.DataFrame, q: pd.Series, first: pd.Timestamp, start: pd.Timestamp | None = None,
-          draws: int = DRAWS) -> dict:
-    copy = copies(h, F, P)
+def study(h: pd.DataFrame, s: pd.DataFrame, F: pd.DataFrame, P: pd.DataFrame, q: pd.Series, first: pd.Timestamp,
+          start: pd.Timestamp | None = None, draws: int = DRAWS) -> dict:
+    copy = copies(h, s, F, P)
     days = [t for t in F.index if t.month in DECIDE and first <= t < F.index[-1]]
     ready = {t: able(copy, q, h, t) for t in days}
     ready = {t: v for t, v in ready.items() if len(v[0]) >= MANAGERS}

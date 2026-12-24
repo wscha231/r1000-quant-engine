@@ -35,15 +35,21 @@ def world(managers=24, seed=0):
     return h, F, P, pd.Series(0.01, MONTHS[1:])
 
 
+def copies(h, F, P, more=()):
+    """`more`: filings that count for nothing themselves, as (cik, period, filed)."""
+    s = h[["cik", "period", "filed"]].drop_duplicates()
+    return c1.copies(h, pd.concat([s, pd.DataFrame(list(more), columns=s.columns)]) if more else s, F, P)
+
+
 def test_a_portfolio_earns_only_after_the_month_end_that_follows_its_filing():
     h, F, P, _ = world(1)
     h = h[h.period == T("2014-03-31")]                                                     # filed 2014-05-14
-    c = c1.copies(h, F, P)["0"].dropna()
+    c = copies(h, F, P)["0"].dropna()
     assert list(c.index) == list(pd.date_range("2014-06-30", "2014-09-30", freq="ME"))
     s, p = h.set_index("cusip").shares, P[h.cusip]
     v = (p * s).sum(axis=1)
     assert np.isclose(c.iloc[0], v["2014-06-30"] / v["2014-05-31"] - 1) and np.isclose(c.iloc[3], v["2014-09-30"] / v["2014-08-31"] - 1)
-    late = c1.copies(h.assign(filed=T("2014-05-31")), F, P)["0"].dropna()                  # filed on the month-end day itself
+    late = copies(h.assign(filed=T("2014-05-31")), F, P)["0"].dropna()                  # filed on the month-end day itself
     assert late.index[0] == T("2014-07-31")
 
 
@@ -51,23 +57,41 @@ def test_the_newer_portfolio_takes_over():
     h, F, P, _ = world(1)
     new = h.period == T("2014-06-30")
     h = h[(h.period == T("2014-03-31")) | (new & (h.cusip == "C00"))]                       # one name left in the new filing
-    c = c1.copies(h.assign(n=6), F, P)["0"].dropna()
+    c = copies(h.assign(n=6), F, P)["0"].dropna()
     assert np.isclose(c["2014-09-30"], F.at[T("2014-09-30"), "C00"] - 1) and not np.isclose(c["2014-08-31"], F.at[T("2014-08-31"), "C00"] - 1)
+
+
+def test_a_newer_filing_that_does_not_count_still_ends_the_old_one():
+    h, F, P, _ = world(1)
+    old, new = h[h.period == T("2014-03-31")], h[h.period == T("2014-06-30")]
+    until = lambda c: list(c["0"].dropna().index)  # noqa: E731
+    assert until(copies(pd.concat([old, new.assign(n=4)]), F, P)) == list(pd.date_range("2014-06-30", "2014-08-31", freq="ME"))
+    assert until(copies(old, F, P, [("0", T("2014-06-30"), T("2014-08-13"))])) == list(pd.date_range("2014-06-30", "2014-08-31", freq="ME"))
+    assert until(copies(old, F, P, [("0", T("2014-06-30"), T("2014-07-10"))])) == list(pd.date_range("2014-06-30", "2014-07-31", freq="ME"))
+
+
+def test_the_priced_share_is_measured_on_the_reported_values():
+    h, F, P, _ = world(1)
+    h = h[(h.period == T("2014-03-31")) & h.cusip.isin(["C00", "C01"])].assign(value=[6e8, 4e8], shares=[6e8 / P.at[T("2014-03-31"), "C00"], 1e6])
+    F = F.drop(columns=["C01"])
+    F.loc["2014-04-30":"2014-05-31", "C00"] = 2.0                                          # 60% has a price, however much it grows
+    assert copies(h.assign(n=6), F, P)["0"].isna().all()
+    assert copies(h.assign(n=6, value=[8e8, 2e8]), F, P)["0"].notna().sum() == 4
 
 
 def test_unpriced_or_small_portfolios_have_no_record():
     h, F, P, _ = world(1)
     h = h[h.period == T("2014-03-31")]
-    assert c1.copies(h, F.drop(columns=["C00"]), P)["0"].isna().all()                     # 29% of the value has no price
-    assert c1.copies(h, F.drop(columns=["C05"]), P)["0"].notna().sum() == 4
-    assert c1.copies(h.assign(value=h.value / 1000), F, P)["0"].notna().sum() == 4        # the same filing in thousands
-    assert c1.copies(h.assign(value=h.value / 100, shares=h.shares / 100), F, P)["0"].isna().all()
+    assert copies(h, F.drop(columns=["C00"]), P)["0"].isna().all()                     # 29% of the value has no price
+    assert copies(h, F.drop(columns=["C05"]), P)["0"].notna().sum() == 4
+    assert copies(h.assign(value=h.value / 1000), F, P)["0"].notna().sum() == 4        # the same filing in thousands
+    assert copies(h.assign(value=h.value / 100, shares=h.shares / 100), F, P)["0"].isna().all()
 
 
 def test_choice_uses_the_record_before_the_day_and_filings_made_before_it():
     h, F, P, q = world()
     t = T("2018-05-31")
-    copy = c1.copies(h, F, P)
+    copy = copies(h, F, P)
     s, g = c1.able(copy, q, h, t)
     x = copy.loc["2015-05-31":"2018-04-30"]
     x = x.sub(q.reindex(x.index), axis=0)
@@ -85,7 +109,7 @@ def test_choice_uses_the_record_before_the_day_and_filings_made_before_it():
 def test_nothing_after_the_decision_changes_it():
     h, F, P, q = world()
     t = T("2018-05-31")
-    pick = lambda h, F, P, q: c1.book(*(lambda s, g: (g, list(s.sort_values(ascending=False).index[:10])))(*c1.able(c1.copies(h, F, P), q, h, t)), F.columns)  # noqa: E731
+    pick = lambda h, F, P, q: c1.book(*(lambda s, g: (g, list(s.sort_values(ascending=False).index[:10])))(*c1.able(copies(h, F, P), q, h, t)), F.columns)  # noqa: E731
     whole = pick(h, F, P, q)
     cut = pick(h[h.filed <= t], F[:t], P[:t], q[:t])
     F2 = F.copy()
@@ -114,18 +138,30 @@ def test_account_pays_for_trades_and_waits_out_missing_prices():
 
 def test_random_managers_run_through_the_same_account():
     h, F, P, q = world()
-    copy, days = c1.copies(h, F, P), [T("2018-05-31"), T("2018-08-31"), T("2018-11-30")]
+    copy, days = copies(h, F, P), [T("2018-05-31"), T("2018-08-31"), T("2018-11-30")]
     ready = {t: c1.able(copy, q, h, t) for t in days}
     F = F[:"2019-02-28"].copy()
     F.loc["2018-07-31", "C10"] = np.nan
+    F.loc["2018-08-31", [c for c in NAMES if c in set(h[h.cik == "7"].cusip)]] = np.nan      # nothing to buy for this manager
     got = c1.luck(ready, F, 5)
     rng = np.random.default_rng(20261224)
     picks = {t: [list(rng.choice(np.arange(len(s)), 10, replace=False)) for _ in range(5)] for t, (s, _) in ready.items()}
     for k in range(5):
         books = {t: c1.book(g, [sorted(s.index)[i] for i in picks[t][k]], F.columns[F.loc[t].notna()]) for t, (s, g) in ready.items()}
         assert np.allclose(got[k], c1.account(books, F))
+    assert any("7" == sorted(ready[days[1]][0].index)[i] for k in range(5) for i in picks[days[1]][k])
     cut = c1.since(got[0], T("2018-07-31"))
     assert np.isclose(cut.iloc[0], (1 + got[0]["2018-08-31"]) * 0.9975 - 1) and np.isclose(cut.iloc[1], got[0]["2018-09-30"]) and len(cut) == 7
+
+
+def test_ten_managers_are_enough_when_one_of_them_has_no_price():
+    h, F, P, q = world(10)
+    t = T("2018-05-31")
+    ready = {t: c1.able(copies(h, F, P), q, h, t)}
+    F = F[:"2018-08-31"].copy()
+    F.loc[t, [c for c in NAMES if c in set(h[h.cik == "0"].cusip)]] = np.nan
+    s, g = ready[t]
+    assert len(s) == 10 and np.allclose(c1.luck(ready, F, 2)[0], c1.account({t: c1.book(g, list(s.index), F.columns[F.loc[t].notna()])}, F))
 
 
 def test_splits_are_repaired_only_when_the_holders_shares_moved():
@@ -157,10 +193,10 @@ def test_verdict_borders():
 
 def test_study_runs_and_finds_the_planted_managers():
     h, F, P, q = world()
-    out = c1.study(h, F, P, q, T("2017-08-31"), draws=200)
+    out = c1.study(h, h[["cik", "period", "filed"]].drop_duplicates(), F, P, q, T("2017-08-31"), draws=200)
     a = out["account"]
     assert a["months"] == len(pd.date_range("2017-09-30", "2019-12-31", freq="ME")) and a["luck"]["beaten"] > 0.5
-    late = c1.study(h, F, P, q, T("2017-08-31"), T("2017-09-30"), draws=20)
+    late = c1.study(h, h[["cik", "period", "filed"]].drop_duplicates(), F, P, q, T("2017-08-31"), T("2017-09-30"), draws=20)
     assert late["account"]["months"] == a["months"] - 1 and np.allclose(late["returns"].iloc[1:], out["returns"].iloc[2:])
     assert out["described"]["record_rank_ic"][0] > 0 and out["described"]["managers"][0] >= 10
 
