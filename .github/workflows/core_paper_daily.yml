@@ -169,8 +169,9 @@ jobs:
           fi
           mkdir -p "$AI_SCORES"
           if grep -q '^ai_picks/scores_' "$RUNNER_TEMP/core_ls.txt"; then
-            # rclone keeps the time a file was stored on Drive; the account trades at the first close after it.
-            rclone copy "$CORE/ai_picks" "$AI_SCORES" --include 'scores_*.jsonl' || exit 1
+            # The account trades at the first close after a file was stored. The time it goes by is when Drive created
+            # the file, not the modification time, which an uploader can bring along from another computer.
+            rclone copy "$CORE/ai_picks" "$AI_SCORES" --include 'scores_*.jsonl' --drive-use-created-date || exit 1
           fi
           python research/qqq_core/paper_ai.py run --ledger "$AI_LEDGER" --scores "$AI_SCORES" --code-sha "$GITHUB_SHA"; code=$?
           if [ -s "$AI_LEDGER" ]; then

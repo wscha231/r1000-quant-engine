@@ -8,6 +8,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 import numpy as np
 import pandas as pd
@@ -56,6 +57,15 @@ class Numbers(unittest.TestCase):
     def test_cash_flow_reported_year_to_date_only(self):
         rows = [("2025-01-01", "2025-03-31", 5, "2025-05-01"), ("2025-01-01", "2025-06-30", 12, "2025-08-01"), ("2025-01-01", "2025-09-30", 21, "2025-11-01")]
         self.assertEqual(list(ai.flows({"NetCashProvidedByUsedInOperatingActivities": fact(rows)}, "cfo")), [5, 7, 9])
+
+    def test_average_share_counts_are_weighted_by_time(self):
+        def counts(full):
+            rows = [("2025-01-01", "2025-03-31", 100, "2025-05-01"), ("2025-04-01", "2025-06-30", 100, "2025-08-01"), ("2025-07-01", "2025-09-30", 100, "2025-11-01"),
+                    ("2025-01-01", "2025-09-30", 100, "2025-11-01"), ("2025-01-01", "2025-12-31", full, "2026-02-01")]
+            return ai.flows({"WeightedAverageNumberOfDilutedSharesOutstanding": fact(rows, "shares")}, "shares")
+        self.assertEqual(list(counts(100)), [100] * 4)
+        self.assertAlmostEqual(counts(105)[T("2025-12-31")], (105 * 365 - 100 * 273) / 92)
+        self.assertEqual(counts(1000).index[-1], T("2025-09-30"))               # split ten for one between the two filings: no number
 
     def test_newest_tag_wins_and_an_older_name_of_the_same_line_fills_history(self):
         old, new = year(2024, [1, 2, 3, 4]) + year(2025, [10, 11, 12, 20]), year(2025, [10, 11, 12, 20]) + [("2026-01-01", "2026-03-31", 14, "2026-05-01")]
@@ -141,6 +151,18 @@ class Companies(unittest.TestCase):
 
 
 # ---------------------------------------------------------------- scores
+class Folder(unittest.TestCase):
+    def test_only_a_retry_of_the_same_month_reuses_a_folder(self):
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(ai, "sec_session", side_effect=ConnectionError):
+            for month, error in (("2026-12", ConnectionError), ("2026-12", ConnectionError), ("2027-01", SystemExit)):
+                with self.assertRaises(error):
+                    ai.build(month, Path(tmp) / "a")
+            (Path(tmp) / "b").mkdir()
+            (Path(tmp) / "b" / "answers_01.txt").write_text("AA|61|2|1|0|-1|0|x")
+            with self.assertRaises(SystemExit):
+                ai.build("2026-12", Path(tmp) / "b")
+
+
 def scored(n=60, groups=6):
     return pd.DataFrame({"name": "x", "cik": "1", "industry": [f"G{i % groups}" for i in range(n)], "beta": 1.0, "weight": 1.0, "p": [99 - i for i in range(n)],
                          **{k: 0 for k in ai.PARTS}, "why": "이유"}, index=pd.Index([f"T{i:02d}" for i in range(n)], name="ticker"))
@@ -332,6 +354,26 @@ class Account(unittest.TestCase):
         with self.assertRaises(core.Blocked):
             paper.score_files(Path(self.tmp.name))
 
+    def test_prices_reach_back_to_the_trade_that_is_still_to_be_graded(self):
+        n = self.run_to(at("2027-01-05"))
+        self.assertEqual(paper.prices_from([], at("2027-01-05")), T("2027-01-05") - paper.copy.WINDOW)
+        self.assertEqual(paper.prices_from(n, at("2027-01-06")), T("2027-01-05") - paper.copy.WINDOW)
+        later = [*n, n[-1] | {"session": "2027-12-01"}]                         # eleven months without new scores
+        self.assertLess(paper.prices_from(later, at("2027-12-02")), T("2027-01-01"))
+
+    def test_a_failed_test_stops_the_account(self):
+        store(self.tmp.name, "2027-01", self.second, ("2027-02-01", "04:00"))
+        with mock.patch.object(paper, "verdict", lambda corrs, ahead: "fail" if corrs else "running"):
+            n = self.run_to(at("2027-02-10"))
+            self.assertEqual((n[-1]["session"], "grade" in n[-1]), ("2027-02-01", True))
+            store(self.tmp.name, "2027-02", scored(), ("2027-02-20", "04:00"))
+            self.assertEqual(self.run_to(at("2027-02-26"), n), n)
+            ledger = Path(self.tmp.name) / "ai_picks.jsonl"
+            ledger.write_text("".join(json.dumps(x) + "\n" for x in n), encoding="utf-8")
+            text = report.picks_file(ledger, "2027-02-26")
+        self.assertIn("2027-02-01 종가에 계좌를 멈췄습니다", text)
+        self.assertNotIn("늦어", text)
+
     def test_logs_hold_no_names(self):
         ledger = Path(self.tmp.name) / "ai_picks.jsonl"
         keep, paper.copy.Market = paper.copy.Market, lambda start: FakeMarket()
@@ -375,7 +417,8 @@ class Workflow(unittest.TestCase):
         self.assertIn('--ai "$AI_LEDGER"', steps["Store the monthly report as a Google document"])
 
     def test_scores_are_only_read(self):
-        self.assertEqual(re.findall(r'rclone copy "([^"]*)" "([^"]*)"', self.TEXT), [("$CORE/ai_picks", "$AI_SCORES")])
+        self.assertEqual(re.findall(r'rclone copy "([^"]*)" "([^"]*)"(.*)', self.TEXT),
+                         [("$CORE/ai_picks", "$AI_SCORES", " --include 'scores_*.jsonl' --drive-use-created-date || exit 1")])      # not the uploader's file time
 
 
 if __name__ == "__main__":

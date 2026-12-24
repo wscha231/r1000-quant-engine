@@ -58,7 +58,7 @@
 
 - `ai_picks.py seal`이 200개 점수, 읽은 모델 이름, 이 문서의 SHA-256, 봉인 시각을 `scores_YYYY-MM.jsonl` 하나로 묶는다. YYYY-MM은 읽기 직전에 끝난 달이다.
 - 점수 파일은 구글 드라이브 `paper_core/ai_picks`에 비공개로 둔다. 읽은 자료와 답도 함께 둔다. 공개 저장소에는 점수, 종목 이름, 계좌 금액을 올리지 않는다.
-- 저장된 시각은 드라이브에 올라간 시각과 봉인 시각 가운데 늦은 쪽으로 본다.
+- 저장된 시각은 드라이브가 파일을 만든 시각과 봉인 시각 가운데 늦은 쪽으로 본다. 올린 컴퓨터가 적은 수정 시각은 쓰지 않는다.
 - 계좌가 한 번 쓴 파일은 SHA-256을 장부에 남긴다. 파일이 바뀌거나 사라지면 계좌를 멈춘다.
 - 읽기는 매달 1일 08:47 UTC(17:47 한국)에 시작한다. 실패하면 2일과 3일에 다시 한다. 월말 종가 뒤 열흘을 넘기면 그달은 건너뛰고, 지난달 점수를 나중에 만들지 않는다.
 - 읽는 모델은 더 새로운 모델로 바뀔 수 있다. 바뀌면 파일에 남고 월간 보고에 적는다. 시험은 이어 간다.
@@ -107,8 +107,8 @@
 
 ## 9. 매달 할 일
 
-1. 드라이브 `paper_core/ai_picks`에 `scores_YYYY-MM.jsonl`이 이미 있으면 끝낸다.
-2. 최신 master에서 자료를 만든다. 자료는 저장소 밖의 비공개 폴더에 둔다. 필요한 패키지는 `core_paper_daily.yml`의 설치 목록과 같다.
+1. 드라이브 `paper_core/ai_picks`에 `scores_YYYY-MM.jsonl`이 이미 있으면 끝낸다. 최근 `core_paper_daily.yml` 실행 로그의 `[ai_paper]` 줄이 `state=fail`이면 시험이 끝난 것이므로 읽지 않는다.
+2. 최신 master에서 자료를 만든다. 자료는 저장소 밖의 비공개 폴더에 두고, 달마다 새 폴더를 쓴다. 필요한 패키지는 `core_paper_daily.yml`의 설치 목록과 같다.
    `python research/qqq_core/ai_picks.py build --month YYYY-MM --dir <폴더>`
 3. `read_01.md`부터 순서대로 끝까지 읽고, 파일마다 `answers_01.txt`처럼 같은 번호로 답을 쓴다. 한 회사에 한 줄이다.
    `ticker|p|quality|direction|unnoticed|price|warning|why`

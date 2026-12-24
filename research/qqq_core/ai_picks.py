@@ -36,6 +36,7 @@ THIN = 0.1                                    # more companies than this without
 PARTS = {"quality": (-2, 2), "direction": (-2, 2), "unnoticed": (-2, 2), "price": (-2, 2), "warning": (-2, 0)}
 ANSWER = ["ticker", "p", *PARTS, "why"]
 QUARTER, SAME = (75, 125), 6                  # days in one fiscal quarter; dates this close are the same period end
+SPLIT = 0.75, 1.35                            # a quarter's share count outside this range of the year's average: a split between two filings
 YEAR = pd.Timedelta(days=365)
 TAGS = {
     "sales": ["RevenueFromContractWithCustomerExcludingAssessedTax", "Revenues", "RevenuesNetOfInterestExpense", "SalesRevenueNet",
@@ -109,7 +110,10 @@ def industry(sic) -> str:
 
 # ---------------------------------------------------------------- reported numbers
 def flows(facts: dict, line: str) -> pd.Series:
-    """The value of each single quarter by period end: as reported, or the difference of two year-to-date values."""
+    """The value of each single quarter by period end: as reported, or the difference of two year-to-date values.
+
+    Share counts are averages over time, so theirs is the difference of count times days, over the days of the quarter.
+    """
     found = []
     for tag in TAGS[line]:
         newest: dict = {}
@@ -124,7 +128,10 @@ def flows(facts: dict, line: str) -> pd.Series:
             run = {e: v for _, s, e, v in rows if abs(s - start) <= SAME}
             for e0, e1 in zip(sorted(run), sorted(run)[1:]):
                 if QUARTER[0] <= e1 - e0 <= QUARTER[1] and not any(abs(e1 - e) <= SAME for e in q):
-                    q[e1] = run[e1] - run[e0]
+                    if line != "shares":
+                        q[e1] = run[e1] - run[e0]
+                    elif SPLIT[0] < ratio(v := (run[e1] * (e1 - start + 1) - run[e0] * (e0 - start + 1)) / (e1 - e0), run[e1]) < SPLIT[1]:
+                        q[e1] = v
         if q:
             found.append({e: q[e] for e in sorted(q)})
     if not found:
@@ -410,9 +417,13 @@ def write(month: str, out: Path, d: pd.DataFrame, close: pd.DataFrame, records: 
 
 
 def build(month: str, out: Path, count: int = COMPANIES) -> dict:
+    """The reading files of the month. A stopped build goes on in its own folder, which is why each month needs a new one."""
     from paper_core import CALENDAR
-    raw = out / "raw"
+    raw, mark = out / "raw", out / "month.txt"
+    if out.exists() and any(out.iterdir()) and not (mark.exists() and mark.read_text() == month):
+        raise SystemExit("the folder holds the files of another month: use a new one")
     raw.mkdir(parents=True, exist_ok=True)
+    mark.write_text(month)
     built, session = datetime.now(timezone.utc), sec_session()
     listed = {str(v["ticker"]).upper().replace(".", "-"): str(v["cik_str"]) for v in
               get_with_retry(session, "https://www.sec.gov/files/company_tickers.json").json().values()}

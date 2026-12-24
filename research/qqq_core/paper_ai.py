@@ -70,6 +70,8 @@ def advance(lines: list[dict], mk: copy.Market, files: list[dict], now: pd.Times
     todo = [d for d in done if d > first] if lines else [d for d in done if d >= max(c for c in done if closes[c] <= files[0]["stored"])]
     revised = copy.revisions(lines, mk) if lines and todo else {}        # what this run records cannot differ within the run
     for d in todo:
+        if standing(lines)[1] == "fail":       # the rules end the account there
+            return
         if not mk.has("QQQ", d):
             if late(d):
                 raise Blocked(f"no QQQ price for {d:%Y-%m-%d} long after its close")
@@ -105,6 +107,14 @@ def advance(lines: list[dict], mk: copy.Market, files: list[dict], now: pd.Times
         yield line
 
 
+def prices_from(lines: list[dict], now: pd.Timestamp) -> pd.Timestamp:
+    """The first day whose prices a run needs. The scores of the last trade are still to be graded, however long ago it was."""
+    if not lines:
+        return now.tz_localize(None).normalize() - copy.WINDOW
+    traded = [pd.Timestamp(x["session"]) - pd.Timedelta(days=10) for x in lines if "scores" in x]
+    return min([pd.Timestamp(lines[-1]["session"]) - copy.WINDOW, *traded[-1:]])
+
+
 def standing(lines: list[dict]) -> tuple[list[float], str]:
     """The grades so far and the state of the test under the registered rule."""
     corrs, ahead = [], {}
@@ -125,8 +135,7 @@ def main(argv: list[str] | None = None) -> int:
     now = pd.Timestamp(datetime.now(timezone.utc))
     try:
         lines, files, new = core.load(a.ledger, RULES), score_files(a.scores), 0
-        back = pd.Timestamp(lines[-1]["session"]) if lines else now.tz_localize(None).normalize()
-        for x in advance(lines, copy.Market(back - copy.WINDOW), files, now):      # saved one by one: a later stop keeps them
+        for x in advance(lines, copy.Market(prices_from(lines, now)), files, now):      # saved one by one: a later stop keeps them
             core.append(a.ledger, [x | {"recorded_at_utc": now.isoformat(timespec="seconds"), "code_sha": a.code_sha}])
             new += 1
         lines = core.load(a.ledger, RULES)

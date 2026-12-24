@@ -86,14 +86,14 @@ def picks(lines: list[dict], signal: str) -> str:
     lines, head = [x for x in lines if x["session"] <= signal], "<h2>관찰만 하는 AI 종목 선별 계좌</h2>"
     if not lines:
         return ""
-    if lines[-1]["session"] != signal:
+    corrs, state = standing(lines)
+    if lines[-1]["session"] != signal and state != "fail":
         return head + "<p>월말 기록이 늦어 이번 보고서에서는 성과를 뺐습니다.</p>"
     trades = [x for x in lines if "scores" in x]
     if not trades:
         return head + "<p>계좌를 열었습니다. 다음 종가에 첫 종목을 담습니다.</p>"
     now, before = trades[-1], set(trades[-2]["holdings"]) if len(trades) > 1 else set()
     new, gone = sorted(set(now["holdings"]) - before), sorted(before - set(now["holdings"]))
-    corrs, state = standing(lines)
     moved = f" 새로 담은 종목은 {', '.join(new) or '없고'}, 뺀 종목은 {', '.join(gone) or '없습니다'}." if before else ""
     graded = (f"채점은 {len(corrs)}번 했고, 점수 순위와 실제 수익 순위의 상관은 평균 {sum(corrs) / len(corrs):+.3f}입니다(0이면 실력 없음"
               + (f", t값 {t_value(corrs):.1f}" if len(corrs) > 1 else "") + ").") if corrs else "첫 채점은 다음 점수로 바꾸는 날에 합니다."
@@ -101,7 +101,7 @@ def picks(lines: list[dict], signal: str) -> str:
     if readers[-1] != readers[-2:][0]:
         graded += f" 이번 점수부터 읽은 모델이 {readers[-2]}에서 {readers[-1]}로 바뀌었습니다."
     result = {"running": "판정은 24번째와 36번째 채점 뒤에 합니다.", "pass": "등록한 기준을 통과했습니다.", "watch": "36번째 채점에서 관찰로 판정했습니다.",
-              "fail": "등록한 기준에 미치지 못했습니다."}[state]
+              "fail": f"등록한 기준에 미치지 못해 {lines[-1]['session']} 종가에 계좌를 멈췄습니다."}[state]
     return head + performance([x | {"decision": x["month_end"]} for x in lines], "AI 종목 선별") + "".join(f"<p>{escape(p)}</p>" for p in (
         f"{now['session']} 종가에 고른 {len(now['holdings'])}종목입니다: {', '.join(sorted(now['holdings']))}.{moved}",
         f"{graded} {result}", "관찰용이라 목표 비중에는 넣지 않았습니다."))
