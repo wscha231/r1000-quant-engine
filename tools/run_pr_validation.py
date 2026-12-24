@@ -44,6 +44,10 @@ ROOT = Path(__file__).resolve().parent.parent
 # do not crash on Windows cp949 consoles. No-op on Linux/CI where UTF-8
 # is already default.
 CHILD_ENV = {**os.environ, "PYTHONUTF8": "1", "PYTHONIOENCODING": "utf-8"}
+# Child processes, and the ones they start, let Arrow open Parquet files itself.
+# Otherwise a passing test can abort while Python exits; see the file there.
+CHILD_ENV["PYTHONPATH"] = os.pathsep.join(
+    filter(None, [str(ROOT / "tools" / "python_startup"), os.environ.get("PYTHONPATH")]))
 
 # Top-tier smoke tests that exercise the broker-ledger replay path,
 # weekly leader sidecar, broker position/execution policy, operating
@@ -301,6 +305,7 @@ DEFAULT_TESTS: list[tuple[str, list[str]]] = [
     ("tests/public_portfolio_dashboard_smoke.py", []),
     ("tests/top_manager_discovery_signals_smoke.py", []),
     ("tests/etf_nport_history_smoke.py", []),
+    ("tests/parquet_exit_smoke.py", []),
 ]
 
 

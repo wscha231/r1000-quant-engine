@@ -430,6 +430,8 @@ A6_FIXED_PROOF_INPUTS = (
     'docs/A4_FLOW_RELATIONSHIPS_V1.md',
 )
 A6_FIXED_PROOF_PROGRAMS = (
+    'tools/python_startup/sitecustomize.py',
+    'tests/parquet_exit_smoke.py',
     'tools/a4_flow_relationships.py',
     'tools/a4_flow_price_inputs.py',
     'tools/a4_alfred_replay.py',
