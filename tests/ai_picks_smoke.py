@@ -117,6 +117,54 @@ class Release(unittest.TestCase):
         self.assertEqual(later, ["Acme now expects sales of $5.0 billion to $5.2 billion for the full year 2026."])
         self.assertNotIn("Item 1", " ".join(first))
 
+    @staticmethod
+    def page(*parts, filler=60):
+        """A release: a headline, `filler` paragraphs without figures and then `parts`; those that are not HTML become paragraphs."""
+        dull = [f"Segment {i} did what it did this quarter in every region it serves." for i in range(filler)]
+        return ai.plain("".join(p if p.startswith("<") else f"<p>{p}</p>" for p in ("Acme reports a good quarter with sales of $5 billion", *dull, *parts)))
+
+    def test_text_laid_out_in_a_table_is_kept(self):
+        prose = "<td>Sales rose 9% to $11 billion because people paid more often with cards at home and abroad.</td>"
+        lines = ai.plain("<p>Acme</p><table>" + f"<tr>{prose}<td>12%</td></tr>" * 9 + "</table>")
+        self.assertEqual(sum("rose 9% to $11 billion" in x for x in lines), 9)
+
+    def test_an_outlook_table_or_list_needs_only_its_heading(self):
+        rows = "".join(f"<tr><td>Revenue line {i}</td><td>$15.{i} - $16.{i}</td></tr>" for i in range(30))
+        for heading in ("Fourth Quarter Outlook", "Acme provides the following guidance:"):
+            _, later = ai.release(self.page(heading, f"<table>{rows}</table>"))
+            self.assertIn("Revenue line 0 $15.0 - $16.0 Revenue line 1", later[-1])
+            _, later = ai.release(self.page(heading, "&#8226; Tax rate of 11% &#8226; Capital spending of $2 billion", "Nothing else was said."))
+            self.assertEqual(later[-2:], ["• Tax rate of 11%", "• Capital spending of $2 billion"])
+        _, later = ai.release(self.page("Third Quarter Results", f"<table>{rows}</table>", "Tax rate of 11%"))
+        self.assertEqual(later, [])
+
+    def test_a_defined_term_is_not_a_quotation(self):
+        text = "Acme Inc. (the “Company”) said that sales rose 9% to $11 billion in the third quarter of 2026 (the “Quarter”), helped by prices."
+        said = "“We are proud of the 9% growth that our people reached in this quarter, and there is more to come from them,” said the chief."
+        first, _ = ai.release(self.page(text, said, text.replace("“", '"').replace("”", '"'), filler=0))
+        self.assertEqual(len(first), 3)
+
+    def test_an_outlook_after_the_legal_part_counts_when_there_is_no_other(self):
+        end = ("Non-GAAP Measures", "Acme expects many things that may not happen in fiscal 2030.", "2027 Outlook", "Sales of $6 billion")
+        self.assertEqual(ai.release(self.page(*end))[1], ["Sales of $6 billion"])
+        self.assertEqual(ai.release(self.page("Outlook", "Sales of $7 billion", *end))[1], ["Sales of $7 billion"])
+
+    def test_an_opening_without_figures_is_followed_by_the_first_part_with_them(self):
+        results = [f"Income of unit {i} rose {i}% to $3 billion in the third quarter, more than the $2 billion of a year ago." for i in range(1, 40)]
+        first, _ = ai.release(self.page(*results))
+        self.assertEqual(first[first.index("[further down]") + 1:][:2], results[:2])
+        self.assertLess(sum(map(len, first)), 3000)
+        lines = self.page(*results)
+        lines.insert(25, "Free cash flow is expected to rise by $1 billion")                  # in the part of the opening that gives way
+        self.assertIn(lines[25], ai.release(lines)[1])
+        self.assertNotIn("[further down]", ai.release(self.page(*results, filler=0))[0])
+
+    def test_the_figures_of_a_long_paragraph_are_kept(self):
+        text = "Our guidance for 2027 is as follows. " + "Demand is hard to foresee and may change with the weather or the mood of travellers. " * 19 + "We expect sales growth of 7% to 9%."
+        [got] = ai.release(self.page(text))[1]
+        self.assertTrue(got.startswith("Our guidance for 2027 is as follows. Demand is hard") and got.endswith(" We expect sales growth of 7% to 9%."), got)
+        self.assertLessEqual(len(got), 900)
+
     def test_the_first_exhibit_99_is_taken_and_menus_are_not(self):
         row = '<tr><td>{}</td><td><a href="{}">x</a></td><td scope="row">{}</td><td>9</td></tr>'
         page = '<a href="/index.htm">Home</a><table>' + row.format(1, "/ix?doc=/Archives/edgar/data/1/2/k.htm", "8-K") + \
@@ -131,6 +179,49 @@ class Release(unittest.TestCase):
             got = ai.reaction(stock, spy, pd.Timestamp(when))
             self.assertAlmostEqual(got[0], want[0])
             self.assertAlmostEqual(got[1], want[1])
+
+
+class Downloads(unittest.TestCase):
+    def test_a_new_sec_number_gets_the_quarters_of_the_old_one(self):
+        old = {"NetIncomeLoss": fact(year(2023, [1, 2, 3, 4]) + year(2024, [1, 2, 3, 4]) + year(2025, [5, 6, 7, 8]) + year(2022, [1, 2, 3, 4]))}
+        new = {"NetIncomeLoss": fact([(s, e, v, "2026-08-01") for s, e, v in (("2025-04-01", "2025-06-30", 6), ("2025-07-01", "2025-09-30", 7),
+                                                                              ("2026-04-01", "2026-06-30", 9), ("2026-07-01", "2026-09-30", 10))])}
+        other = {"NetIncomeLoss": fact(year(2025, [1, 6, 1, 1]))}                      # the same number by chance in one quarter
+        asked = []
+
+        def get(session, url, **_):
+            asked.append(url)
+            data = ({"data": [{"cik": c, "val": 6} for c in (3, 2, 9)] + [{"cik": 4, "val": 5}]} if "/frames/" in url else {"facts": {"us-gaap": {2: old, 3: other, 9: new}[int(url[-15:-5])]}})
+            return mock.Mock(content=json.dumps(data).encode())
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(ai, "get_with_retry", get):
+            q = ai.flows(ai.tagged(9, Path(tmp), None), "net")
+            self.assertEqual((len(q), q.iloc[0], q.iloc[-1]), (18, 1, 10))
+            self.assertIn("https://data.sec.gov/api/xbrl/frames/us-gaap/NetIncomeLoss/USD/CY2025Q2.json", asked)
+            asked.clear()
+            self.assertEqual(len(ai.flows(ai.tagged(2, Path(tmp), None), "net")), 16)     # on disk, and enough quarters of its own
+            self.assertEqual(asked, [])
+
+    def test_a_number_without_tagged_data_does_not_stop_the_month(self):
+        def get(session, url, **_):
+            raise RuntimeError(f"GET failed after 4 attempts: {url}: {status} Client Error")
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(ai, "get_with_retry", get):
+            status = 404                                                                # the first weeks of a new holding company
+            self.assertEqual(ai.tagged(9, Path(tmp), None), {})
+            status = 503                                                                # an outage: build again later
+            with self.assertRaises(RuntimeError):
+                ai.tagged(8, Path(tmp), None)
+
+    def test_a_failed_price_download_is_repeated_alone(self):
+        d, asked = pd.date_range("2026-12-01", periods=3), []
+
+        def load(names, threads, **_):
+            asked.append((tuple(names), threads))
+            ok = [t for t in names if t != "NO" and (t != "GS" or not threads)]            # GS: "database is locked" among the threads
+            return pd.concat({"Adj Close": pd.DataFrame(5.0, d, ok).reindex(columns=names)}, axis=1)
+        with mock.patch.dict(sys.modules, {"yfinance": mock.Mock(download=load)}):
+            got = ai.download(["SPY", "GS", "NO"])
+        self.assertEqual((sorted(got.columns), got["GS"].tolist()), (["GS", "SPY"], [5.0] * 3))
+        self.assertEqual(asked, [(("SPY", "GS", "NO"), 4), (("GS",), False), (("NO",), False)])
 
 
 class Companies(unittest.TestCase):

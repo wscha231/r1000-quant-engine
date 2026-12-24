@@ -226,37 +226,107 @@ PLAIN = re.compile(r"(?i)^(exhibit|ex-)\s*99|\.html?$|\bpage \d+$|^document$|^ne
                    r"|^tel(ephone)?\b|table of contents|webcast|conference call|dial[- ]in"
                    r"|^(media|investors?|contacts?)\b.{0,60}$|^these (non-gaap|statements)|^certain statements|^in addition to providing"
                    r"|non-gaap (financial )?measures? (is|are|include|exclude|should)")
-QUOTE = re.compile(r"[\"“”][^\"“”]{60,}[\"“”]?")        # what managers say about their own quarter
+QUOTE = re.compile(r"(?<!\S)[\"“](?=\S)[^\"“”]{60,}(?:[\"”]|$)")        # what managers say; not a term defined in (the "Term")
 STOP = re.compile(r"(?i)^\W*(cautionary|forward[- ]looking (statements?|information)|safe harbor|about non-gaap|use of non-gaap"
                   r"|non-gaap (financial )?(measures|information)|explanation of non-gaap)")
+SOON = re.compile(r"(?i)\b(outlook|guidance|forecasts?)\b")
+LEADS = re.compile(r"(?i)(outlook|guidance|forecast|expect|anticipat).*:$")
+SENTENCE = r"(?<=[.;:!?]) "
+CELL = re.compile(r"(?is)<t[dh]\b[^>]*>(.*?)</t[dh]>")
+FIGURE = re.compile(r"(?i)[$€]\s?\d|\d\s?(%|percent|billion|million)")
+DATES = re.compile(r"(?i)\b(jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\.? \d{1,2}\b|\b(1[789]|20)\d\d\b"
+                   r"|\bfy ?\d+|\bq\d|\(\d+\)|\bsection \d+\w?|\bpages? \d+")
+
+
+def words(piece: str) -> str:
+    return re.sub(r"\s+", " ", html.unescape(re.sub(r"<[^>]+>", " ", piece))).strip()
+
+
+def prose(x: str) -> bool:
+    return len(x) >= 80 and len(re.findall(r"[A-Za-z]", x)) > 0.6 * len(x)
+
+
+def number(x: str) -> bool:
+    """A number next to a word; dates, page numbers and footnote marks do not count."""
+    x = DATES.sub("", x)
+    return bool(re.search(r"\d", x) and re.search(r"[A-Za-z]{3}", x))
 
 
 def plain(page: str) -> list[str]:
-    """Readable lines of a filing page. Large tables are left out: the numbers come from the tagged data."""
+    """Readable lines of a filing page. Large tables of numbers are left out, the tagged data has them, except where they belong to the outlook."""
     def table(m: re.Match) -> str:
-        t = html.unescape(re.sub(r"\s+", " ", re.sub(r"<[^>]+>", " ", m[0])))
-        return "\n" + t + "\n" if len(t) < 700 or (len(t) < 2500 and re.search(r"(?i)outlook|guidance", t)) else "\n"
+        t = words(m[0])
+        if len(t) < 700:
+            return f"\n{html.escape(t, False)}\n"
+        if sum(len(c) for c in map(words, CELL.findall(m[0])) if prose(c)) > 0.4 * len(t):          # text laid out in a table
+            return CELL.sub(lambda c: c[1] + "\n" if prose(words(c[1])) else html.escape(words(c[1]), False) + " ", m[0])
+        before = words(m.string[max(0, m.start() - 3000):m.start()])[-200:]
+        return f"\n{html.escape(t[:2500], False)}\n" if SOON.search(before) or (len(t) < 2500 and SOON.search(t)) else "\n"
     page = re.sub(r"(?is)<(script|style|title|ix:header)\b.*?</\1>", " ", page)
     page = re.sub(r"(?i)<(br|/p|/div|/tr|/li|/h\d)[^>]*>", "\n", re.sub(r"(?is)<table\b.*?</table>", table, page))
-    lines = (re.sub(r"[ \t\xa0\u200b]+", " ", x).strip() for x in html.unescape(re.sub(r"<[^>]+>", " ", page)).splitlines())
+    page = re.sub(r"\s([●•▪◦■])(?=\s)", r"\n\1", html.unescape(re.sub(r"<[^>]+>", " ", page)))        # one line for each bullet
+    lines = (re.sub(r"[ \t\xa0\u200b]+", " ", x).strip() for x in page.splitlines())
     return [x for x in lines if len(x) > 2]
 
 
-def release(lines: list[str], head: int = 2400, more: int = 1400, longest: int = 500) -> tuple[list[str], list[str]]:
-    """The opening of an earnings release and, from the rest, the paragraphs that look ahead (those with figures first). No quotes."""
-    stop = next((i for i, x in enumerate(lines) if i > 8 and STOP.match(x)), len(lines))
-    body = [x for x in lines[:stop] if not PLAIN.search(x) and len(QUOTE.sub("", x)) > len(x) / 2]
-    first, size = [], 0
-    while body and size < head:
-        first.append(body.pop(0)[: 2 * longest])
-        size += len(first[-1])
-    later = [(i, x[:longest]) for i, x in enumerate(body) if len(x) > 40 and AHEAD.search(x)]
-    later.sort(key=lambda r: (not re.search(r"\d", r[1]) or not re.search(r"(?i)outlook|guidance|expect", r[1]), r[0]))
+def shorter(x: str, longest: int) -> str:
+    """A paragraph that is too long keeps its first sentence, then those with figures, then the others while there is room."""
+    if len(x) <= longest or not prose(x):
+        return x[:longest]
+    parts, room, keep = re.split(SENTENCE, x), longest, {}
+    for i in sorted(range(len(parts)), key=lambda i: (i > 0 and not number(parts[i]), i)):
+        if room > 0:
+            keep[i] = parts[i][:room]
+            room -= len(keep[i]) + 1
+    return " ".join(keep[i] for i in sorted(keep))
+
+
+def fill(lines: list[str], size: int, longest: int) -> list[str]:
+    """The first lines, up to `size` characters together."""
+    out, n = [], 0
+    for x in lines:
+        if n >= size:
+            break
+        out.append(x[:longest])
+        n += len(out[-1])
+    return out
+
+
+def release(lines: list[str], head: int = 2400, more: int = 1800, longest: int = 500) -> tuple[list[str], list[str]]:
+    """The opening of an earnings release and, from the rest, what looks ahead: the figures of the outlook first."""
+    stop = next((i for i, x in enumerate(lines) if i > 8 and STOP.match(x)), len(lines))        # the legal part; the first lines are headlines
+    rows, left = [], 0                            # each line, whether it has figures of the outlook, whether it comes before the legal part
+    for i, x in enumerate(lines):
+        if len(QUOTE.sub("", x)) <= len(x) / 2:   # of what managers say only the figures of the outlook
+            x = " ".join(s for s in re.split(SENTENCE, x) if number(s) and AHEAD.search(s))
+        if not x or PLAIN.search(x) or (re.search("(?i)forward-looking", x) and not FIGURE.search(x)):
+            continue
+        rows.append((x, (left > 0 or bool(SOON.search(x[:100]))) and number(x), i < stop))
+        left -= min(len(x), 300)
+        if i > 8 and (len(x) < 140 and x[0].isalnum() and x[-1] not in ".;," and SOON.search(x) or LEADS.search(x)):
+            left = 900                            # characters that belong to this heading
+    figures = lambda part: sum(len(FIGURE.findall(x)) for x in part)  # noqa: E731
+    first = fill([x for x, _, before in rows if before], head, 2 * longest)
+    n = len(first)
+    if figures(first) < 5:                        # a list of contents or a letter: go on with the first part that is full of figures
+        text = [x for x, *_ in rows if prose(x) or len(x) < 80]
+        parts = [fill(text[i:], head - 600, 2 * longest) for i, x in enumerate(text) if FIGURE.search(x)]
+        best = max(map(figures, parts), default=0)
+        if best >= 10:
+            first = fill(first, 600, longest)
+            n = len(first)
+            first += ["[further down]", *next(p for p in parts if figures(p) >= best / 2)]
+    rest = [(i, *r) for i, r in enumerate(rows) if i >= n and r[0][: 2 * longest] not in first]
+    later = [(i, x, under) for i, x, under, before in rest if before and (under or len(x) > 40 and AHEAD.search(x))]
+    if not any(under or number(x) and SOON.search(x) for _, x, under in later):
+        later += [(i, x, under) for i, x, under, before in rest if under and not before]
+    order = lambda r: 0 if r[2] else 1 if number(r[1]) and re.search(r"(?i)outlook|guidance|expect", r[1]) else 2  # noqa: E731
+    later.sort(key=lambda r: (order(r), r[0]))
     kept, size = [], 0
-    for i, x in later:
+    for r in later:
         if size < more:
-            kept.append((i, x))
-            size += len(x)
+            kept.append((r[0], shorter(r[1], 900 if order(r) < 2 else longest)))
+            size += len(kept[-1][1])
     return first, [x for _, x in sorted(kept)]
 
 
@@ -349,35 +419,69 @@ def describe(row: dict, px: pd.Series, close: pd.DataFrame, record: dict | None,
     return top, rest, stats | more | {"r6": px["r6"], "r12": px["r12"]}
 
 
-def gather(row: dict, raw: Path, session) -> tuple[dict, dict, str | None]:
-    """Filing index, tagged numbers and the newest earnings release of one company, kept on disk so a stopped build can go on."""
-    def get(name: str, url: str, keep=lambda b: b) -> bytes:
-        p = raw / name
-        if not p.exists():
-            p.write_bytes(keep(get_with_retry(session, url, throttle_s=0.35).content))
-        return p.read_bytes()
+def kept(raw: Path, session, name: str, url: str, keep=lambda b: b) -> bytes:
+    """A download that stays on disk, so that a stopped build can go on."""
+    p = raw / name
+    if not p.exists():
+        p.write_bytes(keep(get_with_retry(session, url, throttle_s=0.35).content))
+    return p.read_bytes()
 
-    def used(b: bytes) -> bytes:        # a few of several hundred tags: the whole files would not fit in memory
+
+def tagged(c: int, raw: Path, session) -> dict:
+    """The tagged numbers of a company. If it got a new SEC number (a new parent, another home state), its history is under the old one:
+    the registrant that reported the same net income in the same quarters."""
+    def used(b: bytes) -> bytes:                  # a few of several hundred tags: the whole files would not fit in memory
         tags = json.loads(b).get("facts", {}).get("us-gaap", {})
         return json.dumps({t: tags[t] for names in TAGS.values() for t in names if t in tags}).encode()
+
+    def read(n: int) -> tuple[dict, pd.Series]:
+        try:
+            facts = json.loads(kept(raw, session, f"{n}_facts.json", f"https://data.sec.gov/api/xbrl/companyfacts/CIK{n:010d}.json", used))
+        except RuntimeError as e:
+            if "404 Client Error" not in str(e):
+                raise
+            facts = {}                            # a company too new to have tagged data must not stop the month
+        return facts, flows({"NetIncomeLoss": facts.get("NetIncomeLoss", {})}, "net")
+    facts, net = read(c)
+    if len(net) and len(flows(facts, "net")) < 13:      # nine quarters and the four before them for the growth over a year
+        day = net.index[0] - pd.Timedelta(days=45)
+        quarter = f"CY{day.year}Q{day.quarter}"
+        try:
+            rows = json.loads(kept(raw, session, f"{c}_{quarter}.json", f"https://data.sec.gov/api/xbrl/frames/us-gaap/NetIncomeLoss/USD/{quarter}.json"))["data"]
+        except RuntimeError:                      # no list of that quarter: the company keeps the quarters it has
+            rows = []
+        for n in sorted({x["cik"] for x in rows if x["val"] == net.iloc[0]} - {c}):
+            old, was = read(n)
+            both = net.index.intersection(was.index)
+            if len(both) > 1 and (net[both] == was[both]).all():
+                for tag, x in old.items():
+                    for unit, values in x["units"].items():
+                        facts.setdefault(tag, {"units": {}})["units"].setdefault(unit, []).extend(values)
+    return facts
+
+
+def gather(row: dict, raw: Path, session) -> tuple[dict, dict, str | None]:
+    """Filing index, tagged numbers and the newest earnings release of one company."""
     t, c = row["ticker"], int(row["cik"])
-    sub = json.loads(get(f"{t}_filings.json", f"https://data.sec.gov/submissions/CIK{c:010d}.json"))
-    facts = json.loads(get(f"{t}_facts.json", f"https://data.sec.gov/api/xbrl/companyfacts/CIK{c:010d}.json", used))
+    sub, facts = json.loads(kept(raw, session, f"{t}_filings.json", f"https://data.sec.gov/submissions/CIK{c:010d}.json")), tagged(c, raw, session)
     f = filings(sub)
     for a in f[(f["form"] == "8-K") & f["items"].str.contains("2.02")]["accession"].head(1):
-        where = exhibit(get(f"{t}_index.htm", f"https://www.sec.gov/Archives/edgar/data/{c}/{a.replace('-', '')}/{a}-index.htm").decode("utf-8", "replace"))
+        index = kept(raw, session, f"{t}_index.htm", f"https://www.sec.gov/Archives/edgar/data/{c}/{a.replace('-', '')}/{a}-index.htm")
+        where = exhibit(index.decode("utf-8", "replace"))
         if where:
-            return sub, facts, get(f"{t}_release.htm", "https://www.sec.gov" + where).decode("utf-8", "replace")
+            return sub, facts, kept(raw, session, f"{t}_release.htm", "https://www.sec.gov" + where).decode("utf-8", "replace")
     return sub, facts, None
 
 
 def download(tickers: list[str]) -> pd.DataFrame:
-    """Adjusted closes of a little over three years."""
+    """Adjusted closes of a little over three years. What fails among the threads (a locked cache, a lost request) is asked for once more, alone."""
     import yfinance as yf
-    parts = [yf.download(tickers[i:i + 50], period="1150d", auto_adjust=False, progress=False, threads=4)["Adj Close"] for i in range(0, len(tickers), 50)]
-    d = pd.concat(parts, axis=1)
+    get = lambda names, threads: yf.download(names, period="1150d", auto_adjust=False, progress=False, threads=threads)["Adj Close"]  # noqa: E731
+    d = pd.concat([get(tickers[i:i + 50], 4) for i in range(0, len(tickers), 50)], axis=1)
+    lost = [t for t in tickers if t not in d or d[t].isna().all()]
+    d = pd.concat([d.drop(columns=lost, errors="ignore"), *(get([t], False) for t in lost)], axis=1)
     d.index = pd.DatetimeIndex(d.index).tz_localize(None).normalize()
-    return d[d["SPY"].notna()].dropna(axis=1, how="all")
+    return d[d["SPY"].notna()].sort_index().dropna(axis=1, how="all")
 
 
 def analysts(tickers: list[str], path: Path) -> dict[str, dict]:
