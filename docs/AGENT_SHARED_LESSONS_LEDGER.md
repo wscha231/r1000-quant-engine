@@ -13595,3 +13595,17 @@ Registered in `research/qqq_core/prereg/CONCENTRATION_V1.md`, result in
   must still end the older portfolio, a share "of the reported value" must use reported values, and a
   random account must draw from everyone who could be chosen. The separate recomputation had matched
   to 5e-16 because it shared the first two misreadings. Recompute from the registration, not the code.
+
+## 2026-12-24 - 40% QLD beside low-risk stocks beat QQQ in every test but only by taking more risk
+
+Registered in `research/qqq_core/prereg/QLD_STOCKS_V1.md`, result in
+`research/qqq_core/results/QLD_STOCKS_V1_RESULT.md`. Verdict: fail. Target stays QQQ 100%.
+
+- A 2x fund frees money, so what sits beside it must beat cash and the fund's cost, not QQQ. This lowers
+  the hurdle, but the extra return is mostly the premium on about 140% stock exposure.
+- Development 1971-2006: +2.5 points a year at the index's volatility. Sealed 2006-07 to 2026-10: +0.45
+  points with higher volatility and a drawdown of -61% against -50%. 1926-1971 stand-in: +1.19. Pooled z 0.98.
+- Always compare a levered mix with QQQ plus QLD at the same volatility: that simple mix did better (17.0%
+  against 16.6%) in the sealed period.
+- Gold and Treasuries beside QLD were dropped in development (-0.4 points a year, 1975-2006).
+- Do not re-test other QLD shares or other stock groups in this structure on these periods.
