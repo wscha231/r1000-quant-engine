@@ -13704,3 +13704,16 @@ Research only, on the already used 2018-11 to 2026-11 period; the earlier period
   t 1.77 against QQQ, nothing gained over fixed weights since 2000, and less after yearly tax.
 - Prices downloaded in one table with an asset that trades on weekends lost every Monday return of the others under
   `pct_change(fill_method=None)`. Compute returns on each asset's own days and check growth against first and last price.
+
+## 2026-12-25 - What the free plans of Finnhub, EODHD and Twelve Data answer
+
+One read-only run of `data_source_probe.yml` on master, actions run 51762745043. Eleven small requests to three vendors.
+
+- Answered: Finnhub opinion counts by month (last 4 months), earnings surprises (last 4 quarters) and coming report
+  dates; EODHD and Twelve Data daily ETF prices to 2026-12-24.
+- Not in the plan: fund size, NAV and holdings of ETFs (Finnhub, EODHD, Twelve Data), analyst estimates and their
+  changes (all three), and the history of opinion changes (Finnhub).
+- FMP was not asked. It needs a person to read the shared quota on the vendor's site first.
+- The log masks the keys and holds only result codes, row counts and dates, so no key appeared in it.
+- Next: keep fund flows on the iShares and SSGA files and estimates on Yahoo. EODHD and Twelve Data can serve as a
+  second source for a missing ETF close.
