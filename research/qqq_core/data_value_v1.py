@@ -46,6 +46,8 @@ def study(d: pd.DataFrame, names: list[str], market: pd.Series, qqq: pd.Series, 
     d = d[d.signalname.isin(names)]
     wide = {k: d[d.port == p].pivot(index="month", columns="signalname", values="ret").loc[FIRST:LAST] / 100 for k, p in (("ls", "LS"), ("good", "05"))}
     ls, good = family(wide["ls"]), family(wide["good"])
+    if ls.empty:
+        return {"worth_getting": None, "not_judged": "fewer than two signals in the file", "in_file": list(wide["ls"].columns)}
     h = len(ls) // 2
     after = wide["ls"].copy()
     for c in after:

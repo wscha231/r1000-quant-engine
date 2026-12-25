@@ -33,6 +33,11 @@ class Value(unittest.TestCase):
         self.assertEqual(r["after_the_papers"]["months"], 120)
         self.assertTrue(r["worth_getting"])
 
+    def test_a_family_with_one_signal_is_not_judged(self):
+        one = pd.Series(0.0, M)
+        r = dv.study(rows("a", lambda m: 1.0, lambda m: 1.0), ["a", "b"], one, one, pd.Series({"a": 2015}))
+        self.assertEqual((r["worth_getting"], r["in_file"]), (None, ["a"]))
+
     def test_every_gate_can_fail(self):
         up, noise = pd.Series(np.tile([.03, -.01], 60)), pd.Series(np.tile([.03, -.0299], 60))
         self.assertTrue(dv.judge(up, up)["worth_getting"])
