@@ -13673,3 +13673,20 @@ Fixed in `research/qqq_core/ai_picks.py` before the first scores are sealed. Tar
 - `fetch_all` in `data_system/collectors/yahoo_estimates.py` asks again at the end for what failed. Replayed with the
   real library, refusals of up to 14 minutes leave no gap, and a lasting one ends after 17 minutes instead of two hours.
 - When rows are missing, look at which ones, not only at how many.
+
+## 2026-12-25 - The goal of 1.5x SPY with a drawdown near SPY's: what comes close and what does not
+
+Owner's first goal: a yearly return of at least 1.5x SPY's over several years and a drawdown near SPY's (read as within
+5 points). Scores in `research/qqq_core/results/goal15_scan.json`, the registered test in `STACK_V1`. Target stays QQQ 100%.
+
+- No holding or rule met the goal across eras: 0 of 17,858 fixed mixes from 1999, 2007 and 2016 together, 0 of 200 monthly
+  rules in four eras, both with hindsight. Leading industries made 1.29x the market in 1963-1998 and 0.90x after 2007.
+- Closest: QLD 50, gold 25, trend funds 25. 1.53x SPY with a 50% drawdown since 2007-12 (SPY 52%), 1.46x and 34% since
+  2016-02 (SPY 34%). Treasuries in place of the trend funds gave 42% because they fell with stocks in 2022.
+- It passed its registered gates on 1973-2007 (16.0% a year, Nasdaq 11.5%, S&P 11.0%), but on trend returns of 10.5 points
+  a year over T-bills. Real funds have made 1.2 since 2007; with that little it would have failed one gate. State what a pass
+  rests on before proposing anything.
+- 1.5x needs the full Nasdaq exposure, and that exposure lost 78% in 2000-2002 (S&P 48%). The two halves of the goal conflict
+  in such a crash.
+- Yahoo's adjusted closes of VFINX lack dividends before 1987: 9.3% for 1986 against a published 18.7%. That made the Nasdaq
+  look ahead of the S&P in the 1980s when it was behind. Check a benchmark against published yearly returns before using it.

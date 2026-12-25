@@ -5,6 +5,7 @@ Inputs in <R1000_PRIVATE_DATA_DIR>/qqq_core/stack (never committed): Yahoo adjus
   python research/qqq_core/stack_v1.py fetch    # download the inputs
   python research/qqq_core/stack_v1.py proxy    # the stand-in for trend funds against the real ones, 2010-01 to 2026-11
   python research/qqq_core/stack_v1.py run      # once -> results/stack_v1.json
+  python research/qqq_core/stack_v1.py after    # descriptions added after the run, not gates -> results/stack_v1_after.json
 """
 from __future__ import annotations
 
@@ -20,7 +21,7 @@ import pandas as pd
 
 HERE = Path(__file__).resolve().parent
 RAW = Path(os.environ.get("R1000_PRIVATE_DATA_DIR") or (HERE.parents[1] / "data_system" / "private")) / "qqq_core" / "stack"
-RESULT = HERE / "results" / "stack_v1.json"
+RESULT, AFTER = HERE / "results" / "stack_v1.json", HERE / "results" / "stack_v1_after.json"
 
 # ---- registered constants
 MIX = {"two": 0.50, "gold": 0.25, "trend": 0.25}
@@ -203,7 +204,7 @@ def compare(v: pd.Series, s: pd.Series, q: pd.Series, a: str, b: str) -> dict:
             "t_against_qqq": float(u.mean() / u.std() * len(u) ** 0.5)}
 
 
-def goal_windows(v: pd.Series, s: pd.Series, years: int) -> dict:
+def goal_windows(v: pd.Series, s: pd.Series, years: int, times: float = 1.5) -> dict:
     """Of all windows of `years` starting at a month-end: the share with 1.5x the S&P (or no loss where the S&P lost),
     the share with a drawdown within 5 points of the S&P's, and the share with both."""
     e = v.groupby(v.index.to_period("M")).tail(1).index
@@ -213,7 +214,7 @@ def goal_windows(v: pd.Series, s: pd.Series, years: int) -> dict:
         if b > v.index[-1]:
             break
         x, y = v.loc[a:b], s.loc[a:b]
-        hit.append((cagr(x) >= 1.5 * cagr(y) if cagr(y) > 0 else cagr(x) >= 0, drop(x) >= drop(y) - 0.05))
+        hit.append((cagr(x) >= times * cagr(y) if cagr(y) > 0 else cagr(x) >= 0, drop(x) >= drop(y) - 0.05))
     h = np.array(hit)
     return {"windows": len(h), "return": float(h[:, 0].mean()), "drawdown": float(h[:, 1].mean()), "both": float(h.all(axis=1).mean())}
 
@@ -245,6 +246,40 @@ def run() -> dict:
             "years": {y: [float(x.loc[str(y)].iloc[-1] / x.loc[:f"{max(y - 1, 1973)}"].iloc[-1 if y > 1973 else 0] - 1) for x in (v, s, q)] for y in range(1973, 2027)}}
 
 
+def after() -> dict:
+    """What the registered result rests on. Written after the run; nothing here is a test."""
+    p, days = load()
+    fake, real, check = proxy(p, days)
+    full = table(p, days, fake, real, check["haircut"])
+    d, old = full.loc[OLD[0]:], full.loc[OLD[0]:].index <= OLD[1]
+    s, q, v = account(d, {"spy": 1.0}), account(d, {"qqq": 1.0}), account(d, MIX)
+    over = {k: (np.log1p(d[k]) - np.log1p(d["cash"])) for k in ("trend", "gold")}
+    was, now = (float(over["trend"][x].mean() * 252) for x in (old, ~old))
+    weak = d.assign(trend=np.where(old, np.exp(np.log1p(d["trend"]) - (was - now) / 252) - 1, d["trend"]))
+    two_spy = change(pd.read_csv(RAW / "more.csv", index_col=0, parse_dates=True), "SSO", d.index).combine_first(2 * d["spy"] - d["cash"] - FUND / 252)
+    spans = {"old": OLD, "old_1": THIRDS[0], "old_2": THIRDS[1], "old_3": THIRDS[2], "all": ("1973-01-01", LAST), **{a[:7]: (a, b) for a, b in [*SEEN, ("2021-12-31", LAST)]}}
+    kinds = {"registered": v, "old_trend_as_weak_as_since_2007": account(weak, MIX), "half_nasdaq_half_sp500": account(
+        d.assign(two_spy=two_spy), {"two": .25, "two_spy": .25, "gold": .25, "trend": .25}), "sp500_only": account(
+        d.assign(two_spy=two_spy), {"two_spy": .5, "gold": .25, "trend": .25})}
+    funds = {}
+    for t in FUNDS:
+        r = on(p[t].dropna(), days, 5).pct_change(fill_method=None).dropna()              # a day without a price is carried over
+        r = r[r.index >= r.index[0] + pd.offsets.MonthBegin(1)]
+        x = full.loc[r.index[0]:].assign(trend=r)
+        a, b = account(x, MIX), account(x, {"spy": 1.0})
+        funds[t] = {"from": str(r.index[0].date()), "times_spy": cagr(a) / cagr(b), "drop": drop(a), "spy_drop": drop(b)}
+    back = {}
+    for n, x in (("stack", v), ("qqq", q)):
+        top = x.loc["2000-03-01":"2000-04-30"].idxmax()
+        back[n] = [str(top.date()), str(x.loc[top:][x.loc[top:] > x[top]].index[0].date())]
+    return {"high_of_2000_and_the_day_it_was_passed": back, "trend_over_bills_per_year": {"1973-2007": was, "since_2007": now},
+            "gold_over_bills_per_year": {f"{a}-{b}": float(over["gold"].loc[str(a):str(b)].mean() * 252) for a, b in ((1973, 1984), (1985, 1995), (1996, 2006), (2007, 2018), (2019, 2026))},
+            "spans": {n: {k: {j: compare(x, s, q, *y)[j] for j in ("cagr", "times_spy", "qqq", "drop")} for k, y in spans.items()} for n, x in kinds.items()},
+            "windows": {f"{'from 1973' if a[:4] == '1973' else 'from 2007-03'}, {y} years, {t}x": {n: goal_windows(x.loc[a:], s.loc[a:], y, t) for n, x in (("stack", v), ("qqq", q))}
+                        for a in ("1973-01-01", "2007-02-28") for y in (5, 10) for t in (1.2, 1.3, 1.5)},
+            "each_fund": funds}
+
+
 def fetch() -> None:
     import requests
     import yfinance as yf
@@ -266,6 +301,9 @@ def main(argv: list[str]) -> int:
         fetch()
     elif argv == ["proxy"]:
         print(json.dumps(proxy(*load())[2], indent=1))
+    elif argv == ["after"]:
+        AFTER.write_text(json.dumps(after(), indent=1) + "\n", encoding="utf-8")
+        print(AFTER.read_text(encoding="utf-8"))
     elif argv == ["run"]:
         if RESULT.exists():
             raise SystemExit(f"{RESULT.name} exists: the registered run happens once")
