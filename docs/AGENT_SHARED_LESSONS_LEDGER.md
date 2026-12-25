@@ -13712,3 +13712,30 @@ Owner's first goal: a yearly return of at least 1.5x SPY's over several years an
   the best past figures of the 13 funds, so they are not an expectation.
 - Yahoo's adjusted closes of VFINX lack dividends before 1987: 9.3% for 1986 against a published 18.7%. That made the Nasdaq
   look ahead of the S&P in the 1980s when it was behind. Check a benchmark against published yearly returns before using it.
+
+## 2026-12-25 - Buying and selling leaders by price trend lost to simply holding them
+
+Research only, on the already used 2018-11 to 2026-11 period; the earlier period was not opened. Target stays QQQ 100%.
+
+- Eight large leaders bought near one-year highs and sold on a broken trend, idle money in QQQ: ten versions earned
+  3.7% to 17.2% a year, QQQ 19.2%. The same leaders rotated by rank alone earned 25.4%, and a 200-day exit cut that to
+  19.6%. That 25.4% is no candidate either: nearly the same rule earned 4.2% against 12.8% in 2008 to 2018.
+- Exits and re-entries on the names of the private stock rule (8 versions, three formation months each) were worse than
+  none in every version. Compare a timing rule with the same names without it, not only with the index.
+- Moving 25% each into gold and Treasuries by their 12-month trend (`ACTIVE_OVERLAY_V1`) missed its registered marks:
+  t 1.77 against QQQ, nothing gained over fixed weights since 2000, and less after yearly tax.
+- Prices downloaded in one table with an asset that trades on weekends lost every Monday return of the others under
+  `pct_change(fill_method=None)`. Compute returns on each asset's own days and check growth against first and last price.
+
+## 2026-12-25 - What the free plans of Finnhub, EODHD and Twelve Data answer
+
+One read-only run of `data_source_probe.yml` on master, actions run 51762745043. Eleven small requests to three vendors.
+
+- Answered: Finnhub opinion counts by month (last 4 months), earnings surprises (last 4 quarters) and coming report
+  dates; EODHD and Twelve Data daily ETF prices to 2026-12-24.
+- Not in the plan: fund size, NAV and holdings of ETFs (Finnhub, EODHD, Twelve Data), analyst estimates and their
+  changes (all three), and the history of opinion changes (Finnhub).
+- FMP was not asked. It needs a person to read the shared quota on the vendor's site first.
+- The log masks the keys and holds only result codes, row counts and dates, so no key appeared in it.
+- Next: keep fund flows on the iShares and SSGA files and estimates on Yahoo. EODHD and Twelve Data can serve as a
+  second source for a missing ETF close.

@@ -350,8 +350,9 @@ class Workflow(unittest.TestCase):
     def test_only_the_watched_accounts_get_the_alpaca_key(self):
         text = (ROOT / ".github" / "workflows" / "core_paper_daily.yml").read_text(encoding="utf-8")
         steps = {s.split("\n")[0]: s for s in text.split("      - name: ")[1:]}
-        self.assertEqual([n for n, s in steps.items() if "secrets.ALPACA" in s], ["Record the watched account of QLD, gold and trend-following",
-                                                                                         "Record the watched copy account", "Record the watched account of AI picks"])
+        self.assertEqual([n for n, s in steps.items() if "secrets.ALPACA" in s],
+                         ["Record the watched account of QLD, gold and trend-following", "Record the watched copy account",
+                          "Record the watched account of AI picks", "Record the watched account that is managed actively"])
 
     def test_a_failure_leaves_the_qqq_account_and_the_report_alone(self):
         text = (ROOT / ".github" / "workflows" / "core_paper_daily.yml").read_text(encoding="utf-8")

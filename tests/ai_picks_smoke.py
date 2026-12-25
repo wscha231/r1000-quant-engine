@@ -528,7 +528,7 @@ class Workflow(unittest.TestCase):
         self.assertIn('--ai "$AI_LEDGER"', steps["Store the monthly report as a Google document"])
 
     def test_scores_are_only_read(self):
-        self.assertEqual(re.findall(r'rclone copy "([^"]*)" "([^"]*)"(.*)', self.TEXT),
+        self.assertEqual(re.findall(r'rclone copy "([^"]*)" "(\$AI_[^"]*)"(.*)', self.TEXT),
                          [("$CORE/ai_picks", "$AI_SCORES", " --include 'scores_*.jsonl' --drive-use-created-date || exit 1")])      # not the uploader's file time
 
 
