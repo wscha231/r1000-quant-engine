@@ -13829,3 +13829,19 @@ Target stays QQQ 100%. No Paper account.
   Demand an exact zero difference in this check; "almost equal" hid both.
 - A 40,000-column Parquet file takes about 7 GB to read whole. Read the needed columns in blocks.
 - 1995-2025 is spent for learned stock picks on this file. Do not retry with other learners, signal lists or account shapes.
+
+## 2026-12-26 - Signals rebuilt from filings were wrong until a second source was compared
+
+Affects only the reference section of `research/qqq_core/results/ELITE_V1_RESULT.md`; the registered test used the library file.
+
+- SEC companyfacts mixes proxy-statement rows (pay-versus-performance net income) with annual reports. Companies whose only
+  `NetIncomeLoss` rows came from a 2026 proxy had no past accounts. Drop forms ending in 14A or 14C.
+- A fixed tag order dated 40-52% of fiscal 2016-2017 accounts more than 200 days late. Take the tag that was filed first and
+  give every number its own public date.
+- Some share counts are filed in thousands or millions; net income over earnings per share shows the unit. A company with a
+  finance arm can report interest and no debt tag; treat its debt as unknown, not zero.
+- Fourth-quarter share counts are not reported, and the nearest count came from the next quarter, after the date. Only the
+  cut-data check on the live builder showed it. Run that check on the builder used for current names, not only on the test.
+- Yearly rank correlation with the library's own score rose from 0.80-0.91 to 0.92-0.96. Repairs were chosen by closeness to
+  the library's values, not by returns, although returns of the first version had been seen. Both versions are reported.
+- Before a current list is shown, compare market value, sales and enterprise multiple with a second source.
