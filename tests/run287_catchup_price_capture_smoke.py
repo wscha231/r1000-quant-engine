@@ -322,7 +322,28 @@ def test_yahoo_replay_uses_actual_share_units() -> None:
     assert "Stock Splits" not in unchanged
 
 
+def test_split_conversion_rejects_ambiguous_sessions() -> None:
+    def sample(dates, ratios):
+        frame = pd.DataFrame(100.0, index=dates, columns=["Open", "High", "Low", "Close"])
+        frame["Stock Splits"] = ratios
+        return normalize_download_frame(frame, "AAA", "AAA", paper_split_basis=True)
+
+    days = ["2026-11-19", "2026-11-20"]
+    for ambiguous in (
+        pd.Timestamp("2026-11-20 12:00"), "2026-11-20", "bad-date", None,
+        20261120, 20261120.0, "20261120", "2026-11", "today",
+    ):
+        assert sample(days + [ambiguous], [0, 8, 8]).empty
+    assert sample(days, [0, float("nan")]).empty
+    assert not sample(pd.to_datetime(days).tz_localize("America/New_York"), [0, 8]).empty
+    for ratio in (8.0, 0.125):
+        bars = sample(days, [0, ratio])
+        assert bars["Close"].tolist() == [100 * ratio, 100]
+        assert 8 * bars["Close"].iloc[0] == (8 * ratio) * bars["Close"].iloc[1]
+
+
 if __name__ == "__main__":
+    test_split_conversion_rejects_ambiguous_sessions()
     test_capture_binds_both_target_books_and_excludes_future_rows()
     test_capture_fails_closed_on_missing_intermediate_close()
     test_capture_fails_closed_on_price_or_paper_tamper()
