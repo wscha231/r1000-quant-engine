@@ -13813,3 +13813,19 @@ Watched Paper account only. Target stays QQQ 100%.
   no warning. The three warnings since 2010 all bought back at higher prices.
 - Gold or bills as the refuge changed the yearly return by less than 0.3 points. The timing decides, not the refuge.
 - This is a description of years already read, computed before the rule document was written. Not independent evidence.
+
+## 2026-12-25 - A yearly-taught model picked QQQ-like stocks and still did not beat QQQ
+
+Registered in `research/qqq_core/prereg/ELITE_V1.md`, result in `research/qqq_core/results/ELITE_V1_RESULT.md`.
+Target stays QQQ 100%. No Paper account.
+
+- Ridge and boosted trees on 63 signals, taught every December on finished outcomes only, choosing among the 150 of the 500
+  largest companies that move most like the Nasdaq. 20 equal positions made 14.5% a year after cost over 1995-01 to 2025-11,
+  60 positions by size 14.0%, QQQ 14.9%, the S&P 500 11.2%. The skill t was 1.25 (gate 2.5); it had been 3.48 in 1974-1994.
+- Why stock picks lose to QQQ: since 2007 the 150 similar stocks made 11.8% with equal money, 15.4% by size, and QQQ 16.0%.
+  Spreading money evenly starts about 4 points a year behind the largest companies, and selection returned less than 1 point.
+- Two look-ahead leaks were found before registration by cutting the data at an earlier date and teaching again: a stock that
+  vanishes and later returns was treated differently from one that never returns, and a score was scaled with later months.
+  Demand an exact zero difference in this check; "almost equal" hid both.
+- A 40,000-column Parquet file takes about 7 GB to read whole. Read the needed columns in blocks.
+- 1995-2025 is spent for learned stock picks on this file. Do not retry with other learners, signal lists or account shapes.
