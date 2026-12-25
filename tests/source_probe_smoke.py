@@ -6,7 +6,7 @@ import sys
 import unittest
 import unittest.mock
 from collections import Counter
-from datetime import date
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from urllib.error import HTTPError
 
@@ -15,7 +15,13 @@ sys.path.insert(0, str(ROOT / "data_system" / "collectors"))
 import source_probe as sp  # noqa: E402
 
 DAY = date(2026, 12, 25)
+NOW = datetime(2026, 12, 25, 12, tzinfo=timezone.utc)
 ENV = {k: f"SECRET{i}" for i, k in enumerate(sp.KEYS.values())}
+SEEN = {"FMP_QUOTA_VERIFIED_AT_UTC": "2026-12-25T11:50:00Z"}
+
+
+def usage(used, limit=20, day="2026-12-25"):
+    return 200, {"apiRequests": used, "dailyRateLimit": limit, "apiRequestsDate": day}
 
 
 def ask(vendor, what):
@@ -42,13 +48,56 @@ class Probe(unittest.TestCase):
         asked = Counter()
 
         def get(a, key):
-            asked[a.vendor] += 1
             self.assertEqual(key, ENV[sp.KEYS[a.vendor]])
+            if a == sp.EODHD_USAGE:
+                return usage(0)
+            asked[a.vendor] += 1
             return {"FMP": 429, "Finnhub": 401}.get(a.vendor, 403), None
-        got = sp.run(ENV, DAY, get=get, sleep=lambda s: None)
+        got = sp.run(ENV | SEEN, NOW, get=get, sleep=lambda s: None)
         self.assertEqual((asked["FMP"], asked["Finnhub"], asked["EODHD"], asked["Twelve Data"]), (1, 1, 3, 3))
         self.assertEqual(len(got), len(sp.asks(DAY)))
-        self.assertEqual({r["result"] for r in sp.run({}, DAY, get=None)}, {"NO_KEY"})
+        self.assertEqual({r["result"] for r in sp.run(SEEN, NOW, get=None)}, {"NO_KEY"})
+
+    def test_shared_quota_is_checked_before_asking(self):
+        def ask_all(env, left):
+            asked, left = Counter(), iter(left)
+
+            def get(a, key):
+                if a == sp.EODHD_USAGE:
+                    return next(left)
+                asked[a.vendor] += 1
+                return 403, None
+            got = sp.run(env, NOW, get=get, sleep=lambda s: None)
+            return asked, {r["vendor"]: r["result"] for r in got}
+        # FMP: only right after a person looked at the shared quota
+        for stamp in ("", "yesterday", "2026-12-25T11:50:00", "2026-12-25T11:44:00Z", "2026-12-25T12:01:00Z"):
+            asked, last = ask_all(ENV | {"FMP_QUOTA_VERIFIED_AT_UTC": stamp}, [usage(0)] * 3)
+            self.assertEqual((asked["FMP"], last["FMP"]), (0, "QUOTA_NOT_VERIFIED"), stamp)
+        self.assertEqual(ask_all(ENV | SEEN, [usage(0)] * 3)[0]["FMP"], 10)
+        # EODHD: only while its own counter leaves room for the dearest request, asked again before each
+        self.assertEqual(ask_all(ENV, [usage(0), usage("1"), usage(11)])[0]["EODHD"], 2)
+        asked, last = ask_all(ENV, [usage(15)] * 3)
+        self.assertEqual((asked["EODHD"], last["EODHD"]), (0, "QUOTA_LOW"))
+        for bad in ((403, None), (200, {}), usage(True), usage(0, "many"), usage(0, 0), usage(3, day="2026-12-26"), usage(3, day=None)):
+            asked, last = ask_all(ENV, [bad] * 3)
+            self.assertEqual((asked["EODHD"], last["EODHD"]), (0, "QUOTA_NOT_VERIFIED"), bad)
+
+    def test_quota_rules_agree_with_the_accepted_probe(self):
+        sys.path.insert(0, str(ROOT))
+        from tools import probe_earnings_estimate_sources as accepted
+        for minutes in (-1, 0, 14, 15, 16):
+            stamp = (NOW - timedelta(minutes=minutes)).isoformat()
+            self.assertEqual(sp.fresh(stamp, NOW), accepted.fresh_quota_stamp(stamp, NOW))
+        for _, data in (usage(0), usage("7"), usage(25), usage(4, day="2026-12-20"), usage(0, day=None), usage(2, day="soon"), usage(-1), usage(1.0)):
+            try:
+                want = accepted.eodhd_daily_lower_bound(data, NOW, NOW)
+            except accepted.ProbeBlocked:
+                want = None
+            self.assertEqual(sp.eodhd_left(200, data, NOW), want, data)
+
+    def test_field_names_match_the_collectors_here(self):
+        row = {"data": [{"period": "2027-12-31", "period_type": "ANNUAL", "avg": 1500.0}]}
+        self.assertEqual(sp.judge(ask("Finnhub", "revenue estimates"), 200, row)["result"], "OK")
 
     def test_no_key_value_or_vendor_text_is_printed(self):
         class Opener:
@@ -63,7 +112,7 @@ class Probe(unittest.TestCase):
                 return r
         text = io.StringIO()
         with unittest.mock.patch.object(sp, "build_opener", return_value=Opener()), unittest.mock.patch.object(sp.time, "sleep"), \
-                unittest.mock.patch.dict(os.environ, ENV | {"GITHUB_STEP_SUMMARY": ""}), contextlib.redirect_stdout(text), \
+                unittest.mock.patch.dict(os.environ, ENV | {"GITHUB_STEP_SUMMARY": "", "FMP_QUOTA_VERIFIED_AT_UTC": datetime.now(timezone.utc).isoformat()}), contextlib.redirect_stdout(text), \
                 contextlib.redirect_stderr(text):
             self.assertEqual(sp.main(), 0)
         for secret in (*ENV.values(), "987654321", "vendor text", "http"):
