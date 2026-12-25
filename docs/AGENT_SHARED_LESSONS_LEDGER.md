@@ -13739,3 +13739,14 @@ One read-only run of `data_source_probe.yml` on master, actions run 51762745043.
 - The log masks the keys and holds only result codes, row counts and dates, so no key appeared in it.
 - Next: keep fund flows on the iShares and SSGA files and estimates on Yahoo. EODHD and Twelve Data can serve as a
   second source for a missing ETF close.
+
+## 2026-12-25 - Many published stock signals together still work after 2006, but the edge is small
+
+Registered in `research/qqq_core/prereg/LIBRARY_V1.md`, result in `research/qqq_core/results/LIBRARY_V1_RESULT.md`.
+Target stays QQQ 100%.
+
+- 29 of 153 signals (JKP Global Factor Data) had t 3.0 or more on US data to 2006. Averaged by theme they returned 2.5% a
+  year in the US over 2007-2024 (t 3.64) and 3.3% in 22 other developed markets (t 6.38), long minus short, before cost.
+- Six signals chosen the same way had failed (`SIGNALS_V1`, t 0.63). Breadth over many weak signals, not a better single
+  one, made the difference. Only 6 of the 29 pass t 2.0 alone in the US.
+- This is a spread between good and bad thirds, not a gain over QQQ. Do not choose signals by their US results after 2006.
