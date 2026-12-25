@@ -13750,3 +13750,17 @@ Target stays QQQ 100%.
 - Six signals chosen the same way had failed (`SIGNALS_V1`, t 0.63). Breadth over many weak signals, not a better single
   one, made the difference. Only 6 of the 29 pass t 2.0 alone in the US.
 - This is a spread between good and bad thirds, not a gain over QQQ. Do not choose signals by their US results after 2006.
+
+## 2026-12-25 - Tilting the Nasdaq-100 by the signals that passed lost to QQQ
+
+Registered in `research/qqq_core/prereg/LIBRARY_STOCKS_V1.md`, result in
+`research/qqq_core/results/LIBRARY_STOCKS_V1_RESULT.md`. Target stays QQQ 100%.
+
+- 24 of the 29 signals rebuilt from first SEC filings match the library's monthly returns with correlation 0.82. In the
+  Russell 1000 they still spread 2.2% a year over 2016-2026 (t 2.22). As a tilt inside the Nasdaq-100 over 2012-2026 they
+  returned 18.7% against 19.2% for QQQ after cost, t -0.19.
+- A long-short spread among 900 stocks does not carry over to a long-only tilt among 100. Work out before a run how much
+  the account can gain if the signal works fully (here 0.5 to 1.0 points a year) and the chance of passing.
+- An accounting row that waits for its last item can be delayed by a year when that item is first shown in a later report.
+  Leaving such items empty raised the scored index weight from 62-92% to 95-99%. Check coverage before any return.
+- Past Nasdaq-100 tickers have been given to other companies (LIFE, SNDK). Compare the SEC entity name of every number.
