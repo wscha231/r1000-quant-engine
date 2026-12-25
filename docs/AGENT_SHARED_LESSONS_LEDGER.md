@@ -13673,3 +13673,20 @@ Fixed in `research/qqq_core/ai_picks.py` before the first scores are sealed. Tar
 - `fetch_all` in `data_system/collectors/yahoo_estimates.py` asks again at the end for what failed. Replayed with the
   real library, refusals of up to 14 minutes leave no gap, and a lasting one ends after 17 minutes instead of two hours.
 - When rows are missing, look at which ones, not only at how many.
+
+## 2026-12-25 - Theme rotation alerts failed out of sample, real ETF flows included
+
+Research only. Rules and code were hashed before the earlier period was computed, then run once. Target stays QQQ 100%.
+
+- Data that made the test possible: daily shares outstanding and NAV of 82 sector and theme ETFs, dated fund
+  constituents since 2006, and the Russell 1000 fund's own month-end prices, which keep delisted members. The rebuilt
+  index matched the fund at a monthly correlation of 0.9995 and 0.3 points a year.
+- Alerts, 2007-07 to 2018-11 (63 sessions later: top fifth of 29 themes and above QQQ). Price alone 17.2%, with
+  net creations 18.5%, with breadth too 19.8%; a theme picked on any day 17.3%. Average result against QQQ -1.6 points.
+- Accounts of eight stocks after 25bp each way, 2008 to 2018-11: full rule 5.8% a year, QQQ 12.8%. The best rule of
+  2018-12 to 2026-11 (plain momentum, 30.6% against 19.0%) earned 4.2% with a 68% drawdown. A strong recent
+  eight years says little about a concentrated momentum rule. Do not retry these with other numbers.
+- iShares files are already adjusted for splits in both NAV and shares; SSGA files are not, and a spin-off (XLF, 2016-09)
+  is not a split. Net creations are wrong by the split factor on that day if this is missed.
+- A check that passed empty theme lists let the limit per theme cut the account to two names and looked like a large
+  effect of the delisting assumption. Repeat a diagnostic with the registered inputs before believing it.

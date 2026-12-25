@@ -1,9 +1,10 @@
 name: Data vault weekly
 
 # Weekly private snapshots in Google Drive (data_vault/): Yahoo estimates, FRED
-# macro, new SEC fails files and a copy of the paper price store. Rules are in
-# data_system/vault.py. Each collector runs even if another one failed; the last
-# step turns the run red if a step failed or a dataset is older than its limit.
+# macro, new SEC fails files, a copy of the paper price store, and what shows where
+# money goes: fund share counts and holdings, monthly fund flows and 13F totals.
+# Rules are in data_system/vault.py. Each collector runs even if another one failed;
+# the last step turns the run red if a step failed or a dataset is older than its limit.
 # Logs carry counts and dates only.
 
 on:
@@ -43,7 +44,7 @@ jobs:
       - name: Install dependencies
         run: |
           python -m pip install --upgrade pip
-          python -m pip install "pandas>=2.2.0,<3.0" "numpy" "requests>=2.31.0" "yfinance>=0.2.40"
+          python -m pip install "pandas>=2.2.0,<3.0" "numpy" "requests>=2.31.0" "yfinance>=0.2.40" "openpyxl>=3.1"
 
       - name: Configure rclone
         env:
@@ -130,6 +131,38 @@ jobs:
           python data_system/collectors/sec_fails_prices.py --out "$OUT/sec_fails" --have "$RUNNER_TEMP/listing.txt"
           rclone copy "$OUT/sec_fails" "$VAULT/sec_fails"
 
+      - name: Fund share counts and holdings
+        id: funds
+        continue-on-error: true
+        run: |
+          set +e -uo pipefail
+          python data_system/collectors/fund_files.py --out "$OUT/fund_files" --stamp "$STAMP"; code=$?
+          # State Street replaces its holdings files every day, so an incomplete copy is kept too.
+          for f in "$OUT"/fund_files/*; do
+            [ ! -s "$f" ] || rclone copyto "$f" "$VAULT/fund_files/$(basename "$f")" || code=1
+          done
+          exit "$code"
+
+      - name: Monthly fund flows from SEC reports
+        id: nport
+        continue-on-error: true
+        run: |
+          set +e -uo pipefail
+          python data_system/collectors/sec_fund_reports.py nport --out "$OUT/nport" --stamp "$STAMP"; code=$?
+          for f in "$OUT"/nport/*; do
+            [ ! -s "$f" ] || rclone copyto "$f" "$VAULT/nport/$(basename "$f")" || code=1
+          done
+          exit "$code"
+
+      - name: Institutional holdings (13F totals)
+        id: form13f
+        continue-on-error: true
+        run: |
+          set -euo pipefail
+          mkdir -p "$OUT/form13f"
+          python data_system/collectors/sec_fund_reports.py form13f --out "$OUT/form13f" --have "$RUNNER_TEMP/listing.txt" --since 20260831
+          rclone copy "$OUT/form13f" "$VAULT/form13f"
+
       - name: Copy of the paper price store
         id: prices
         continue-on-error: true
@@ -147,6 +180,7 @@ jobs:
           OUTCOMES: >-
             estimates=${{ steps.estimates.outcome }} macro=${{ steps.macro.outcome }}
             sec_fails=${{ steps.fails.outcome }} prices=${{ steps.prices.outcome }}
+            fund_files=${{ steps.funds.outcome }} nport=${{ steps.nport.outcome }} form13f=${{ steps.form13f.outcome }}
         run: |
           set -uo pipefail
           rclone lsf -R --files-only "$VAULT" > "$RUNNER_TEMP/listing.txt" || exit 1
