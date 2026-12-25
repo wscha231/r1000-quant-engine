@@ -13764,3 +13764,15 @@ Registered in `research/qqq_core/prereg/LIBRARY_STOCKS_V1.md`, result in
 - An accounting row that waits for its last item can be delayed by a year when that item is first shown in a later report.
   Leaving such items empty raised the scored index weight from 62-92% to 95-99%. Check coverage before any return.
 - Past Nasdaq-100 tickers have been given to other companies (LIFE, SNDK). Compare the SEC entity name of every number.
+
+## 2026-12-25 - No kind of data we lack earned a purchase
+
+Registered in `research/qqq_core/prereg/DATA_VALUE_V1.md`, result in
+`research/qqq_core/results/DATA_VALUE_V1_RESULT.md`. Target stays QQQ 100%.
+
+- Open Source Asset Pricing (October 2026, CC BY 4.0) gives free value-weighted portfolio returns for signals from paid
+  data. Over 2007-2025 estimates (t 1.33), short interest and institutions (2.45), options (1.48) and customer links (2.45)
+  all missed the registered 2.5. The good side alone beat the market by -1.6 to 3.2 points a year, none with t 1.0.
+- QQQ beat the US market by about 5 points a year in that time. Compare the buy side with QQQ before paying for data.
+- Look at the number of stocks per side. One signal with three stocks a side made most of a 13.6% family return.
+- Check that every registered input exists in the file before registering. One family had a single usable signal.
