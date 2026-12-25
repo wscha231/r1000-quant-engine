@@ -13789,3 +13789,15 @@ Registered in `research/qqq_core/prereg/LEADERS_LONG_V1.md`, result in
   return and `Mom6m` fills most gaps. Rebuilt returns match the French market at 0.998 or better. The last month of a
   delisted stock is missing, so register its treatment.
 - 1995-2025 is now spent for leader rules on this file. Do not retry with other numbers.
+
+## 2026-12-25 - Buying right after strong earnings releases lost to QQQ
+
+Registered in `research/qqq_core/prereg/EARNINGS_SPEED_V1.md`, result in
+`research/qqq_core/results/EARNINGS_SPEED_V1_RESULT.md`. Target stays QQQ 100%.
+
+- Real release times (SEC 8-K item 2.02), first-filed figures, Russell 1000 members of the day, 2021-01 to 2026-12: the growth
+  account made 12.1% a year after cost, the acceleration account 9.2%, QQQ 14.7%. Without cost both still trailed.
+- Growth beat 98% of accounts that bought random releases, so there is some selection effect, but not enough for QQQ.
+  Acceleration was weaker than growth in both periods, as in 1972-1994.
+- SEC bulk `submissions.zip` holds true UTC acceptance times and 8-K items; about 95% of quarters get a release time.
+- This window is spent for release-timed growth rules. Do not retry with other numbers.
