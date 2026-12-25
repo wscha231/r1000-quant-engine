@@ -220,7 +220,8 @@ class Workflow(unittest.TestCase):
         targets = re.findall(r'rclone copyto (?:"\$\{asdoc\[@\]\}" )?"[^"]*" "([^"\s]*)', text)
         self.assertEqual(len(targets), 21)
         for t in targets:
-            self.assertTrue(t.startswith(("$CORE/", "$RUNNER_TEMP/", "$LEDGER", "$MIX_LEDGER", "$COPY_LEDGER", "$AI_LEDGER", "$ACTIVE_LEDGER")), t)
+            self.assertTrue(t.startswith(("$CORE/", "$RUNNER_TEMP/", "$LEDGER", "$MIX_LEDGER", "$COPY_LEDGER", "$AI_LEDGER", "$ACTIVE_LEDGER",
+                                          "$GUARD_LEDGER")), t)
         self.assertEqual(set(re.findall(r"rclone (delete\w*|purge|sync|move\w*)", text)), set())
 
 
