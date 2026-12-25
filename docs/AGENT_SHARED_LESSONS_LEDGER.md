@@ -13801,3 +13801,15 @@ Registered in `research/qqq_core/prereg/EARNINGS_SPEED_V1.md`, result in
   Acceleration was weaker than growth in both periods, as in 1972-1994.
 - SEC bulk `submissions.zip` holds true UTC acceptance times and 8-K items; about 95% of quarters get a release time.
 - This window is spent for release-timed growth rules. Do not retry with other numbers.
+
+## 2026-12-25 - Leaving QQQ for bills and gold in a warning lowered return since 2007
+
+Rules and replay in `research/qqq_core/PAPER_GUARD_V1.md`, numbers in `research/qqq_core/results/guard_history.json`.
+Watched Paper account only. Target stays QQQ 100%.
+
+- Half of QQQ into bills and gold while the EXPOSURE_V2 warning is on: 11.7% a year against 10.4% since 1999, but 15.1%
+  against 15.7% since 2007 and 17.1% against 18.2% since 2010. The whole lead comes from the 2001-2002 crash.
+- Drawdown shrank to -71% from -83% (1999-) and to -46% from -53% (2007-), and not at all since 2010. The 2022 fall gave
+  no warning. The three warnings since 2010 all bought back at higher prices.
+- Gold or bills as the refuge changed the yearly return by less than 0.3 points. The timing decides, not the refuge.
+- This is a description of years already read, computed before the rule document was written. Not independent evidence.

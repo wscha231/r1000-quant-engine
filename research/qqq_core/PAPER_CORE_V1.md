@@ -40,4 +40,4 @@
 - `python tests/core_paper_smoke.py`: 합성 가격으로 체결, 배당, 분할, 누락일, 미래 가격 차단을 본다.
 - `python research/qqq_core/paper_core.py replay --start 2015-12-31`: 과거 가격으로 계산만 확인한다. 성과 증거로 쓰지 않는다.
 
-새 전략은 등록한 시험을 통과한 뒤에만 옆에 계좌로 더한다. 소유자가 승인한 관찰용 계좌만 예외이고, 목표 비중에는 영향을 주지 않는다(`PAPER_COPY_V1.md`, `PAPER_MIX_V1.md`).
+새 전략은 등록한 시험을 통과한 뒤에만 옆에 계좌로 더한다. 소유자가 승인한 관찰용 계좌만 예외이고, 목표 비중에는 영향을 주지 않는다(`PAPER_COPY_V1.md`, `PAPER_MIX_V1.md`, `PAPER_GUARD_V1.md`).
