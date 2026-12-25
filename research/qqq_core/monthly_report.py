@@ -3,7 +3,8 @@
 The report is named after the month the target applies to: the decision made at the last close of December is
 the January report. It holds target weights, not orders. Run:
     python research/qqq_core/monthly_report.py --ledger <qqq100.jsonl> --out <dir> \
-        [--copy <duquesne.jsonl>] [--ai <ai_picks.jsonl>] [--active <active.jsonl>] [--stocks summary.json] [--stocks-run LAST_RUN.json] [--vault listing.txt]
+        [--mix <qld_gold_trend.jsonl>] [--copy <duquesne.jsonl>] [--ai <ai_picks.jsonl>] [--active <active.jsonl>] \
+        [--stocks summary.json] [--stocks-run LAST_RUN.json] [--vault listing.txt]
 """
 from __future__ import annotations
 
@@ -56,13 +57,38 @@ def performance(lines: list[dict], name: str = "Paper 계좌") -> str:
     if len(lines) < 2 or len(ends) < 2:
         return "<p>Paper 계좌 기록이 아직 한 달이 되지 않았습니다.</p>"
     at, before = ends[-1], ends[-2]
-    f = pd.DataFrame({"a": [x["equity"] for x in lines[: at + 1]], "q": [x["qqq_index"] for x in lines[: at + 1]]})
+    shown = {"equity": name, "spy_index": "SPY (배당 포함)", "qqq_index": "QQQ (배당 포함)"}
+    f = pd.DataFrame({k: [x[k] for x in lines[: at + 1]] for k in shown if k in lines[0]})      # only one account follows SPY
     f /= f.iloc[0]
     dd = (f / f.cummax() - 1).min()
-    rows = [["지난 한 달", *(pct(f[k].iloc[-1] / f[k].iloc[before] - 1) for k in "aq")],
-            ["시작 이후", *(pct(f[k].iloc[-1] - 1) for k in "aq")], ["최대 낙폭", *(pct(dd[k]) for k in "aq")]]
-    return (table(["", name, "QQQ (배당 포함)"], rows)
+    rows = [["지난 한 달", *(pct(f[k].iloc[-1] / f[k].iloc[before] - 1) for k in f)],
+            ["시작 이후", *(pct(f[k].iloc[-1] - 1) for k in f)], ["최대 낙폭", *(pct(dd[k]) for k in f)]]
+    return (table(["", *(shown[k] for k in f)], rows)
             + f"<p>{lines[0]['session']}에 10만 달러로 시작했습니다. 비용은 사고팔 때마다 0.25%입니다.</p>")
+
+
+def mixed(lines: list[dict], signal: str) -> str:
+    """The account that holds QLD, gold and trend-following, against the owner's goal; empty before it opens."""
+    from paper_mix import GOAL_NEAR, GOAL_TIMES, RULES, standing
+    lines, head = [x for x in lines if x["session"] <= signal], "<h2>관찰만 하는 QLD·금·추세추종 계좌</h2>"
+    if not lines:
+        return ""
+    if lines[-1]["session"] != signal:
+        return head + "<p>월말 기록이 늦어 이번 보고서에서는 성과를 뺐습니다.</p>"
+    last, s = lines[-1], standing(lines)
+    if not last["holdings"]:
+        return head + "<p>계좌를 열었습니다. 다음 거래일 종가에 담습니다.</p>"
+    held = ", ".join(f"{t} {last['holdings'][t] / last['equity']:.0%}" for t in RULES["weights"])
+    goal = f"우선 목표는 연 수익 SPY의 {GOAL_TIMES}배 이상, 최대 낙폭은 SPY보다 {GOAL_NEAR * 100:.0f}%p 넘게 깊지 않은 것입니다. "
+    if "meets" not in s:
+        goal += "시작하고 1년이 지나면 목표와 비교합니다."
+    else:
+        times = "SPY가 손실이라 배수로 재지 않고" if s["times_spy"] is None else f"연 수익은 SPY의 {s['times_spy']:.2f}배로"
+        deep = s["deeper_than_spy"]
+        goal += (f"{times} {'이뤘습니다' if s['meets']['return'] else '못 미쳤습니다'}. 최대 낙폭은 SPY보다 {abs(deep) * 100:.1f}%p "
+                 f"{'깊어' if deep > 0 else '얕아'} {'이뤘습니다' if s['meets']['drawdown'] else '못 지켰습니다'}.")
+    return head + performance([x | {"decision": x["month_end"]} for x in lines], "QLD·금·추세추종") + "".join(f"<p>{escape(p)}</p>" for p in (
+        f"지금 비중은 {held}입니다. 분기마다 첫 거래일 종가에 50·25·25로 다시 맞춥니다.", goal, "관찰용이라 목표 비중에는 넣지 않았습니다."))
 
 
 def watched(lines: list[dict], signal: str) -> str:
@@ -138,6 +164,10 @@ def optional(show, path: Path | None, signal: str, title: str) -> str:
         return f"<h2>관찰만 하는 {title} 계좌</h2><p>관찰 계좌의 기록을 읽지 못했습니다. QQQ 계좌와 목표 비중에는 영향이 없습니다.</p>"
 
 
+def mixed_file(path: Path | None, signal: str) -> str:
+    return optional(mixed, path, signal, "QLD·금·추세추종")
+
+
 def watched_file(path: Path | None, signal: str) -> str:
     return optional(watched, path, signal, "듀케인 따라 사기")
 
@@ -198,6 +228,7 @@ def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--ledger", type=Path, required=True)
     ap.add_argument("--out", type=Path, required=True)
+    ap.add_argument("--mix", type=Path)
     ap.add_argument("--copy", type=Path)
     ap.add_argument("--ai", type=Path)
     ap.add_argument("--active", type=Path)
@@ -217,7 +248,7 @@ def main(argv: list[str] | None = None) -> int:
     a.out.mkdir(parents=True, exist_ok=True)
     (a.out / f"월간보고서_{month}.html").write_text(
         build(month, target, previous, lines, signal, read(a.stocks), state,
-              copy=active_file(a.active, signal) + watched_file(a.copy, signal) + picks_file(a.ai, signal)),
+              copy=mixed_file(a.mix, signal) + active_file(a.active, signal) + watched_file(a.copy, signal) + picks_file(a.ai, signal)),
         encoding="utf-8")
     print(f"[report] {month} written")
     return 0
