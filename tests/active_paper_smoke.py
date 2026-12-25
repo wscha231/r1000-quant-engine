@@ -144,6 +144,36 @@ class Account(unittest.TestCase):
             with self.assertRaises(core.Blocked):
                 self.run_to(at("2027-01-14", "08:00"), gone=lost)
 
+    def test_a_stock_event_leaves_the_etfs_alone_on_a_day_they_move(self):
+        moves = {"QQQ": {"2027-01-12": 1.1}, "S0": {"2027-01-12": 1.2}}
+        n = {x["session"]: x for x in self.run_to(at("2027-01-12"), risk={"2027-01-11": 0.5}, moves=moves)}
+        was, on = n["2027-01-11"], n["2027-01-12"]
+        stocks = 1.025 * sum(paper.split(was["holdings"])[1].values())
+        self.assertAlmostEqual(on["traded"], stocks / 2, places=4)                                      # half of the stocks at that close, no ETF
+        left = 1 - on["cost"] / (on["equity"] + on["cost"])
+        for t, r in {"QQQ": 1.1, "QLD": 1.0, "GLD": 1.0}.items():
+            self.assertAlmostEqual(on["holdings"][t], was["holdings"][t] * r * left, places=4)
+        self.assertAlmostEqual(on["holdings"]["S0"] / on["holdings"]["S1"], 1.2)                        # the winner stays larger
+        self.assertAlmostEqual(on["cash"], stocks / 2 * left, places=4)
+
+    def test_a_later_price_correction_reaches_the_part_it_belongs_to(self):
+        n = self.run_to(at("2027-01-05"), upto="2027-01-05")
+        moves = {"S0": {"2027-01-04": 1.08}, "GLD": {"2027-01-05": 1.05}, "QQQ": {"2027-01-06": 1.02}}
+        late, right = self.run_to(at("2027-01-07"), n, moves=moves)[-1], self.run_to(at("2027-01-07"), moves=moves)[-1]
+        self.assertAlmostEqual(late["equity"], right["equity"], places=4)
+        for k in ("core", "stocks"):
+            self.assertAlmostEqual(late["parts"][k], right["parts"][k], places=9)
+        for t, v in right["holdings"].items():
+            self.assertAlmostEqual(late["holdings"][t], v, places=4)
+        self.assertAlmostEqual(late["cash"], 0.0, places=6)
+
+    def test_prices_lost_one_after_the_other_still_stop_the_account(self):
+        gone = {f"S{i}": pd.bdate_range(f"2027-01-{12 + i}", DAYS[-1]) for i in range(3)}
+        n = self.run_to(at("2027-01-15", "08:00"), gone={k: gone[k] for k in ("S0", "S1")})
+        self.assertEqual(n[-1]["stale"], ["S0", "S1"])
+        with self.assertRaises(core.Blocked):
+            self.run_to(at("2027-01-18", "08:00"), gone=gone)
+
     def test_a_used_list_must_stay_and_a_wrong_one_is_refused(self):
         n = self.run_to(at("2026-12-29"))
         store(self.tmp.name, "2026-12-21", "X", ("2026-12-26", "05:00"))

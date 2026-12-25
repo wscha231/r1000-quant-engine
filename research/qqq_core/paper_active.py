@@ -108,8 +108,28 @@ def split(holdings: dict) -> tuple[dict, dict]:
     return {t: v for t, v in holdings.items() if t in CORE}, {t: v for t, v in holdings.items() if t not in CORE}
 
 
+def settle(prev: dict, lines: list[dict], revised: dict) -> dict:
+    """Put later price corrections into the positions they belong to; a name sold since then left its share in the cash."""
+    held, cash = dict(prev["holdings"]), prev["cash"]
+    for t in {t for v in revised.values() for t in v}:
+        money, _ = copy.corrected(lines, {d: {t: v[t]} for d, v in revised.items() if t in v})
+        if t in held:
+            held[t] += money
+        else:
+            cash += money
+    return prev | {"holdings": held, "cash": cash}
+
+
+def moved(prev: dict, day: pd.Timestamp, mk: copy.Market) -> dict:
+    """The account at the close of `day`, before any trade."""
+    at = pd.Timestamp(prev["session"])
+    held = {t: v * (mk.ratio(t, day, at) or 1.0) for t, v in prev["holdings"].items()}
+    return prev | {"holdings": held, "equity": prev["cash"] + sum(held.values())}
+
+
 def decide(prev: dict, new: dict | None, risk: float, year_end: bool) -> dict[str, float] | None:
-    """Weights to trade to after the close of `prev`; None when nothing changed. Between events every position runs.
+    """Weights to trade to; None when nothing changed. Between events every position runs. `prev` holds the positions at the
+    closes they trade at, so that an event of the stock part does not trade the ETFs.
 
     A new list changes only the names inside the stock part and a warning only moves money between the stocks and cash.
     The two parts are brought back to 70 : 30, and the core to its mix, when the account opens and at the end of a year.
@@ -124,14 +144,15 @@ def decide(prev: dict, new: dict | None, risk: float, year_end: bool) -> dict[st
     return {**base, **{t: w * part * risk for t, w in mix.items()}}
 
 
-def parts(prev: dict, line: dict) -> dict:
-    """Growth of 1 dollar in the core and in the stock part (with its cash), after the cost of their own trades."""
+def parts(prev: dict, fixed: dict, line: dict) -> dict:
+    """Growth of 1 dollar in the core and in the stock part (with its cash), after the cost of their own trades.
+    `fixed` is `prev` with the price corrections found today, which count as growth of today."""
     out, was = {}, prev.get("parts", {"core": 1.0, "stocks": 1.0})
-    grown = {t: v * line["ratio"][t] for t, v in prev["holdings"].items()}
+    grown = {t: v * line["ratio"][t] for t, v in fixed["holdings"].items()}
     left = 1 - line["cost"] / (line["equity"] + line["cost"])
     for k, i, cash in (("core", 0, 0.0), ("stocks", 1, 1.0)):
         a, b, now = (split(x)[i] for x in (prev["holdings"], grown, line["holdings"]))
-        start, end = sum(a.values()) + cash * prev["cash"], sum(b.values()) + cash * prev["cash"]
+        start, end = sum(a.values()) + cash * prev["cash"], sum(b.values()) + cash * fixed["cash"]
         cost = RULES["cost"] * sum(abs(now.get(t, 0.0) / left - b.get(t, 0.0)) for t in {*now, *b}) if line["cost"] else 0.0
         size = (sum(now.values()) + cash * line["cash"]) / left
         out[k] = was[k] * (end / start if prev["holdings"] else 1.0) * (1 - (cost / size if size else 0.0))
@@ -172,19 +193,21 @@ def advance(lines: list[dict], mk: copy.Market, files: list[dict], warning, now:
                 if late(d):
                     raise Blocked(f"the market data of {at:%Y-%m-%d} are incomplete")
                 return
-            w = decide(prev, new, risk, cal[cal > at][0].year != at.year)
-            prev = prev | {"decision": w and {"signal": prev["session"], "weights": w}}
-            odd = copy.unsettled(prev, d, mk)
+            money, index = copy.corrected(lines, revised)
+            fixed = settle(prev, lines, revised)
+            w = decide(moved(fixed, d, mk), new, risk, cal[cal > at][0].year != at.year)
+            fixed["decision"] = w and {"signal": prev["session"], "weights": w}
+            odd = copy.unsettled(fixed, d, mk)
             if odd and not late(d):
                 return
-            gone = [t for t in odd if not mk.has(t, d)]
+            gone = [t for t in {*prev["holdings"], *(w or {})} if not mk.has(t, d)]      # lost today or earlier
             if len(gone) > 2 or set(gone) & set(CORE):
                 raise Blocked(f"{len(gone)} names have no price for {d:%Y-%m-%d}")
-            money, index = copy.corrected(lines, revised)
             if abs(money) > copy.MAX_REVISION * prev["equity"]:
                 raise Blocked("later price corrections are too large to accept unseen")
-            line, revised = copy.step(prev, d, mk, money, index, revised), {}
-            line |= {"risk": risk if w else prev["risk"], "parts": parts(prev, line)}
+            line = copy.step(fixed, d, mk, 0.0, index, revised)
+            line |= {"risk": risk if w else prev["risk"], "parts": parts(prev, fixed, line)} | ({"revision": money} if revised else {})
+            revised = {}
             if new:
                 line["list"] = {k: new[k] for k in ("signal", "sha256")} | {"stored_at_utc": new["stored"].isoformat(timespec="seconds")}
                 last = new
