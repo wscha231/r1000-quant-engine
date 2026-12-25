@@ -13776,3 +13776,16 @@ Registered in `research/qqq_core/prereg/DATA_VALUE_V1.md`, result in
 - QQQ beat the US market by about 5 points a year in that time. Compare the buy side with QQQ before paying for data.
 - Look at the number of stocks per side. One signal with three stocks a side made most of a 13.6% family return.
 - Check that every registered input exists in the file before registering. One family had a single usable signal.
+
+## 2026-12-25 - Leaders among large growth stocks lost to QQQ over 31 years
+
+Registered in `research/qqq_core/prereg/LEADERS_LONG_V1.md`, result in
+`research/qqq_core/results/LEADERS_LONG_V1_RESULT.md`. Rule dropped. Target stays QQQ 100%.
+
+- 25 stocks chosen on momentum and gross profitability from the growth half of the 500 largest, delisted names included,
+  made 13.6% a year after cost over 1995-01 to 2025-11. QQQ made 14.9%. All four QQQ gates and the skill t (1.37) failed.
+- The choice period (1970-1994) had shown 15.7% against 9.6%, t 3.23. About 40 variants were compared there.
+- The free Open Source Asset Pricing stock file withholds returns, but `MomSeasonShort` eleven months later is the monthly
+  return and `Mom6m` fills most gaps. Rebuilt returns match the French market at 0.998 or better. The last month of a
+  delisted stock is missing, so register its treatment.
+- 1995-2025 is now spent for leader rules on this file. Do not retry with other numbers.
