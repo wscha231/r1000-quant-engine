@@ -56,7 +56,9 @@ data_system/
     sec_company_profile.py 티커 → SEC CIK·SIC·FF12 업종
     yahoo_estimates.py     이익 추정치 주간 저장 (비공개)
     sec_fails_prices.py    새 SEC 결제 실패 파일
-    refresh_all.py         전체를 순서대로 실행 (추정치와 결제 실패 파일은 제외)
+    fund_files.py          ETF 82개의 일별 발행좌수와 구성종목 (비공개)
+    sec_fund_reports.py    테마 ETF 월별 자금(N-PORT), 기관 보유 합계(13F)
+    refresh_all.py         전체를 순서대로 실행 (매주 보관소에만 넣는 추정치, 결제 실패, 펀드, 13F 자료는 제외)
   vault.py             드라이브 보관소의 기한과 보관 규칙
   public/              GitHub에 올리는 공개 자료
     iwb_membership/  identifiers/  macro_fred/  status.json
@@ -79,8 +81,13 @@ data_system/
 | `estimates/` | Yahoo 이익 추정치. 지우지 않고 쌓는다 | 9 |
 | `macro/` | 거시·금리 33개 시리즈의 그날 값 | 9 |
 | `sec_fails/` | SEC 결제 실패 파일 원본 | 48 |
+| `fund_files/` | iShares와 State Street ETF의 최근 60일 발행좌수·순자산가치, 그날의 구성종목 | 9 |
+| `nport/` | 테마 ETF 46개가 SEC에 낸 월별 판매·환매액과 보유 주식(약 두 달 늦음) | 9 |
+| `form13f/` | SEC 분기 13F 자료를 종목별로 더한 주식 수, 금액, 기관 수 | 130 |
 | `prices/` | Paper 가격 저장소 사본. 최근 4개만 남긴다 | 9 |
 | `archive_20261223/` | 2026년 12월까지의 연구 자료. 복원 방법은 그 안의 `RESTORE.md` | 해당 없음 |
+
+`fund_files/`는 운용사 약관상 개인용이라 다시 배포하지 않는다. State Street는 최신 구성종목만 보여 주므로 빠뜨린 주는 나중에 받을 수 없다. 순유입은 좌수의 하루 변화에 전날 순자산가치를 곱해 구한다. iShares는 분할 뒤 과거 값까지 고쳐 주고 State Street는 고치지 않는다.
 
 기한과 규칙은 `vault.py`에 있다. 가격을 바로 받으려면 `yahoo_prices.py`를 쓴다. 전 종목을 처음 받는 데 약 10분 걸린다.
 

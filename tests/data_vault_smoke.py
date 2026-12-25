@@ -6,22 +6,30 @@ import os
 import re
 import subprocess
 import sys
+import tarfile
 import tempfile
 import textwrap
 import unittest
+import unittest.mock
 import zipfile
 from datetime import date
 from pathlib import Path
 
+import pandas as pd
+
 ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT / "data_system"), str(ROOT / "data_system" / "collectors")]
+import fund_files  # noqa: E402
 import sec_fails_prices as fails  # noqa: E402
+import sec_fund_reports as reports  # noqa: E402
 import vault  # noqa: E402
 import yahoo_estimates as est  # noqa: E402
 
 TODAY = date(2026, 12, 26)
 LISTING = ["estimates/README.md", "estimates/estimates_20261223.jsonl.gz", "estimates/estimates_20261226T1117Z.jsonl.gz",
            "macro/macro_20261226.tar.gz", "prices/private_store_20261226.tar", "sec_fails/cnsfails202611b.zip",
+           "fund_files/fund_shares_20261226T1117Z.csv.gz", "fund_files/fund_holdings_20261226T1117Z.tar.gz",
+           "nport/nport_20261226T1117Z.jsonl.gz", "form13f/form13f_20261130.csv.gz",
            "archive_20261223/a1_qqq_core.tar.gz.p00"]
 SAVED = date(2026, 12, 26)
 
@@ -49,9 +57,10 @@ class Vault(unittest.TestCase):
 
     def test_each_stale_or_missing_dataset_is_reported(self):
         for k in vault.RULES:
-            self.assertEqual(len(vault.problems([n for n in LISTING if not n.startswith(k)], TODAY, SAVED, TODAY)), 1, k)
+            gone = [n for n in LISTING if not re.fullmatch(vault.RULES[k][0], n)]
+            self.assertEqual([p.split(":")[0] for p in vault.problems(gone, TODAY, SAVED, TODAY)], [k])
         late = vault.problems(LISTING, date(2027, 1, 5), date(2027, 1, 5), date(2027, 1, 4))
-        self.assertEqual(sorted(p.split(":")[0] for p in late), ["estimates", "macro", "prices"])
+        self.assertEqual(sorted(p.split(":")[0] for p in late), ["estimates", "fund_holdings", "fund_shares", "macro", "nport", "prices"])
 
     def test_copy_of_a_dead_source_is_reported(self):
         for saved, bad in ((None, 1), (date(2026, 12, 20), 1), (date(2026, 12, 21), 0)):
@@ -128,13 +137,111 @@ class Fails(unittest.TestCase):
         self.assertEqual(fails.due(links, {"cnsfails202611b.zip"}, "202611"), ["cnsfails202612a.zip"])
 
 
+class Funds(unittest.TestCase):
+    def ishares(self, last="Dec 24, 2026"):
+        cell = lambda *v: "<ss:Row>" + "".join(f"<ss:Cell><ss:Data ss:Type='String'>{x}</ss:Data></ss:Cell>" for x in v) + "</ss:Row>"  # noqa: E731
+        return ('<?xml version="1.0"?><ss:Worksheet ss:Name="Holdings">' + cell("As Of", "x") + '</ss:Worksheet>'
+                '<ss:Worksheet ss:Name="Historical">' + cell("As Of", "NAV per Share", "Ex-Dividends", "Shares Outstanding")
+                + cell(last, "10.5", "--", "1,200,000") + cell("Dec 23, 2026", "10.0", "--", "1,000,000")
+                + cell("Jan 02, 2020", "5.0", "--", "900,000") + cell("Dec 22, 2026", "--", "--", "--")
+                + "</ss:Worksheet>").encode()
+
+    def ssga(self):
+        b = io.BytesIO()
+        pd.DataFrame([["Fund Name:", "X"], [None, None], ["Date", "NAV", "Shares Outstanding", "Total Net Assets"],
+                      ["24-Dec-2026", "100.5", "2000000", "201000000"], ["23-Dec-2026", "100.0", "2100000", "210000000"],
+                      ["Past performance is not a reliable indicator"]]).to_excel(b, header=False, index=False)
+        return b.getvalue()
+
+    def collect(self, broken=(), last="Dec 24, 2026"):
+        held = b"Fund Holdings as of,x\r\n\r\nTicker,Name\r\n" + b"AAA,Alpha\r\n" * 20
+
+        def get(url):
+            if any(b in url for b in broken):
+                raise RuntimeError("refused")
+            if "ishares" in url:
+                return held if "component=holdings" in url else self.ishares(last)
+            return b"PK" + b"0" * 6000 if "holdings-daily" in url else self.ssga()
+        out = Path(tempfile.mkdtemp())
+        return fund_files.main(["--out", str(out), "--stamp", "20261226T1117Z"], get=get), out
+
+    def test_share_counts_and_holdings_are_stored(self):
+        code, out = self.collect()
+        self.assertEqual(code, 0)
+        d = pd.read_csv(out / "fund_shares_20261226T1117Z.csv.gz")
+        n = len(fund_files.ISHARES) + len(fund_files.SSGA)
+        self.assertEqual((d.etf.nunique(), len(d)), (n, 2 * n))                          # old rows and rows without values are left out
+        self.assertEqual(d[d.etf.eq("IWB")][["date", "nav", "shares"]].values.tolist(),
+                         [["2026-12-23", 10.0, 1e6], ["2026-12-24", 10.5, 1.2e6]])
+        self.assertEqual(d[d.etf.eq("XBI")].shares.tolist(), [2.1e6, 2e6])
+        with tarfile.open(out / "fund_holdings_20261226T1117Z.tar.gz") as tar:
+            self.assertEqual(len(tar.getnames()), n - 1)                                 # gold has none
+
+    def test_gaps_turn_the_run_red_but_keep_the_rest(self):
+        code, out = self.collect(broken=["ssga.com"])
+        self.assertEqual((code, len(list(out.iterdir()))), (1, 2))
+        self.assertEqual(self.collect(broken=["-xbi."])[0], 0)
+        self.assertEqual(self.collect(last="Dec 23, 2026")[0], 0)
+        old = date(2026, 12, 24) - fund_files.timedelta(days=30)
+        with unittest.mock.patch.object(fund_files, "tidy", side_effect=lambda d, t, s: pd.DataFrame(
+                {"etf": [t], "date": [old], "nav": [1.0], "shares": [1.0], "source": [s]})):
+            self.assertEqual(self.collect()[0], 1)                                       # a page that stopped updating
+
+
+class SecReports(unittest.TestCase):
+    XML = b"""<edgarSubmission xmlns="u"><formData><genInfo><repPdDate>2026-09-30</repPdDate></genInfo><fundInfo>
+      <netAssets>1000.5</netAssets><mon1Flow redemption="3" reinvestment="1" sales="10"/>
+      <mon2Flow redemption="N/A" reinvestment="N/A" sales="N/A"/><mon3Flow redemption="9" reinvestment="0" sales="4"/></fundInfo>
+      <invstOrSecs><invstOrSec><name>Alpha</name><cusip>000000000</cusip><identifiers><isin value="IE00A"/></identifiers>
+      <pctVal>60.0</pctVal><assetCat>EC</assetCat></invstOrSec><invstOrSec><name>Cash</name><pctVal>1</pctVal>
+      <assetCat>STIV</assetCat></invstOrSec></invstOrSecs></formData></edgarSubmission>"""
+
+    def test_nport(self):
+        self.assertEqual(reports.nport(self.XML), {
+            "period": "2026-09-30", "net_assets": 1000.5, "net_flow": [8.0, None, -5.0],
+            "equities": [["Alpha", "000000000", "IE00A", "60.0"]]})
+        atom = ("<filing-date>2026-11-23</filing-date><filing-href>https://x/a/1/i.htm</filing-href>"
+                "<filing-date>2026-05-23</filing-date><filing-href>https://x/a/2/i.htm</filing-href>")
+        self.assertEqual(reports.filings(atom, "2026-08-18"), [("2026-11-23", "https://x/a/1")])
+
+        def get(broken):
+            def f(url):
+                if url.endswith("mf.json"):
+                    return json.dumps({"data": [[1, f"S{t}", "C", t] for t in reports.FUNDS]}).encode()
+                if any(f"CIK=S{t}&" in url for t in broken):
+                    raise RuntimeError("refused")
+                return self.XML if url.endswith("primary_doc.xml") else atom.encode()
+            return f
+        for broken, code in ((reports.FUNDS[:5], 0), (reports.FUNDS[:20], 1)):
+            out = Path(tempfile.mkdtemp())
+            self.assertEqual(reports.run_nport(out, "20261226T1117Z", get(broken)), code)
+            rows = [json.loads(x) for x in gzip.open(out / "nport_20261226T1117Z.jsonl.gz", "rt")]
+            self.assertEqual(len(rows), len(reports.FUNDS) - len(broken))
+
+    def test_13f_counts_managers_once_and_leaves_out_options_and_amendments(self):
+        sub = ("ACCESSION_NUMBER\tFILING_DATE\tSUBMISSIONTYPE\tCIK\tPERIODOFREPORT\n" + "".join(
+            f"{a}\t14-NOV-2026\t{k}\t{c}\t30-SEP-2026\n" for a, k, c in (("a", "13F-HR", 1), ("b", "13F-HR", 2), ("c", "13F-HR/A", 3))))
+        info = "ACCESSION_NUMBER\tCUSIP\tVALUE\tSSHPRNAMT\tSSHPRNAMTTYPE\tPUTCALL\n" + "".join("\t".join(r) + "\n" for r in (
+            ("a", "00000000a", "10", "5", "SH", ""), ("a", "00000000A", "20", "7", "SH", ""), ("b", "00000000A", "30", "8", "SH", ""),
+            ("b", "00000000A", "9", "9", "SH", "Call"), ("b", "00000000A", "9", "9", "PRN", ""), ("c", "00000000A", "9", "9", "SH", "")))
+        p = Path(tempfile.mkdtemp()) / "x.zip"
+        with zipfile.ZipFile(p, "w") as z:
+            z.writestr("d/SUBMISSION.tsv", sub)
+            z.writestr("d/INFOTABLE.tsv", info)
+        self.assertEqual(reports.aggregate(p).values.tolist(), [["20260930", "00000000A", 20, 60, 2]])
+
+    def test_data_set_links(self):
+        self.assertEqual(reports.data_sets('<a href="/f/01sep2026-30nov2026_form13f.zip">x</a><a href="/f/2023q4_form13f.zip">y</a>'),
+                         {"20261130": "https://www.sec.gov/f/01sep2026-30nov2026_form13f.zip"})
+
+
 class Workflow(unittest.TestCase):
     def test_writes_only_inside_the_vault(self):
         text = (ROOT / ".github" / "workflows" / "data_vault_weekly.yml").read_text(encoding="utf-8")
         self.assertIn("github.ref == 'refs/heads/master'", text)
         inside = ("$VAULT/", "$RUNNER_TEMP/", "data_system/public")
         moves = re.findall(r'rclone (copy|copyto) "[^"]*" "?([^"\s]*)', text)
-        self.assertEqual(len(moves), 5)
+        self.assertEqual(len(moves), 8)
         for _, target in moves:
             self.assertTrue(target.startswith(inside), target)
         self.assertEqual(re.findall(r"rclone (?:delete\w*|purge|sync|move\w*) .*", text), ['rclone deletefile "$VAULT/$old"'])
