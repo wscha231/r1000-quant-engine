@@ -13739,3 +13739,65 @@ One read-only run of `data_source_probe.yml` on master, actions run 51762745043.
 - The log masks the keys and holds only result codes, row counts and dates, so no key appeared in it.
 - Next: keep fund flows on the iShares and SSGA files and estimates on Yahoo. EODHD and Twelve Data can serve as a
   second source for a missing ETF close.
+
+## 2026-12-25 - Many published stock signals together still work after 2006, but the edge is small
+
+Registered in `research/qqq_core/prereg/LIBRARY_V1.md`, result in `research/qqq_core/results/LIBRARY_V1_RESULT.md`.
+Target stays QQQ 100%.
+
+- 29 of 153 signals (JKP Global Factor Data) had t 3.0 or more on US data to 2006. Averaged by theme they returned 2.5% a
+  year in the US over 2007-2024 (t 3.64) and 3.3% in 22 other developed markets (t 6.38), long minus short, before cost.
+- Six signals chosen the same way had failed (`SIGNALS_V1`, t 0.63). Breadth over many weak signals, not a better single
+  one, made the difference. Only 6 of the 29 pass t 2.0 alone in the US.
+- This is a spread between good and bad thirds, not a gain over QQQ. Do not choose signals by their US results after 2006.
+
+## 2026-12-25 - Tilting the Nasdaq-100 by the signals that passed lost to QQQ
+
+Registered in `research/qqq_core/prereg/LIBRARY_STOCKS_V1.md`, result in
+`research/qqq_core/results/LIBRARY_STOCKS_V1_RESULT.md`. Target stays QQQ 100%.
+
+- 24 of the 29 signals rebuilt from first SEC filings match the library's monthly returns with correlation 0.82. In the
+  Russell 1000 they still spread 2.2% a year over 2016-2026 (t 2.22). As a tilt inside the Nasdaq-100 over 2012-2026 they
+  returned 18.7% against 19.2% for QQQ after cost, t -0.19.
+- A long-short spread among 900 stocks does not carry over to a long-only tilt among 100. Work out before a run how much
+  the account can gain if the signal works fully (here 0.5 to 1.0 points a year) and the chance of passing.
+- An accounting row that waits for its last item can be delayed by a year when that item is first shown in a later report.
+  Leaving such items empty raised the scored index weight from 62-92% to 95-99%. Check coverage before any return.
+- Past Nasdaq-100 tickers have been given to other companies (LIFE, SNDK). Compare the SEC entity name of every number.
+
+## 2026-12-25 - No kind of data we lack earned a purchase
+
+Registered in `research/qqq_core/prereg/DATA_VALUE_V1.md`, result in
+`research/qqq_core/results/DATA_VALUE_V1_RESULT.md`. Target stays QQQ 100%.
+
+- Open Source Asset Pricing (October 2026, CC BY 4.0) gives free value-weighted portfolio returns for signals from paid
+  data. Over 2007-2025 estimates (t 1.33), short interest and institutions (2.45), options (1.48) and customer links (2.45)
+  all missed the registered 2.5. The good side alone beat the market by -1.6 to 3.2 points a year, none with t 1.0.
+- QQQ beat the US market by about 5 points a year in that time. Compare the buy side with QQQ before paying for data.
+- Look at the number of stocks per side. One signal with three stocks a side made most of a 13.6% family return.
+- Check that every registered input exists in the file before registering. One family had a single usable signal.
+
+## 2026-12-25 - Leaders among large growth stocks lost to QQQ over 31 years
+
+Registered in `research/qqq_core/prereg/LEADERS_LONG_V1.md`, result in
+`research/qqq_core/results/LEADERS_LONG_V1_RESULT.md`. Rule dropped. Target stays QQQ 100%.
+
+- 25 stocks chosen on momentum and gross profitability from the growth half of the 500 largest, delisted names included,
+  made 13.6% a year after cost over 1995-01 to 2025-11. QQQ made 14.9%. All four QQQ gates and the skill t (1.37) failed.
+- The choice period (1970-1994) had shown 15.7% against 9.6%, t 3.23. About 40 variants were compared there.
+- The free Open Source Asset Pricing stock file withholds returns, but `MomSeasonShort` eleven months later is the monthly
+  return and `Mom6m` fills most gaps. Rebuilt returns match the French market at 0.998 or better. The last month of a
+  delisted stock is missing, so register its treatment.
+- 1995-2025 is now spent for leader rules on this file. Do not retry with other numbers.
+
+## 2026-12-25 - Buying right after strong earnings releases lost to QQQ
+
+Registered in `research/qqq_core/prereg/EARNINGS_SPEED_V1.md`, result in
+`research/qqq_core/results/EARNINGS_SPEED_V1_RESULT.md`. Target stays QQQ 100%.
+
+- Real release times (SEC 8-K item 2.02), first-filed figures, Russell 1000 members of the day, 2021-01 to 2026-12: the growth
+  account made 12.1% a year after cost, the acceleration account 9.2%, QQQ 14.7%. Without cost both still trailed.
+- Growth beat 98% of accounts that bought random releases, so there is some selection effect, but not enough for QQQ.
+  Acceleration was weaker than growth in both periods, as in 1972-1994.
+- SEC bulk `submissions.zip` holds true UTC acceptance times and 8-K items; about 95% of quarters get a release time.
+- This window is spent for release-timed growth rules. Do not retry with other numbers.
