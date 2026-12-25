@@ -3,7 +3,7 @@
 The report is named after the month the target applies to: the decision made at the last close of December is
 the January report. It holds target weights, not orders. Run:
     python research/qqq_core/monthly_report.py --ledger <qqq100.jsonl> --out <dir> \
-        [--copy <duquesne.jsonl>] [--ai <ai_picks.jsonl>] [--stocks summary.json] [--stocks-run LAST_RUN.json] [--vault listing.txt]
+        [--copy <duquesne.jsonl>] [--ai <ai_picks.jsonl>] [--active <active.jsonl>] [--stocks summary.json] [--stocks-run LAST_RUN.json] [--vault listing.txt]
 """
 from __future__ import annotations
 
@@ -107,6 +107,27 @@ def picks(lines: list[dict], signal: str) -> str:
         f"{graded} {result}", "관찰용이라 목표 비중에는 넣지 않았습니다."))
 
 
+def active(lines: list[dict], signal: str) -> str:
+    """The actively managed account, as of the same month-end as the report; empty before it opens."""
+    from paper_active import split
+    lines, head = [x for x in lines if x["session"] <= signal], "<h2>관찰만 하는 능동 운용 계좌</h2>"
+    if not lines:
+        return ""
+    if lines[-1]["session"] != signal:
+        return head + "<p>월말 기록이 늦어 이번 보고서에서는 성과를 뺐습니다.</p>"
+    now, lists = lines[-1], [x for x in lines if "list" in x]
+    if not lists:
+        return head + "<p>계좌를 열었습니다. 다음 종가에 첫 매매를 합니다.</p>"
+    share = lambda held: ", ".join(f"{t} {v / now['equity']:.0%}" for t, v in sorted(held.items(), key=lambda x: -x[1]))  # noqa: E731
+    etfs, stocks = split(now["holdings"])
+    return head + performance([x | {"decision": x["month_end"]} for x in lines], "능동 운용") + "".join(f"<p>{escape(p)}</p>" for p in (
+        f"시작 이후 ETF 부분은 {pct(now['parts']['core'] - 1)}, 종목 부분은 {pct(now['parts']['stocks'] - 1)}, QQQ는 {pct(now['qqq_index'] - 1)}입니다.",
+        f"지금 비중은 {share(etfs)}이고 종목은 {share(stocks)}, 현금은 {now['cash'] / now['equity']:.0%}입니다.",
+        f"종목은 {lists[-1]['list']['signal']} 자료로 골라 {lists[-1]['session']} 종가에 담았습니다. "
+        + ("위기 경보가 켜져 종목의 절반을 현금으로 두었습니다." if now["risk"] < 1 else "위기 경보는 꺼져 있습니다."),
+        "관찰용이라 목표 비중에는 넣지 않았습니다."))
+
+
 def optional(show, path: Path | None, signal: str, title: str) -> str:
     """A watched account from its ledger. It is optional: a ledger that cannot be read must not stop the QQQ report."""
     if not path or not path.exists():
@@ -123,6 +144,10 @@ def watched_file(path: Path | None, signal: str) -> str:
 
 def picks_file(path: Path | None, signal: str) -> str:
     return optional(picks, path, signal, "AI 종목 선별")
+
+
+def active_file(path: Path | None, signal: str) -> str:
+    return optional(active, path, signal, "능동 운용")
 
 
 def build(month: str, target: dict, previous: dict, lines: list[dict], signal: str, stocks: list[dict] | None,
@@ -175,6 +200,7 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--out", type=Path, required=True)
     ap.add_argument("--copy", type=Path)
     ap.add_argument("--ai", type=Path)
+    ap.add_argument("--active", type=Path)
     ap.add_argument("--stocks", type=Path)
     ap.add_argument("--stocks-run", type=Path)
     ap.add_argument("--vault", type=Path)
@@ -190,7 +216,8 @@ def main(argv: list[str] | None = None) -> int:
     state = data_state(listing, read(a.stocks_run), pd.Timestamp.now(tz="UTC").date())
     a.out.mkdir(parents=True, exist_ok=True)
     (a.out / f"월간보고서_{month}.html").write_text(
-        build(month, target, previous, lines, signal, read(a.stocks), state, copy=watched_file(a.copy, signal) + picks_file(a.ai, signal)),
+        build(month, target, previous, lines, signal, read(a.stocks), state,
+              copy=active_file(a.active, signal) + watched_file(a.copy, signal) + picks_file(a.ai, signal)),
         encoding="utf-8")
     print(f"[report] {month} written")
     return 0

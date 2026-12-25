@@ -13690,3 +13690,17 @@ Research only. Rules and code were hashed before the earlier period was computed
   is not a split. Net creations are wrong by the split factor on that day if this is missed.
 - A check that passed empty theme lists let the limit per theme cut the account to two names and looked like a large
   effect of the delisting assumption. Repeat a diagnostic with the registered inputs before believing it.
+
+## 2026-12-25 - Buying and selling leaders by price trend lost to simply holding them
+
+Research only, on the already used 2018-11 to 2026-11 period; the earlier period was not opened. Target stays QQQ 100%.
+
+- Eight large leaders bought near one-year highs and sold on a broken trend, idle money in QQQ: ten versions earned
+  3.7% to 17.2% a year, QQQ 19.2%. The same leaders rotated by rank alone earned 25.4%, and a 200-day exit cut that to
+  19.6%. That 25.4% is no candidate either: nearly the same rule earned 4.2% against 12.8% in 2008 to 2018.
+- Exits and re-entries on the names of the private stock rule (8 versions, three formation months each) were worse than
+  none in every version. Compare a timing rule with the same names without it, not only with the index.
+- Moving 25% each into gold and Treasuries by their 12-month trend (`ACTIVE_OVERLAY_V1`) missed its registered marks:
+  t 1.77 against QQQ, nothing gained over fixed weights since 2000, and less after yearly tax.
+- Prices downloaded in one table with an asset that trades on weekends lost every Monday return of the others under
+  `pct_change(fill_method=None)`. Compute returns on each asset's own days and check growth against first and last price.
