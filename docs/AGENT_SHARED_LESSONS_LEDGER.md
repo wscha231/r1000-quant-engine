@@ -13845,3 +13845,24 @@ Affects only the reference section of `research/qqq_core/results/ELITE_V1_RESULT
 - Yearly rank correlation with the library's own score rose from 0.80-0.91 to 0.92-0.96. Repairs were chosen by closeness to
   the library's values, not by returns, although returns of the first version had been seen. Both versions are reported.
 - Before a current list is shown, compare market value, sales and enterprise multiple with a second source.
+
+## 2026-12-26 - A stricter hurdle, fewer names and cash did not rescue learned stock picks (FOCUS_V1)
+
+Registered in `research/qqq_core/prereg/FOCUS_V1.md`, result in `research/qqq_core/results/FOCUS_V1_RESULT.md`.
+Target stays QQQ 100%. No Paper account was added. The spent 1995-2025 window was used once more at the user's request.
+
+- At most eight stocks at 12.5%, bought only when all eight learned opinions put them in the top 20%, sold when one opinion puts
+  them in the lower half, bills in empty places: 12.5% a year after cost over 1995-01 to 2025-11 against 14.9% for QQQ. It beat
+  70% of random accounts with the same rules (gate 95%). In the design years 1974-1994 it had made 19.9%, above 95% of them.
+- The strictest group earned 7.1 points a year more than its 150 candidates in 1974-1994 and 2.2 points less since 2007. What
+  survived is fewer deep losers, not more big winners. Raising the bar on the same information does not add information.
+- Adding 146 library signals (analysts, short interest, institutions, customers) moved the design years by 0.3 points a year.
+  Purchases by two or more officers or directors, from SEC insider data sets, were followed by returns 2.5 points below the
+  average large company over 12 months (2016-03 to 2020-11, t -0.6).
+- Leaving the market only after a 20% fall and a broken 10-month mean cut the deepest fall from -45% to -28% without lowering the
+  return, but it did not help in 1974-1994 and it was not the judged account. Treat it as a lead for forward records.
+- LightGBM scores move by up to 0.25 of a percentile rank when inputs are rounded to two decimals. Use exact inputs in a
+  registered run, and do not read meaning into one name crossing a threshold.
+- A current list was once built with a month-to-date index return two days old. Two names at the edge of the candidate group
+  changed. The builder now recomputes it and stops when any index's last close is not the list's date.
+- FOCUS_V1 closes 1995-2025 for this family: no other hurdles, counts, cash rules or learners on it.
