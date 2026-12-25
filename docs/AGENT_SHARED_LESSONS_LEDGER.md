@@ -13705,5 +13705,10 @@ Owner's first goal: a yearly return of at least 1.5x SPY's over several years an
   rests on before proposing anything.
 - 1.5x needs the full Nasdaq exposure, and that exposure lost 78% in 2000-2002 (S&P 48%). The two halves of the goal conflict
   in such a crash.
+- A maximum drawdown over a long span hides ordinary falls. With DBMF as the trend part, six of the seven falls deeper than
+  15% since 2019-06 were 5.0 to 12.5 points deeper than SPY's; the last one (2026-06 to 2026-11) was 24% against 12%. Compare
+  fall by fall before calling a drawdown "near SPY's".
+- The owner approved a watched Paper account of QLD 50, GLD 25 and DBMF 25 (`research/qqq_core/PAPER_MIX_V1.md`). DBMF had
+  the best past figures of the 13 funds, so they are not an expectation.
 - Yahoo's adjusted closes of VFINX lack dividends before 1987: 9.3% for 1986 against a published 18.7%. That made the Nasdaq
   look ahead of the S&P in the 1980s when it was behind. Check a benchmark against published yearly returns before using it.
