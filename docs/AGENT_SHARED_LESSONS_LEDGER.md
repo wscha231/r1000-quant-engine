@@ -13813,3 +13813,35 @@ Watched Paper account only. Target stays QQQ 100%.
   no warning. The three warnings since 2010 all bought back at higher prices.
 - Gold or bills as the refuge changed the yearly return by less than 0.3 points. The timing decides, not the refuge.
 - This is a description of years already read, computed before the rule document was written. Not independent evidence.
+
+## 2026-12-25 - A yearly-taught model picked QQQ-like stocks and still did not beat QQQ
+
+Registered in `research/qqq_core/prereg/ELITE_V1.md`, result in `research/qqq_core/results/ELITE_V1_RESULT.md`.
+Target stays QQQ 100%. No Paper account.
+
+- Ridge and boosted trees on 63 signals, taught every December on finished outcomes only, choosing among the 150 of the 500
+  largest companies that move most like the Nasdaq. 20 equal positions made 14.5% a year after cost over 1995-01 to 2025-11,
+  60 positions by size 14.0%, QQQ 14.9%, the S&P 500 11.2%. The skill t was 1.25 (gate 2.5); it had been 3.48 in 1974-1994.
+- Why stock picks lose to QQQ: since 2007 the 150 similar stocks made 11.8% with equal money, 15.4% by size, and QQQ 16.0%.
+  Spreading money evenly starts about 4 points a year behind the largest companies, and selection returned less than 1 point.
+- Two look-ahead leaks were found before registration by cutting the data at an earlier date and teaching again: a stock that
+  vanishes and later returns was treated differently from one that never returns, and a score was scaled with later months.
+  Demand an exact zero difference in this check; "almost equal" hid both.
+- A 40,000-column Parquet file takes about 7 GB to read whole. Read the needed columns in blocks.
+- 1995-2025 is spent for learned stock picks on this file. Do not retry with other learners, signal lists or account shapes.
+
+## 2026-12-26 - Signals rebuilt from filings were wrong until a second source was compared
+
+Affects only the reference section of `research/qqq_core/results/ELITE_V1_RESULT.md`; the registered test used the library file.
+
+- SEC companyfacts mixes proxy-statement rows (pay-versus-performance net income) with annual reports. Companies whose only
+  `NetIncomeLoss` rows came from a 2026 proxy had no past accounts. Drop forms ending in 14A or 14C.
+- A fixed tag order dated 40-52% of fiscal 2016-2017 accounts more than 200 days late. Take the tag that was filed first and
+  give every number its own public date.
+- Some share counts are filed in thousands or millions; net income over earnings per share shows the unit. A company with a
+  finance arm can report interest and no debt tag; treat its debt as unknown, not zero.
+- Fourth-quarter share counts are not reported, and the nearest count came from the next quarter, after the date. Only the
+  cut-data check on the live builder showed it. Run that check on the builder used for current names, not only on the test.
+- Yearly rank correlation with the library's own score rose from 0.80-0.91 to 0.92-0.96. Repairs were chosen by closeness to
+  the library's values, not by returns, although returns of the first version had been seen. Both versions are reported.
+- Before a current list is shown, compare market value, sales and enterprise multiple with a second source.
