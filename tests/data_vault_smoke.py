@@ -189,7 +189,7 @@ class Funds(unittest.TestCase):
 
 
 class SecReports(unittest.TestCase):
-    XML = b"""<edgarSubmission xmlns="u"><formData><genInfo><repPdDate>2026-09-30</repPdDate></genInfo><fundInfo>
+    XML = b"""<edgarSubmission xmlns="u"><formData><genInfo><seriesId>S1</seriesId><repPdDate>2026-09-30</repPdDate></genInfo><fundInfo>
       <netAssets>1000.5</netAssets><mon1Flow redemption="3" reinvestment="1" sales="10"/>
       <mon2Flow redemption="N/A" reinvestment="N/A" sales="N/A"/><mon3Flow redemption="9" reinvestment="0" sales="4"/></fundInfo>
       <invstOrSecs><invstOrSec><name>Alpha</name><cusip>000000000</cusip><identifiers><isin value="IE00A"/></identifiers>
@@ -197,7 +197,7 @@ class SecReports(unittest.TestCase):
       <assetCat>STIV</assetCat></invstOrSec></invstOrSecs></formData></edgarSubmission>"""
 
     def test_nport(self):
-        self.assertEqual(reports.nport(self.XML), {
+        self.assertEqual(reports.nport(self.XML, "S1"), {
             "period": "2026-09-30", "net_assets": 1000.5, "net_flow": [8.0, None, -5.0],
             "equities": [["Alpha", "000000000", "IE00A", "60.0"]]})
         atom = ("<filing-date>2026-11-23</filing-date><filing-href>https://x/a/1/i.htm</filing-href>"
@@ -210,13 +210,32 @@ class SecReports(unittest.TestCase):
                     return json.dumps({"data": [[1, f"S{t}", "C", t] for t in reports.FUNDS]}).encode()
                 if any(f"CIK=S{t}&" in url for t in broken):
                     raise RuntimeError("refused")
-                return self.XML if url.endswith("primary_doc.xml") else atom.encode()
+                if url.endswith("primary_doc.xml"):
+                    return self.XML.replace(b"S1<", f"S{url.split('/')[-2]}<".encode())
+                return atom.replace("/a/", f"/{url.split('CIK=S')[1].split('&')[0]}/").replace("/1/i", "/i").encode()
             return f
         for broken, code in ((reports.FUNDS[:5], 0), (reports.FUNDS[:20], 1)):
             out = Path(tempfile.mkdtemp())
             self.assertEqual(reports.run_nport(out, "20261226T1117Z", get(broken)), code)
             rows = [json.loads(x) for x in gzip.open(out / "nport_20261226T1117Z.jsonl.gz", "rt")]
             self.assertEqual(len(rows), len(reports.FUNDS) - len(broken))
+
+    def test_reports_of_another_series_are_refused(self):
+        for other in (b"<seriesId>S2</seriesId>", b"", b"<seriesId>S1</seriesId><seriesId>S2</seriesId>"):
+            with self.assertRaises(reports.WrongSeries):
+                reports.nport(self.XML.replace(b"<seriesId>S1</seriesId>", other), "S1")
+
+        def get(url):
+            if url.endswith("mf.json"):
+                return json.dumps({"data": [[1, f"S{t}", "C", t] for t in reports.FUNDS]}).encode()
+            t = url.split("CIK=S")[1].split("&")[0] if "CIK=S" in url else url.split("/")[-2]
+            if url.endswith("primary_doc.xml"):
+                return self.XML.replace(b"S1<", b"S2<" if t == "HACK" else f"S{t}<".encode())
+            return f"<filing-date>2026-11-23</filing-date><filing-href>https://x/{t}/i.htm</filing-href>".encode()
+        out = Path(tempfile.mkdtemp())
+        self.assertEqual(reports.run_nport(out, "20261226T1117Z", get), 1)               # one is enough to turn the run red
+        rows = [json.loads(x) for x in gzip.open(out / "nport_20261226T1117Z.jsonl.gz", "rt")]
+        self.assertEqual({r["etf"] for r in rows}, set(reports.FUNDS) - {"HACK"})
 
     def test_13f_counts_managers_once_and_leaves_out_options_and_amendments(self):
         sub = ("ACCESSION_NUMBER\tFILING_DATE\tSUBMISSIONTYPE\tCIK\tPERIODOFREPORT\n" + "".join(

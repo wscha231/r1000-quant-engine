@@ -44,8 +44,14 @@ def filings(atom: str, since: str) -> list[tuple[str, str]]:
     return [(d, u.rsplit("/", 1)[0]) for d, u in pairs if d >= since]
 
 
-def nport(xml: bytes) -> dict:
+class WrongSeries(ValueError):
+    """The document is not, or not only, about the fund that was asked for."""
+
+
+def nport(xml: bytes, series: str) -> dict:
     root = ET.fromstring(xml)
+    if {(e.text or "").strip() for e in root.iter() if tag(e) == "seriesId"} != {series}:
+        raise WrongSeries(series)
     first: dict[str, ET.Element] = {}
     for e in root.iter():
         first.setdefault(tag(e), e)
@@ -77,7 +83,7 @@ def run_nport(out: Path, stamp: str, get) -> int:
                        "&count=10&output=atom").decode("utf-8", "replace")
             for filed, folder in filings(atom, since):
                 rows.append({"etf": t, "filed": filed, "source": folder, "fetched_at_utc": utc_now(),
-                             **nport(get(f"{folder}/primary_doc.xml"))})
+                             **nport(get(f"{folder}/primary_doc.xml"), ids[t])})
                 seen.add(t)
         except Exception as exc:  # one fund must not stop the others
             bad[t] = type(exc).__name__
@@ -87,7 +93,7 @@ def run_nport(out: Path, stamp: str, get) -> int:
     print(f"[nport] funds {len(seen)}/{len(FUNDS)}, reports {len(rows)}, newest period {max((r['period'] for r in rows), default=None)}")
     for k, v in bad.items():
         print(f"[nport] failed: {k} ({v})")
-    return 0 if len(seen) >= MIN_SHARE * len(FUNDS) else 1
+    return 1 if "WrongSeries" in bad.values() or len(seen) < MIN_SHARE * len(FUNDS) else 0
 
 
 def data_sets(html: str) -> dict[str, str]:
