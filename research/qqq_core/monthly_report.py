@@ -279,6 +279,7 @@ def latest(lines: list[dict]) -> tuple[str, dict, dict, str] | None:
 
 
 def main(argv: list[str] | None = None) -> int:
+    import scoreboard
     from paper_core import load
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--ledger", type=Path, required=True)
@@ -303,9 +304,10 @@ def main(argv: list[str] | None = None) -> int:
     listing = a.vault.read_text(encoding="utf-8").splitlines() if a.vault and a.vault.exists() else None
     state = data_state(listing, read(a.stocks_run), pd.Timestamp.now(tz="UTC").date())
     a.out.mkdir(parents=True, exist_ok=True)
+    board, asked = scoreboard.section({"active": a.active, "focus": a.focus, "copy": a.copy, "ai": a.ai, "mix": a.mix, "guard": a.guard}, signal)
     (a.out / f"월간보고서_{month}.html").write_text(
-        build(month, target, previous, lines, signal, read(a.stocks), state,
-              copy=guarded_file(a.guard, signal) + mixed_file(a.mix, signal) + active_file(a.active, signal)
+        build(month, target, previous, lines, signal, read(a.stocks), state, asked,
+              copy=board + guarded_file(a.guard, signal) + mixed_file(a.mix, signal) + active_file(a.active, signal)
               + focused_file(a.focus, signal) + watched_file(a.copy, signal) + picks_file(a.ai, signal)),
         encoding="utf-8")
     print(f"[report] {month} written")
