@@ -40,10 +40,11 @@ def shares(history: dict[str, np.ndarray], before: dict[str, float]) -> dict[str
 
 # ---- the ledgers
 def month_ends(lines: list[dict], signal: str) -> pd.DataFrame:
-    """Value of the account and of QQQ at every month-end up to `signal`."""
+    """Value of the account and of QQQ at the last session of every month up to `signal`, itself a month-end."""
     seen = [x for x in lines if x["session"] <= signal]
-    f = pd.DataFrame([[x["equity"], x["qqq_index"]] for x in seen if x["month_end"]],
-                     [pd.Period(x["session"], "M") for x in seen if x["month_end"]], columns=["account", "qqq"], dtype=float)
+    f = pd.DataFrame([[x["equity"], x["qqq_index"]] for x in seen], pd.DatetimeIndex([x["session"] for x in seen]).to_period("M"),
+                     columns=["account", "qqq"], dtype=float)
+    f = f.groupby(level=0).last()
     if len(f) > 1 and (f.index[-1] - f.index[0]).n != len(f) - 1:
         raise ValueError("a month-end is missing")
     return f

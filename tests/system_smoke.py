@@ -11,6 +11,8 @@ import pandas as pd
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "research" / "qqq_core"))
 import exposure_v2 as ex  # noqa: E402
+import monthly_report as report  # noqa: E402
+import paper_core as core  # noqa: E402
 import scoreboard as board  # noqa: E402
 import stack_v1 as st  # noqa: E402
 import system_v1 as system  # noqa: E402
@@ -131,7 +133,7 @@ class Rule(unittest.TestCase):
         for i, x in enumerate([0.0, *excess]):
             a, q = a * (1 + .01 + x), q * 1.01
             day = (P(start, "M") + i).to_timestamp(how="E")
-            out.append({"session": f"{day:%Y-%m-%d}", "equity": a * 1e5, "qqq_index": q, "month_end": True})
+            out.append({"session": f"{day:%Y-%m-%d}", "equity": a * 1e5, "qqq_index": q})
         return out
 
     def test_report_section(self):
@@ -154,6 +156,28 @@ class Rule(unittest.TestCase):
             self.assertIn("8종목 이하와 현금 계좌가 승격 기준을 넘었습니다. 돈의 20%", asked[0])
             self.assertEqual(board.section(files, "2029-11-30")[1], [])   # only a December decides
             self.assertEqual(board.section({}, "2029-12-31"), ("", []))
+
+    def test_the_report_holds_the_table_and_the_question(self):
+        with tempfile.TemporaryDirectory() as t:
+            qqq = [x | {"rules": core.RULES, "decision": {"signal": x["session"], "target": {"QQQ": 1.0}}} for x in self.ledger([0.0] * 36, "2026-12")]
+            for name, x in (("qqq", qqq), ("copy", [y | {"decision": None} for y in self.ledger(noisy(.02, 36), "2026-12")])):
+                (Path(t) / f"{name}.jsonl").write_text("\n".join(json.dumps(y) for y in x))
+            self.assertEqual(report.main(["--ledger", f"{t}/qqq.jsonl", "--out", t, "--copy", f"{t}/copy.jsonl"]), 0)
+            html = (Path(t) / "월간보고서_2030-01.html").read_text(encoding="utf-8")
+        self.assertIn("관찰 계좌 한눈에 보기", html)
+        self.assertIn("듀케인 따라 사기 계좌가 승격 기준을 넘었습니다", html.split("결정할 일")[1])
+        self.assertIn("목표는 QQQ 100%입니다", html)                      # a proposal changes no target
+
+    def test_the_daily_job_runs_these_checks(self):
+        job = (ROOT / ".github" / "workflows" / "core_paper_daily.yml").read_text(encoding="utf-8")
+        self.assertIn("python tests/system_smoke.py", job)
+
+    def test_a_month_counts_from_close_to_close(self):
+        x = [{"session": d, "equity": a, "qqq_index": q} for d, a, q in (("2027-01-15", 100, 1.0), ("2027-01-29", 110, 1.0), ("2027-02-10", 200, 1.5),
+                                                                         ("2027-02-26", 121, 1.05), ("2027-03-01", 300, 1.0))]
+        r = board.lead(board.month_ends(x, "2027-02-26"))
+        self.assertEqual(len(r), 1)                                       # the opening part of January is no full month
+        self.assertAlmostEqual(r.iloc[0], .05)
 
     def test_a_missing_month_is_refused(self):
         x = self.ledger([0.0] * 5)

@@ -68,6 +68,7 @@ jobs:
           python tests/active_paper_smoke.py
           python tests/guard_paper_smoke.py
           python tests/focus_paper_smoke.py
+          python tests/system_smoke.py
 
       - name: Configure rclone
         env:
