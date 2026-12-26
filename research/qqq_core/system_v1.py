@@ -2,6 +2,7 @@
 
   export R1000_PRIVATE_DATA_DIR=<private store> ELITE_DIR=<folder of the CRSP-based accounts>
   python research/qqq_core/system_v1.py run      # once -> results/system_v1.json, about a minute
+  python research/qqq_core/system_v1.py correct  # what review found after the run -> results/system_v1_correction.json
 
 Inputs (never committed): those of stack_v1.py and exposure_v2.py, and the saved returns of the registered stock tests.
 """
@@ -22,7 +23,7 @@ import exposure_v2 as ex  # noqa: E402
 import scoreboard as board  # noqa: E402
 import stack_v1 as st  # noqa: E402
 
-RESULT = st.HERE / "results" / "system_v1.json"
+RESULT, FIXED = st.HERE / "results" / "system_v1.json", st.HERE / "results" / "system_v1_correction.json"
 ASSETS = ["qqq", "two", "gold", "trend", "cash"]
 COST, TAX = 0.0025, 0.22
 QQQ = {"qqq": 1.0}
@@ -127,6 +128,19 @@ def luck(u: np.ndarray, rng: np.random.Generator) -> float:
 
 
 # ---- the same structure abroad
+def held(r: pd.DataFrame, plan: tuple, state: pd.Series) -> pd.Series:
+    """Monthly returns when each month's return runs from one monthly average to the next and trades are made at the first of the two."""
+    by_state, when = plan
+    out, h, now = [], np.zeros(len(ASSETS)), None
+    for m, x, s in zip(r.index, r[ASSETS].to_numpy(float), state.reindex(r.index).fillna(ex.NORMAL)):
+        if now is None or by_state[s] != by_state[now] or when == "month" or (when == "quarter" and (m - 1).month in (1, 4, 7, 10)):
+            h = vector(by_state[s])
+        now, new = s, h * (1 + x)
+        out.append(new.sum() / h.sum() - 1)
+        h = new / new.sum()
+    return pd.Series(out, r.index, dtype=float)
+
+
 def abroad(d: pd.DataFrame, plan: tuple) -> dict:
     """The plan around 17 other markets' own index: monthly averages, gold and trend as dollar returns over dollar bills."""
     level = (1 + d[["gold", "trend", "cash"]]).cumprod()
@@ -138,10 +152,9 @@ def abroad(d: pd.DataFrame, plan: tuple) -> dict:
         rate = r.reindex(px.index.union(r.index)).ffill().reindex(px.index) / 1200
         own = px.pct_change(fill_method=None) + DIVIDEND / 12
         s = ex.ladder(px, u, 2).fillna(ex.NORMAL).shift(2, freq="M").reindex(px.index)        # decided in t, bought at t+1's average
-        w = pd.DataFrame([plan[0][x] if x == x else plan[0][ex.NORMAL] for x in s], px.index).reindex(columns=ASSETS).fillna(0.0)
-        got = (w["qqq"] * own + w["two"] * (2 * own - rate - st.FUND / 12) + w["cash"] * rate
-               + w["gold"] * (rate + side["gold"].reindex(px.index)) + w["trend"] * (rate + side["trend"].reindex(px.index)))
-        diff[c] = (np.log1p(got) - np.log1p(own)).loc[START[:7]:END[:7]].dropna()
+        r = pd.DataFrame({"qqq": own, "two": 2 * own - rate - st.FUND / 12, "gold": rate + side["gold"].reindex(px.index),
+                          "trend": rate + side["trend"].reindex(px.index), "cash": rate}).loc[START[:7]:END[:7]].dropna()
+        diff[c] = np.log1p(held(r, plan, s)) - np.log1p(own[r.index])
     z = pd.DataFrame(diff)
     y = z[z.notna().sum(axis=1) >= ex.MIN_MARKETS].mean(axis=1)
     return {"excess_per_year": float(y.mean() * 12), "ahead": int((z.mean() > 0).sum()), "markets": z.shape[1], "from": str(y.index[0]),
@@ -189,16 +202,25 @@ def core(d: pd.DataFrame, state: pd.Series) -> dict:
 
 
 # ---- the promotion rule on the stock tests already made
-def stock_returns() -> dict[str, pd.Series]:
-    """Monthly log returns after 25 bp a side of every registered stock account with a saved series."""
+def stock_files() -> dict[str, tuple[Path, str, bool]]:
+    """Every registered stock account with a saved series: the file, its column, and whether it holds monthly returns (else daily values)."""
     store, crsp = st.RAW.parents[1], Path(os.environ["ELITE_DIR"])
+    return {"focus_8_or_fewer": (crsp / "focus_nav.csv", "cash", True), "elite_20": (crsp / "elite_nav.csv", "elite", True),
+            "nasdaq100_top_20": (store / "qqq_core" / "part2_nav_v1.csv", "strategy_25bp", False),
+            "nasdaq100_tilt": (store / "library_stocks" / "nav.csv", "strategy_25bp", False),
+            "copy_duquesne": (store / "sec_concepts" / "masters_account_v1_nav.csv", "copy_duquesne", False),
+            "leaders": (store / "leaders_v1" / "nav.csv", "leaders", False)}
+
+
+def stock_hashes() -> dict[str, str]:
+    return {f"stock_tests/{k}/{f.name}": hashlib.sha256(f.read_bytes()).hexdigest() for k, (f, *_) in stock_files().items()}
+
+
+def stock_returns() -> dict[str, pd.Series]:
+    """Monthly log returns after 25 bp a side."""
     month = lambda f, c: np.log1p(pd.read_csv(f, index_col=0)[c].rename(index=lambda m: pd.Period(m, "M")))  # noqa: E731
     daily = lambda f, c: monthly(pd.read_csv(f, index_col=0, parse_dates=True)[c].dropna())  # noqa: E731
-    return {"focus_8_or_fewer": month(crsp / "focus_nav.csv", "cash"), "elite_20": month(crsp / "elite_nav.csv", "elite"),
-            "nasdaq100_top_20": daily(store / "qqq_core" / "part2_nav_v1.csv", "strategy_25bp"),
-            "nasdaq100_tilt": daily(store / "library_stocks" / "nav.csv", "strategy_25bp"),
-            "copy_duquesne": daily(store / "sec_concepts" / "masters_account_v1_nav.csv", "copy_duquesne"),
-            "leaders": daily(store / "leaders_v1" / "nav.csv", "leaders")}
+    return {k: (month if by_month else daily)(f, c) for k, (f, c, by_month) in stock_files().items()}
 
 
 def promoted(r: dict[str, pd.Series], q: pd.Series) -> dict:
@@ -225,7 +247,33 @@ def run() -> dict:
     return {"core": core(d, state), "promotion": promoted(stock_returns(), q)}
 
 
+def market_hashes() -> dict[str, str]:
+    return {f.name: hashlib.sha256(f.read_bytes()).hexdigest() for f in [*sorted(st.RAW.iterdir()), *sorted(ex.WORLD.glob("*.csv"))]}
+
+
+def correct() -> int:
+    """After the run: the foreign test on every plan's own schedule, and the hashes the run left out. The registered result file stays as it is."""
+    old = json.loads(RESULT.read_text(encoding="utf-8"))
+    if market_hashes() != old["inputs"]:
+        raise SystemExit("BLOCKED: the market data are not the registered run's")
+    d, state = market()
+    if json.loads(json.dumps(promoted(stock_returns(), monthly(account(d, PLANS["qqq"], state, side=0.0))))) != old["promotion"]:
+        raise SystemExit("BLOCKED: the stock files are not the registered run's")
+    out = {}
+    for k, r in old["core"].items():
+        new = r | {"abroad": abroad(d, PLANS[k])}
+        out[k] = {"registered": r["abroad"], "corrected": new["abroad"], "decision_before": r["decision"], "decision": judge(new)}
+    FIXED.write_text(json.dumps({"stock_inputs": stock_hashes(), "abroad": out}, indent=1) + "\n", encoding="utf-8")
+    for k, r in out.items():
+        a, b = r["registered"], r["corrected"]
+        print(f"{k:22s} {a['excess_per_year']:+.2%} {a['ahead']:2d} -> {b['excess_per_year']:+.2%} {b['ahead']:2d}  {r['decision_before']['verdict']} -> {r['decision']['verdict']}"
+              f"  gate {r['decision_before']['gates']['abroad']} -> {r['decision']['gates']['abroad']}")
+    return 0
+
+
 def main(argv: list[str]) -> int:
+    if argv == ["correct"]:
+        return correct()
     if argv != ["run"]:
         print(__doc__)
         return 2
@@ -234,8 +282,7 @@ def main(argv: list[str]) -> int:
     if subprocess.run(["git", "status", "--porcelain", "--", str(st.HERE)], capture_output=True, text=True, check=True).stdout.strip():
         raise SystemExit("commit the registration and the code first")
     code = subprocess.run(["git", "rev-parse", "HEAD"], capture_output=True, text=True, check=True, cwd=st.HERE).stdout.strip()
-    inputs = {f.name: hashlib.sha256(f.read_bytes()).hexdigest() for f in [*sorted(st.RAW.iterdir()), *sorted(ex.WORLD.glob("*.csv"))]}
-    RESULT.write_text(json.dumps({"code_sha": code, "inputs": inputs, **run()}, indent=1) + "\n", encoding="utf-8")
+    RESULT.write_text(json.dumps({"code_sha": code, "inputs": market_hashes() | stock_hashes(), **run()}, indent=1) + "\n", encoding="utf-8")
     print(f"written {RESULT.name}")
     return 0
 

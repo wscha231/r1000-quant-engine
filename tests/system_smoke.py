@@ -4,6 +4,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 import numpy as np
 import pandas as pd
@@ -87,6 +88,47 @@ class Account(unittest.TestCase):
         a = system.account(d, system.PLANS["mix_and_guard"], full).loc[:"2006-06-30"]
         pd.testing.assert_series_equal(a, system.account(cut, system.PLANS["mix_and_guard"], part))
 
+    def foreign(self, plan, months=60):
+        """One made-up market, always in the normal state: (yearly lead of the plan, monthly returns of the market, the bill rate)."""
+        m = pd.period_range("2001-01", periods=months, freq="M")
+        own = np.random.default_rng(8).normal(0.01, 0.06, months)
+        made = {"SPASTT01": pd.Series(np.cumprod(1 + own), m), "LRHUTTTT": pd.Series(5.0, pd.period_range("1999-01", periods=months + 24, freq="M")),
+                "IR3TIB01": pd.Series(3.0, m)}
+        d = pd.DataFrame(0.0, pd.bdate_range("2001-01-01", m[-1].to_timestamp(how="E").normalize()), system.ASSETS)
+        with mock.patch.object(ex, "fred", lambda sid: made[sid[:8]]), mock.patch.object(ex, "MARKETS", ["XX"]), mock.patch.object(ex, "MIN_MARKETS", 1):
+            return system.abroad(d, plan)["excess_per_year"], own[1:] + system.DIVIDEND / 12, 3.0 / 1200
+
+    def test_the_foreign_test_restores_weights_only_when_the_plan_does(self):
+        w = {"qqq": .5, "cash": .5}
+        lead = lambda got, own: float(np.mean(np.log1p(got) - np.log1p(own)) * 12)      # noqa: E731
+        a, own, rate = self.foreign(fixed(w, "month"))
+        self.assertAlmostEqual(a, lead(.5 * own + .5 * rate, own), places=12)
+        a, own, rate = self.foreign(fixed(w, "never"))
+        held = .5 * np.cumprod(np.r_[1, 1 + own]) + .5 * (1 + rate) ** np.arange(len(own) + 1)
+        self.assertAlmostEqual(a, lead(held[1:] / held[:-1] - 1, own), places=12)
+        a, own, rate = self.foreign(fixed(w, "quarter"))
+        h, got = np.array([.5, .5]), []
+        for i, r in enumerate(own):                                      # own[0] runs from January's average to February's
+            if i % 3 == 0:
+                h = np.array([.5, .5]) * h.sum()                         # bought at the averages of January, April, July and October
+            new = h * [1 + r, 1 + rate]
+            got.append(new.sum() / h.sum() - 1)
+            h = new
+        self.assertAlmostEqual(a, lead(np.array(got), own), places=12)
+
+    def test_the_manifest_names_every_stock_file(self):
+        with tempfile.TemporaryDirectory() as t, mock.patch.dict(system.os.environ, {"ELITE_DIR": t}), mock.patch.object(st, "RAW", Path(t) / "a" / "b" / "c"):
+            files = system.stock_files()
+            self.assertEqual(len(files), 6)
+            for f, *_ in files.values():
+                f.parent.mkdir(parents=True, exist_ok=True)
+                f.write_text("one")
+            a = system.stock_hashes()
+            files["elite_20"][0].write_text("two")
+            b = system.stock_hashes()
+        self.assertEqual(len(a), 6)                                      # two of the files share the name nav.csv
+        self.assertEqual([k for k in a if a[k] != b[k]], ["stock_tests/elite_20/elite_nav.csv"])
+
     def test_luck(self):
         rng = np.random.default_rng(0)
         self.assertEqual(system.luck(np.full(600, .001), rng), 1.0)
@@ -152,10 +194,46 @@ class Rule(unittest.TestCase):
             self.assertIn("기록을 읽지 못한 계좌: AI 종목 선별", html)
             files["focus"].write_text("\n".join(json.dumps(z) for z in self.ledger(noisy(.02, 36), "2026-12")))
             html, asked = board.section(files, "2029-12-31")
+            self.assertEqual(asked, [])                                  # its own registered verdict is still missing
+            self.assertIn("등록한 판정이 남아 제안하지 않는 계좌: 8종목 이하와 현금", html)
+            with mock.patch.dict(board.PASSED, {"focus": True}):
+                html, asked = board.section(files, "2029-12-31")
             self.assertEqual(len(asked), 1)
             self.assertIn("8종목 이하와 현금 계좌가 승격 기준을 넘었습니다. 돈의 20%", asked[0])
+            self.assertNotIn("등록한 판정이 남아", html)
             self.assertEqual(board.section(files, "2029-11-30")[1], [])   # only a December decides
             self.assertEqual(board.section({}, "2029-12-31"), ("", []))
+
+    def test_only_money_the_owner_approved_counts_as_received(self):
+        weak = self.ledger(noisy(.02 * .2 / 48 ** .5, 48), "2026-12")    # t 0.2: enough to keep a share, not to get one
+        self.assertEqual(board.rows({"copy": weak}, "2030-12-31")[1], {"copy": 0.0})
+        with mock.patch.dict(board.APPROVED, {"copy": .1}):
+            self.assertEqual(board.rows({"copy": weak}, "2030-12-31")[1], {"copy": .1})
+            with tempfile.TemporaryDirectory() as t:
+                f = Path(t) / "copy.jsonl"
+                f.write_text("\n".join(json.dumps(z) for z in weak))
+                self.assertEqual(board.section({"copy": f}, "2030-12-31")[1], [])                      # nothing to change
+                f.write_text("\n".join(json.dumps(z) for z in self.ledger(noisy(-.01, 48), "2026-12")))
+                asked = board.section({"copy": f}, "2030-12-31")[1]
+        self.assertEqual(len(asked), 1)
+        self.assertIn("지금 10%인 비중을 0%로", asked[0])
+
+    def test_a_past_proposal_is_not_an_approval(self):
+        """The same ledger met the bar one December and only the lower one the next: without approval it gets nothing."""
+        path = np.r_[noisy(.02, 36), np.full(12, -.055)]
+        lines = self.ledger(path, "2026-12")
+        r = board.record(path)
+        self.assertTrue(0 < r["t"] < board.ENTER)
+        self.assertEqual([board.rows({"copy": lines}, f"{y}-12-31")[1]["copy"] for y in (2029, 2030)], [.2, 0.0])
+
+    def test_an_account_without_its_verdict_takes_no_room_under_the_cap(self):
+        x = self.ledger(noisy(.02, 36), "2026-12")
+        with mock.patch.object(board, "verdict", lambda lines: "running"):
+            _, s, waiting = board.rows({"active": x, "copy": x, "ai": x}, "2029-12-31")
+        self.assertEqual(({k: round(v, 12) for k, v in s.items()}, waiting), ({"active": .15, "copy": .15, "ai": 0.0}, ["ai"]))
+        with mock.patch.object(board, "verdict", lambda lines: "pass"):
+            s = board.rows({"active": x, "copy": x, "ai": x}, "2029-12-31")[1]
+        self.assertEqual({round(v, 12) for v in s.values()}, {.1})
 
     def test_the_report_holds_the_table_and_the_question(self):
         with tempfile.TemporaryDirectory() as t:

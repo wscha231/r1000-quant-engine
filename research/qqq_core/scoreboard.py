@@ -14,6 +14,9 @@ MONTHS, EDGE, ENTER, MORE, LEAVE = 36, 0.01, 1.0, 1.65, 0.0      # months on rec
 SMALL, LARGE, ALL = 0.10, 0.20, 0.30                             # shares of the money; ALL is the most for stock accounts together
 STOCKS = {"active": "능동 운용", "focus": "8종목 이하와 현금", "copy": "듀케인 따라 사기", "ai": "AI 종목 선별"}
 CORE = {"mix": "QLD·금·추세추종", "guard": "위험 회피"}            # other ways to hold the core: compared, never promoted by this rule
+# Changed only with the owner's approval, like paper_core.TARGET: the shares of the money stock accounts really have. A proposal is not an approval.
+APPROVED: dict[str, float] = {}
+PASSED = {"focus": False}      # an account with its own registered verdict gets nothing before it: True once PAPER_FOCUS_V1.md's verdict is a pass
 
 
 def record(x: np.ndarray) -> dict:
@@ -55,19 +58,9 @@ def lead(f: pd.DataFrame) -> pd.Series:
     return r["account"] - r["qqq"]
 
 
-def proposed(ends: dict[str, pd.DataFrame], signal: str) -> dict[str, float]:
-    """The rule, replayed over every December so far: an account's share depends on whether it had one before."""
-    x = {k: lead(f) for k, f in ends.items()}
-    now, s = pd.Period(signal, "M"), dict.fromkeys(x, 0.0)
-    for y in range(min((v.index[0].year for v in x.values() if len(v)), default=now.year), now.year + 1):
-        if pd.Period(f"{y}-12", "M") <= now:
-            s = shares({k: v[v.index <= pd.Period(f"{y}-12", "M")].to_numpy() for k, v in x.items()}, s)
-    return s
-
-
-def rows(ledgers: dict[str, list[dict]], signal: str) -> tuple[list[list[str]], dict[str, float]]:
-    """The table of the report and the proposed shares. An account that is late or has no full month yet says so."""
-    ends, out, passed = {}, [], {}
+def rows(ledgers: dict[str, list[dict]], signal: str) -> tuple[list[list[str]], dict[str, float], list[str]]:
+    """The table of the report, December's shares by the rule, and the accounts that meet it but still lack their own verdict."""
+    leads, out, passed = {}, [], {}
     for k, name in {**STOCKS, **CORE}.items():
         lines = [x for x in ledgers.get(k) or [] if x["session"] <= signal]
         if not lines:
@@ -77,14 +70,15 @@ def rows(ledgers: dict[str, list[dict]], signal: str) -> tuple[list[list[str]], 
             out.append([name, "멈춤" if k == "ai" and verdict(lines) == "fail" else "기록이 늦음", "-", "-", "-", "-"])
             continue
         if k in STOCKS:
-            ends[k], passed[k] = f, k != "ai" or verdict(lines) == "pass"        # the AI account has its own registered verdict
+            leads[k], passed[k] = lead(f).to_numpy(), verdict(lines) == "pass" if k == "ai" else PASSED.get(k, True)
         r, d = record(lead(f).to_numpy()), pd.DataFrame([[x["equity"], x["qqq_index"]] for x in lines], dtype=float)
         gone, deep = d.iloc[-1] / d.iloc[0] - 1, (d / d.cummax() - 1).min()
         out.append([name, f"{r['months']}개월", f"{(gone[0] - gone[1]) * 100:+.1f}%p", f"{r['per_year'] * 100:+.1f}%p" if r["months"] >= 12 else "-",
                     f"{r['t']:.1f}" if r["months"] >= 12 else "-", f"{deep[0]:.0%} / {deep[1]:.0%}"])
-    december = pd.Period(signal, "M").month == 12                      # the only month in which the rule decides
-    s = {k: v if passed[k] else 0.0 for k, v in proposed(ends, signal).items()} if ends and december else {}
-    return out, s
+    if pd.Period(signal, "M").month != 12:                              # the only month in which the rule decides
+        return out, {}, []
+    s = shares({k: x for k, x in leads.items() if passed[k]}, APPROVED)      # an account that may get nothing takes no room under ALL
+    return out, {k: s.get(k, 0.0) for k in leads}, [k for k, x in leads.items() if not passed[k] and share(x, 0.0)]
 
 
 def verdict(lines: list[dict]) -> str:
@@ -104,12 +98,14 @@ def section(files: dict[str, Path | None], signal: str) -> tuple[str, list[str]]
                 ledgers[k] = x
             except (ValueError, KeyError, TypeError, IndexError, AttributeError):
                 bad.append({**STOCKS, **CORE}[k])
-    out, s = rows(ledgers, signal)
+    out, s, waiting = rows(ledgers, signal)
     if not out and not bad:
         return "", []
-    asked = [f"{STOCKS[k]} 계좌가 승격 기준을 넘었습니다. 돈의 {v:.0%}를 QQQ에서 옮길지 정해 주세요."
-             + (" 무작위 계좌와 비교하는 등록한 판정(PAPER_FOCUS_V1.md)도 통과해야 합니다." if k == "focus" else "") for k, v in s.items() if v]
+    asked = [f"{STOCKS[k]} 계좌가 승격 기준을 넘었습니다. 돈의 {v:.0%}를 QQQ에서 옮길지 정해 주세요." if not APPROVED.get(k) else
+             f"{STOCKS[k]} 계좌에 지금 {APPROVED[k]:.0%}인 비중을 {v:.0%}로 바꿀지 정해 주세요." for k, v in s.items() if abs(v - APPROVED.get(k, 0.0)) > 1e-9]
     text = (f"실제 비중을 받으려면 {MONTHS}개월 이상 기록하고 QQQ보다 연 {EDGE:.0%}p 이상 앞서며 확실한 정도(t값)가 {ENTER:.1f} 이상이어야 합니다. "
-            f"해마다 12월 말에 봅니다. " + ("이번에 기준을 넘은 계좌가 있습니다." if asked else "이번에 기준을 넘은 계좌는 없습니다."))
+            f"해마다 12월 말에 봅니다. " + ("이번에 정할 것이 있습니다." if asked else "이번에 바꿀 것은 없습니다."))
+    if waiting:
+        text += f" 수익 기준은 넘었지만 등록한 판정이 남아 제안하지 않는 계좌: {', '.join(STOCKS[k] for k in waiting)}."
     return ("<h2>관찰 계좌 한눈에 보기</h2>" + table(["계좌", "기록", "시작 이후 QQQ와 차이", "한 해 평균 차이", "t값", "최대 낙폭 (계좌 / QQQ)"], out)
             + f"<p>{text}</p>" + (f"<p>기록을 읽지 못한 계좌: {', '.join(bad)}</p>" if bad else "")), asked

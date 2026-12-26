@@ -13888,3 +13888,6 @@ Rules in `research/qqq_core/PAPER_FOCUS_V1.md`. The owner approved a watched Pap
   With one year and no t value, 83% of made-up accounts without skill would have received money at least once in 20 years; now 42%.
 - `scoreboard.py` first read `month_end`, which `paper_copy.py` lines do not carry. Synthetic ledgers hid it; ledgers built by the real
   engines showed it. Try a reader of several ledgers on one real ledger of each kind.
+- Review before the merge found four errors: a past proposal counted as money received, an account without its own verdict used room under
+  the 30% cap, the foreign test restored every plan's weights monthly, and six input hashes were missing. Corrected foreign figures are in
+  `results/system_v1_correction.json`; no verdict changed. When one plan runs through two simulators, test each one's trading dates.
