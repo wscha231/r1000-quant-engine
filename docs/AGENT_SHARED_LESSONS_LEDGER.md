@@ -13866,3 +13866,15 @@ Target stays QQQ 100%. No Paper account was added. The spent 1995-2025 window wa
 - A current list was once built with a month-to-date index return two days old. Two names at the edge of the candidate group
   changed. The builder now recomputes it and stops when any index's last close is not the list's date.
 - FOCUS_V1 closes 1995-2025 for this family: no other hurdles, counts, cash rules or learners on it.
+
+## 2026-12-26 - The failed eight-stock rule gets a forward record, not another backtest (PAPER_FOCUS_V1)
+
+Rules in `research/qqq_core/PAPER_FOCUS_V1.md`. The owner approved a watched Paper account after FOCUS_V1 failed. Target stays QQQ 100%.
+
+- The private monthly file holds only the weakest opinion of each of the 150 candidates. The reviewed code decides the trades, so
+  a list builder or a person cannot add or drop a name. A test runs sixteen months of random opinions through both the Paper
+  account and the registered `focus.account` and requires the same money to nine decimals.
+- One verdict, fixed before the first list: after the last session of December 2029, against QQQ plus one point a year and 95% of
+  200 random accounts on the same lists. Three years cannot prove skill in an account that strays 14 points a year from QQQ.
+- The models were taught in December 2025 because the library's returns end there. That differs from the registered yearly lesson
+  and is written in the account's rules.
