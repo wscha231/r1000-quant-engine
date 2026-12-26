@@ -353,7 +353,7 @@ class Workflow(unittest.TestCase):
         self.assertEqual([n for n, s in steps.items() if "secrets.ALPACA" in s],
                          ["Record the watched account of QLD, gold and trend-following", "Record the watched copy account",
                           "Record the watched account of AI picks", "Record the watched account that is managed actively",
-                          "Record the watched account that leaves QQQ in a warning"])
+                          "Record the watched account that leaves QQQ in a warning", "Record the watched account of at most eight stocks and bills"])
 
     def test_a_failure_leaves_the_qqq_account_and_the_report_alone(self):
         text = (ROOT / ".github" / "workflows" / "core_paper_daily.yml").read_text(encoding="utf-8")

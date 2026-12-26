@@ -4,7 +4,7 @@ The report is named after the month the target applies to: the decision made at 
 the January report. It holds target weights, not orders. Run:
     python research/qqq_core/monthly_report.py --ledger <qqq100.jsonl> --out <dir> \
         [--mix <qld_gold_trend.jsonl>] [--copy <duquesne.jsonl>] [--ai <ai_picks.jsonl>] [--active <active.jsonl>] \
-        [--guard <guard.jsonl>] [--stocks summary.json] [--stocks-run LAST_RUN.json] [--vault listing.txt]
+        [--guard <guard.jsonl>] [--focus <focus.jsonl>] [--stocks summary.json] [--stocks-run LAST_RUN.json] [--vault listing.txt]
 """
 from __future__ import annotations
 
@@ -181,6 +181,26 @@ def guarded(lines: list[dict], signal: str) -> str:
             + "<p>관찰용이라 목표 비중에는 넣지 않았습니다.</p>")
 
 
+def focused(lines: list[dict], signal: str) -> str:
+    """The account of at most eight stocks and bills, as of the same month-end as the report; empty before it opens."""
+    from paper_focus import IDLE
+    lines, head = [x for x in lines if x["session"] <= signal], "<h2>관찰만 하는 8종목 이하와 현금 계좌</h2>"
+    if not lines:
+        return ""
+    if lines[-1]["session"] != signal:
+        return head + "<p>월말 기록이 늦어 이번 보고서에서는 성과를 뺐습니다.</p>"
+    now, used = lines[-1], [x for x in lines if "list" in x]
+    if not used:
+        return head + "<p>계좌를 열었습니다. 다음 종가에 첫 목록대로 삽니다.</p>"
+    last, stocks = used[-1], sorted(((t, v / now["equity"]) for t, v in now["holdings"].items() if t != IDLE), key=lambda x: (-x[1], x[0]))
+    held = ", ".join(f"{t} {w:.0%}" for t, w in stocks)
+    return head + performance([x | {"decision": x["month_end"]} for x in lines], "8종목 이하와 현금") + "".join(f"<p>{escape(p)}</p>" for p in (
+        f"{f'지금 비중은 {held}이고' if held else '지금 담은 종목은 없고'} 단기국채는 {now['holdings'][IDLE] / now['equity']:.0%}입니다.",
+        f"{last['signal']} 종가로 만든 목록을 {last['session']} 종가에 반영했습니다. 산 종목은 {', '.join(last['bought']) or '없'}{'이' if last['bought'] else ''}고 "
+        f"판 종목은 {', '.join(last['sold']) + '입니다' if last['sold'] else '없습니다'}.",
+        "과거 시험에서 불합격한 규칙이라 기록만 봅니다. 판정은 2029년 12월 마지막 거래일 뒤에 한 번 합니다.", "관찰용이라 목표 비중에는 넣지 않았습니다."))
+
+
 def optional(show, path: Path | None, signal: str, title: str) -> str:
     """A watched account from its ledger. It is optional: a ledger that cannot be read must not stop the QQQ report."""
     if not path or not path.exists():
@@ -209,6 +229,10 @@ def active_file(path: Path | None, signal: str) -> str:
 
 def guarded_file(path: Path | None, signal: str) -> str:
     return optional(guarded, path, signal, "위험 회피")
+
+
+def focused_file(path: Path | None, signal: str) -> str:
+    return optional(focused, path, signal, "8종목 이하와 현금")
 
 
 def build(month: str, target: dict, previous: dict, lines: list[dict], signal: str, stocks: list[dict] | None,
@@ -264,6 +288,7 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--ai", type=Path)
     ap.add_argument("--active", type=Path)
     ap.add_argument("--guard", type=Path)
+    ap.add_argument("--focus", type=Path)
     ap.add_argument("--stocks", type=Path)
     ap.add_argument("--stocks-run", type=Path)
     ap.add_argument("--vault", type=Path)
@@ -280,7 +305,8 @@ def main(argv: list[str] | None = None) -> int:
     a.out.mkdir(parents=True, exist_ok=True)
     (a.out / f"월간보고서_{month}.html").write_text(
         build(month, target, previous, lines, signal, read(a.stocks), state,
-              copy=guarded_file(a.guard, signal) + mixed_file(a.mix, signal) + active_file(a.active, signal) + watched_file(a.copy, signal) + picks_file(a.ai, signal)),
+              copy=guarded_file(a.guard, signal) + mixed_file(a.mix, signal) + active_file(a.active, signal)
+              + focused_file(a.focus, signal) + watched_file(a.copy, signal) + picks_file(a.ai, signal)),
         encoding="utf-8")
     print(f"[report] {month} written")
     return 0
