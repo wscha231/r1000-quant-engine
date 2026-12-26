@@ -1,0 +1,356 @@
+{
+ "verdict": {
+  "better_than_95pct_of_random_picks": false,
+  "qqq_plus_1pp": false,
+  "both_halves": false,
+  "one_month_late": false,
+  "worse_endings": false,
+  "passed": false
+ },
+ "accounts": {
+  "cash": {
+   "full": {
+    "months": 371,
+    "cagr_pct": 12.54,
+    "other_cagr_pct": 14.87,
+    "t": -0.99,
+    "deviation_pct": 18.7,
+    "drawdown_pct": -45.2,
+    "other_drawdown_pct": -81.1
+   },
+   "first_half": {
+    "months": 186,
+    "cagr_pct": 10.67,
+    "other_cagr_pct": 10.01,
+    "t": -0.34,
+    "deviation_pct": 23.1,
+    "drawdown_pct": -45.2,
+    "other_drawdown_pct": -81.1
+   },
+   "second_half": {
+    "months": 185,
+    "cagr_pct": 14.45,
+    "other_cagr_pct": 19.98,
+    "t": -1.41,
+    "deviation_pct": 13.0,
+    "drawdown_pct": -22.2,
+    "other_drawdown_pct": -32.6
+   },
+   "since_2007": {
+    "months": 227,
+    "cagr_pct": 10.75,
+    "other_cagr_pct": 16.04,
+    "t": -1.53,
+    "deviation_pct": 13.3,
+    "drawdown_pct": -45.2,
+    "other_drawdown_pct": -49.7
+   },
+   "since_2016": {
+    "months": 119,
+    "cagr_pct": 14.69,
+    "other_cagr_pct": 19.69,
+    "t": -1.0,
+    "deviation_pct": 13.7,
+    "drawdown_pct": -22.2,
+    "other_drawdown_pct": -32.6
+   }
+  },
+  "cash_and_crisis_exit": {
+   "full": {
+    "months": 371,
+    "cagr_pct": 12.88,
+    "other_cagr_pct": 14.87,
+    "t": -0.91,
+    "deviation_pct": 19.5,
+    "drawdown_pct": -28.1,
+    "other_drawdown_pct": -81.1
+   },
+   "first_half": {
+    "months": 186,
+    "cagr_pct": 12.1,
+    "other_cagr_pct": 10.01,
+    "t": -0.16,
+    "deviation_pct": 24.1,
+    "drawdown_pct": -25.2,
+    "other_drawdown_pct": -81.1
+   },
+   "second_half": {
+    "months": 185,
+    "cagr_pct": 13.66,
+    "other_cagr_pct": 19.98,
+    "t": -1.59,
+    "deviation_pct": 13.4,
+    "drawdown_pct": -28.1,
+    "other_drawdown_pct": -32.6
+   },
+   "since_2007": {
+    "months": 227,
+    "cagr_pct": 10.75,
+    "other_cagr_pct": 16.04,
+    "t": -1.47,
+    "deviation_pct": 14.5,
+    "drawdown_pct": -28.1,
+    "other_drawdown_pct": -49.7
+   },
+   "since_2016": {
+    "months": 119,
+    "cagr_pct": 13.47,
+    "other_cagr_pct": 19.69,
+    "t": -1.21,
+    "deviation_pct": 14.3,
+    "drawdown_pct": -28.1,
+    "other_drawdown_pct": -32.6
+   }
+  },
+  "qqq_in_empty_places": {
+   "full": {
+    "months": 371,
+    "cagr_pct": 11.82,
+    "other_cagr_pct": 14.87,
+    "t": -1.24,
+    "deviation_pct": 13.2,
+    "drawdown_pct": -76.7,
+    "other_drawdown_pct": -81.1
+   },
+   "first_half": {
+    "months": 186,
+    "cagr_pct": 7.16,
+    "other_cagr_pct": 10.01,
+    "t": -0.95,
+    "deviation_pct": 14.2,
+    "drawdown_pct": -76.7,
+    "other_drawdown_pct": -81.1
+   },
+   "second_half": {
+    "months": 185,
+    "cagr_pct": 16.71,
+    "other_cagr_pct": 19.98,
+    "t": -0.8,
+    "deviation_pct": 12.1,
+    "drawdown_pct": -23.2,
+    "other_drawdown_pct": -32.6
+   },
+   "since_2007": {
+    "months": 227,
+    "cagr_pct": 12.73,
+    "other_cagr_pct": 16.04,
+    "t": -0.91,
+    "deviation_pct": 12.3,
+    "drawdown_pct": -47.2,
+    "other_drawdown_pct": -49.7
+   },
+   "since_2016": {
+    "months": 119,
+    "cagr_pct": 17.77,
+    "other_cagr_pct": 19.69,
+    "t": -0.34,
+    "deviation_pct": 12.5,
+    "drawdown_pct": -23.2,
+    "other_drawdown_pct": -32.6
+   }
+  }
+ },
+ "facts": {
+  "cash": {
+   "turnover_a_year": 1.94,
+   "in_stocks_pct": 80.01,
+   "names": 6.43,
+   "most_names": 8.0
+  },
+  "cash_and_crisis_exit": {
+   "turnover_a_year": 1.88,
+   "in_stocks_pct": 75.81,
+   "names": 6.07,
+   "most_names": 8.0
+  },
+  "qqq_in_empty_places": {
+   "turnover_a_year": 1.94,
+   "in_stocks_pct": 79.81,
+   "names": 6.43,
+   "most_names": 8.0
+  }
+ },
+ "one_month_late": {
+  "months": 370,
+  "cagr_pct": 12.02,
+  "other_cagr_pct": 14.91,
+  "t": -1.16,
+  "deviation_pct": 18.5,
+  "drawdown_pct": -46.0,
+  "other_drawdown_pct": -81.1
+ },
+ "worse_endings": {
+  "months": 371,
+  "cagr_pct": 11.9,
+  "other_cagr_pct": 14.87,
+  "t": -1.15,
+  "deviation_pct": 18.7,
+  "drawdown_pct": -47.6,
+  "other_drawdown_pct": -81.1
+ },
+ "random_picks_cagr_pct": {
+  "5": 7.35,
+  "50": 11.45,
+  "95": 15.16
+ },
+ "random_picks_below_pct": 70.0,
+ "crisis_months": [
+  "2001-02",
+  "2001-03",
+  "2001-04",
+  "2001-05",
+  "2001-06",
+  "2001-07",
+  "2001-08",
+  "2001-09",
+  "2001-10",
+  "2002-09",
+  "2002-10",
+  "2002-12",
+  "2003-01",
+  "2003-02",
+  "2008-09",
+  "2008-10",
+  "2008-11",
+  "2008-12",
+  "2009-01",
+  "2009-02",
+  "2009-03",
+  "2009-04",
+  "2022-06",
+  "2022-09"
+ ],
+ "years_pct": {
+  "1995": [
+   27.8,
+   42.5
+  ],
+  "1996": [
+   16.3,
+   42.5
+  ],
+  "1997": [
+   29.0,
+   20.6
+  ],
+  "1998": [
+   77.4,
+   85.3
+  ],
+  "1999": [
+   40.4,
+   99.8
+  ],
+  "2000": [
+   7.6,
+   -36.1
+  ],
+  "2001": [
+   -5.4,
+   -33.3
+  ],
+  "2002": [
+   -17.0,
+   -37.4
+  ],
+  "2003": [
+   9.7,
+   49.7
+  ],
+  "2004": [
+   6.0,
+   10.5
+  ],
+  "2005": [
+   -6.4,
+   1.6
+  ],
+  "2006": [
+   27.4,
+   7.1
+  ],
+  "2007": [
+   -3.8,
+   19.0
+  ],
+  "2008": [
+   -29.8,
+   -41.7
+  ],
+  "2009": [
+   43.9,
+   54.7
+  ],
+  "2010": [
+   7.3,
+   20.1
+  ],
+  "2011": [
+   11.7,
+   3.5
+  ],
+  "2012": [
+   15.1,
+   18.1
+  ],
+  "2013": [
+   33.1,
+   36.6
+  ],
+  "2014": [
+   14.8,
+   19.2
+  ],
+  "2015": [
+   -13.4,
+   9.4
+  ],
+  "2016": [
+   30.7,
+   7.1
+  ],
+  "2017": [
+   19.3,
+   32.7
+  ],
+  "2018": [
+   -1.0,
+   -0.1
+  ],
+  "2019": [
+   16.6,
+   39.0
+  ],
+  "2020": [
+   20.5,
+   48.4
+  ],
+  "2021": [
+   22.7,
+   27.4
+  ],
+  "2022": [
+   -16.9,
+   -32.6
+  ],
+  "2023": [
+   11.4,
+   54.9
+  ],
+  "2024": [
+   35.0,
+   25.6
+  ],
+  "2025": [
+   17.2,
+   21.6
+  ]
+ },
+ "input_sha256": {
+  "elite.parquet": "b9cdcd0c7103a8bd7b90661c7c127ba7cee201c2a98d1c8aa1af9340f4913064",
+  "returns.parquet": "9d8509c925074dccaa8e0f780eb2fa054395c83a777f87b803f4e3b02c2f8ff1",
+  "qqq.csv": "9a9d662507dcd072a3fbe7ec0a7e4f61cc0974a456b624d4629c34c4a0c805d4",
+  "nasdaq.csv": "1e74d65610419b78a154cfadb0732c37912ba898d5d849b3fed21d53bde906a2",
+  "ff3.csv": "4a546ca2582505ee9e81505cc99be1d408131fd7dbf19d8196a5a2129e372d6b"
+ }
+}
