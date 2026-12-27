@@ -76,7 +76,18 @@ def trade(held: dict[str, float], idle: float, keep: list[str], new: list[str]) 
     return now, max(idle, 0.0), traded
 
 
-def step(prev: dict, day: pd.Timestamp, mk: copy.Market, new: dict | None, index: float) -> dict:
+def plan(held: dict[str, float], idle: float, new: dict, priced) -> tuple[dict[str, float], float, float, dict]:
+    """The trade of a new list: positions, idle money, dollars traded and what the ledger keeps about it."""
+    keep, buy = choose(list(held), new["lowest"], priced)
+    facts = {"bought": buy, "sold": sorted(set(held) - set(keep)), "passed": sum(v >= ENTER for v in new["lowest"].values())}
+    return *trade(held, idle, keep, buy), facts
+
+
+def wanted(held: list[str], new: dict) -> list[str]:
+    return choose(held, new["lowest"])[1]
+
+
+def step(prev: dict, day: pd.Timestamp, mk: copy.Market, new: dict | None, index: float, plan=plan) -> dict:
     """Move every position by its total return, then trade a new list at this close."""
     at = pd.Timestamp(prev["session"])
     move = {t: mk.ratio(t, day, at) for t in [*prev["holdings"], "QQQ"]}
@@ -84,18 +95,19 @@ def step(prev: dict, day: pd.Timestamp, mk: copy.Market, new: dict | None, index
     held = {t: v * ratio[t] for t, v in prev["holdings"].items()}
     idle, traded, more = held.pop(IDLE, 0.0) + prev["cash"], 0.0, {}
     if new:
-        keep, buy = choose(list(held), new["lowest"], lambda t: mk.has(t, day))
-        more = {"signal": new["signal"], "bought": buy, "sold": sorted(set(held) - set(keep)), "passed": sum(v >= ENTER for v in new["lowest"].values()),
-                "list": {k: new[k] for k in ("signal", "sha256")} | {"stored_at_utc": new["stored"].isoformat(timespec="seconds")}}
-        held, idle, traded = trade(held, idle, keep, buy)
+        held, idle, traded, more = plan(held, idle, new, lambda t: mk.has(t, day))
+        more |= {"signal": new["signal"], "list": {k: new[k] for k in ("signal", "sha256")} | {"stored_at_utc": new["stored"].isoformat(timespec="seconds")}}
     held |= {IDLE: idle}
     return {"session": f"{day:%Y-%m-%d}", "ratio": ratio, "qqq_index": prev["qqq_index"] * ratio["QQQ"] * index, "traded": traded,
             "cost": traded * RULES["cost"], "stale": sorted(t for t in held if not mk.has(t, day)), "holdings": held, "cash": 0.0,
             "equity": sum(held.values())} | more
 
 
-def advance(lines: list[dict], mk: copy.Market, files: list[dict], now: pd.Timestamp):
-    """Yield the line of every completed session after the last one, in order; stop where a price may still arrive."""
+def advance(lines: list[dict], mk: copy.Market, files: list[dict], now: pd.Timestamp, rules=RULES, plan=plan, wanted=wanted):
+    """Yield the line of every completed session after the last one, in order; stop where a price may still arrive.
+
+    `plan` trades a new list and `wanted` names what it buys; paper_chosen.py brings its own.
+    """
     if not files:
         if lines:
             raise Blocked("the lists are gone")
@@ -118,12 +130,12 @@ def advance(lines: list[dict], mk: copy.Market, files: list[dict], now: pd.Times
                     raise Blocked(f"no {t} price for {d:%Y-%m-%d} long after its close")
                 return
         if not lines:
-            line = {"session": f"{d:%Y-%m-%d}", "rules": RULES, "holdings": {}, "cash": RULES["cash"], "equity": RULES["cash"], "qqq_index": 1.0}
+            line = {"session": f"{d:%Y-%m-%d}", "rules": rules, "holdings": {}, "cash": rules["cash"], "equity": rules["cash"], "qqq_index": 1.0}
         else:
             prev = lines[-1]
             new = next((f for f in reversed(files) if f["stored"] < closes[d] and (last is None or f["signal"] > last["signal"])), None)
             held = [t for t in prev["holdings"] if t != IDLE]
-            buy = choose(held, new["lowest"])[1] if new else []
+            buy = wanted(held, new) if new else []
             if copy.unsettled(prev | {"decision": {"weights": dict.fromkeys(buy)}}, d, mk) and not late(d):
                 return
             gone = [t for t in {*held, *buy} if not mk.has(t, d)]        # lost today or earlier
@@ -132,7 +144,7 @@ def advance(lines: list[dict], mk: copy.Market, files: list[dict], now: pd.Times
             money, index = copy.corrected(lines, revised)
             if abs(money) > copy.MAX_REVISION * prev["equity"]:
                 raise Blocked("later price corrections are too large to accept unseen")
-            line = step(settle(prev, lines, revised), d, mk, new, index) | ({"revised": revised, "revision": money} if revised else {})
+            line = step(settle(prev, lines, revised), d, mk, new, index, plan) | ({"revised": revised, "revision": money} if revised else {})
             revised, last = {}, new or last
         line |= {"decision": None, "month_end": bool(cal[cal > d][0].month != d.month)}
         lines.append(line)
@@ -140,7 +152,11 @@ def advance(lines: list[dict], mk: copy.Market, files: list[dict], now: pd.Times
 
 
 def main(argv: list[str] | None = None) -> int:
-    ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    return run(argv, __doc__, "focus_paper", RULES, lists, plan, wanted)
+
+
+def run(argv, doc: str, tag: str, rules: dict, lists, plan, wanted, note=lambda lines: "") -> int:
+    ap = argparse.ArgumentParser(description=doc.splitlines()[0])
     ap.add_argument("cmd", choices=["run"])
     ap.add_argument("--ledger", type=Path, required=True)
     ap.add_argument("--inputs", type=Path, required=True)
@@ -148,24 +164,24 @@ def main(argv: list[str] | None = None) -> int:
     a = ap.parse_args(argv)
     now = pd.Timestamp(datetime.now(timezone.utc))
     try:
-        lines, files, new = core.load(a.ledger, RULES), lists(a.inputs), 0
+        lines, files, new = core.load(a.ledger, rules), lists(a.inputs), 0
         mk = copy.Market((pd.Timestamp(lines[-1]["session"]) if lines else now.tz_localize(None).normalize()) - copy.WINDOW)
-        for x in advance(lines, mk, files, now):      # saved one by one: a later stop keeps them
+        for x in advance(lines, mk, files, now, rules, plan, wanted):      # saved one by one: a later stop keeps them
             core.append(a.ledger, [x | {"recorded_at_utc": now.isoformat(timespec="seconds"), "code_sha": a.code_sha}])
             new += 1
-        lines = core.load(a.ledger, RULES)
-        print(f"[focus_paper] new_sessions={new} last={lines[-1]['session'] if lines else 'none'} sessions={len(lines)} lists={len(files)} "
-              f"used={sum('list' in x for x in lines)} closes_from_alpaca={mk.lent}")
+        lines = core.load(a.ledger, rules)
+        print(f"[{tag}] new_sessions={new} last={lines[-1]['session'] if lines else 'none'} sessions={len(lines)} lists={len(files)} "
+              f"used={sum('list' in x for x in lines)} closes_from_alpaca={mk.lent}{note(lines)}")
         if files and now.tz_localize(None) - pd.Timestamp(files[-1]["signal"]) > OLD:
-            print("::warning::[focus_paper] this month's list is missing")
+            print(f"::warning::[{tag}] this month's list is missing")
     except Blocked as exc:
-        print(f"::error::[focus_paper] BLOCKED {exc}")
+        print(f"::error::[{tag}] BLOCKED {exc}")
         return 2
     except Exception as exc:      # noqa: BLE001 - a traceback could print names; the type and line are enough to look
         tb = exc.__traceback__
         while tb.tb_next and tb.tb_next.tb_frame.f_code.co_filename == __file__:
             tb = tb.tb_next
-        print(f"::error::[focus_paper] {type(exc).__name__} at line {tb.tb_lineno}")
+        print(f"::error::[{tag}] {type(exc).__name__} at line {tb.tb_lineno}")
         return 2
     return 0
 
