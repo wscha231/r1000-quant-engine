@@ -6,7 +6,7 @@ name: Core Paper daily
 # repaired by the next slot. The ledger and the report stay in Google Drive.
 # Logs carry counts and dates only.
 #
-# Seven watched accounts run beside it: one leaves half of QQQ for bills and gold while a market
+# Eight watched accounts run beside it: one leaves half of QQQ for bills and gold while a market
 # warning is on (research/qqq_core/PAPER_GUARD_V1.md), one holds 125 to 50% of the market by its
 # state (research/qqq_core/PAPER_LADDER_V1.md), one holds QLD 50%, gold 25% and
 # trend-following 25% (research/qqq_core/PAPER_MIX_V1.md), one copies Duquesne's
@@ -15,9 +15,11 @@ name: Core Paper daily
 # Drive by a monthly Claude session), one is managed actively
 # (research/qqq_core/PAPER_ACTIVE_V1.md; its stock lists and its hash-checked warning
 # rule are private), one holds at most eight stocks and bills
-# (research/qqq_core/PAPER_FOCUS_V1.md; its monthly lists are private). If one
-# fails, the other accounts and the report are still recorded and only the last
-# step turns the run red.
+# (research/qqq_core/PAPER_FOCUS_V1.md; its monthly lists are private), one holds at
+# most eight stocks chosen by reading results and filings
+# (research/qqq_core/PAPER_CHOSEN_V1.md; its lists are private). If one fails, the
+# other accounts and the report are still recorded and only the last step turns the
+# run red.
 
 on:
   schedule:
@@ -70,6 +72,7 @@ jobs:
           python tests/guard_paper_smoke.py
           python tests/ladder_paper_smoke.py
           python tests/focus_paper_smoke.py
+          python tests/chosen_paper_smoke.py
           python tests/system_smoke.py
 
       - name: Configure rclone
@@ -120,6 +123,8 @@ jobs:
             echo "ACTIVE_INPUTS=$RUNNER_TEMP/active_inputs"
             echo "FOCUS_LEDGER=$RUNNER_TEMP/core/focus.jsonl"
             echo "FOCUS_INPUTS=$RUNNER_TEMP/focus_inputs"
+            echo "CHOSEN_LEDGER=$RUNNER_TEMP/core/chosen.jsonl"
+            echo "CHOSEN_INPUTS=$RUNNER_TEMP/chosen_inputs"
             echo "R1000_PRIVATE_DATA_DIR=$RUNNER_TEMP/private_store"
           } >> "$GITHUB_ENV"
 
@@ -322,6 +327,32 @@ jobs:
           fi
           exit "$code"
 
+      - name: Record the watched account of stocks chosen by reading
+        id: chosen
+        continue-on-error: true
+        env:
+          ALPACA_API_KEY: ${{ secrets.ALPACA_API_KEY }}
+          ALPACA_API_SECRET: ${{ secrets.ALPACA_API_SECRET }}
+        run: |
+          set +e -uo pipefail
+          if grep -qx 'chosen.jsonl' "$RUNNER_TEMP/core_ls.txt"; then
+            rclone copyto "$CORE/chosen.jsonl" "$CHOSEN_LEDGER" || exit 1
+          elif grep -q '^history/chosen_' "$RUNNER_TEMP/core_ls.txt"; then
+            echo "::error::the ledger of the chosen stocks is gone but monthly copies exist; restore it from paper_core/history first"
+            exit 1
+          fi
+          mkdir -p "$CHOSEN_INPUTS"
+          if grep -q '^chosen/' "$RUNNER_TEMP/core_ls.txt"; then
+            # A list counts from the first close after Drive created the file, as with the AI's scores.
+            rclone copy "$CORE/chosen" "$CHOSEN_INPUTS" --include 'chosen_*.json' --drive-use-created-date || exit 1
+          fi
+          python research/qqq_core/paper_chosen.py run --ledger "$CHOSEN_LEDGER" --inputs "$CHOSEN_INPUTS" --code-sha "$GITHUB_SHA"; code=$?
+          if [ -s "$CHOSEN_LEDGER" ]; then
+            rclone copyto "$CHOSEN_LEDGER" "$CORE/chosen.jsonl" || code=1
+            rclone copyto "$CHOSEN_LEDGER" "$CORE/history/chosen_$(date -u +%Y-%m).jsonl" || code=1
+          fi
+          exit "$code"
+
       - name: Store the monthly report as a Google document
         run: |
           set -euo pipefail
@@ -329,7 +360,7 @@ jobs:
           rclone copyto "$STOCKS/LAST_RUN.json" "$RUNNER_TEMP/stocks_run.json" || true
           rclone lsf -R --files-only "$VAULT" > "$RUNNER_TEMP/vault.txt" || true
           python research/qqq_core/monthly_report.py --ledger "$LEDGER" --out "$RUNNER_TEMP/report" --mix "$MIX_LEDGER" --copy "$COPY_LEDGER" --ai "$AI_LEDGER" \
-            --active "$ACTIVE_LEDGER" --guard "$GUARD_LEDGER" --ladder "$LADDER_LEDGER" --focus "$FOCUS_LEDGER" \
+            --active "$ACTIVE_LEDGER" --guard "$GUARD_LEDGER" --ladder "$LADDER_LEDGER" --focus "$FOCUS_LEDGER" --chosen "$CHOSEN_LEDGER" \
             --stocks "$RUNNER_TEMP/stocks.json" --stocks-run "$RUNNER_TEMP/stocks_run.json" --vault "$RUNNER_TEMP/vault.txt"
           # One document per month: written once, so notes added to it are never overwritten.
           asdoc=(--drive-import-formats html --drive-export-formats html)
@@ -347,7 +378,7 @@ jobs:
           done
 
       - name: Fail if a watched account failed
-        if: always() && (steps.mix.outcome == 'failure' || steps.copy.outcome == 'failure' || steps.ai.outcome == 'failure' || steps.active.outcome == 'failure' || steps.guard.outcome == 'failure' || steps.ladder.outcome == 'failure' || steps.focus.outcome == 'failure')
+        if: always() && (steps.mix.outcome == 'failure' || steps.copy.outcome == 'failure' || steps.ai.outcome == 'failure' || steps.active.outcome == 'failure' || steps.guard.outcome == 'failure' || steps.ladder.outcome == 'failure' || steps.focus.outcome == 'failure' || steps.chosen.outcome == 'failure')
         run: |
-          echo "::error::a watched account was not updated (QLD mix: ${{ steps.mix.outcome }}, copy: ${{ steps.copy.outcome }}, AI picks: ${{ steps.ai.outcome }}, active: ${{ steps.active.outcome }}, guard: ${{ steps.guard.outcome }}, ladder: ${{ steps.ladder.outcome }}, eight stocks: ${{ steps.focus.outcome }}); the QQQ account was"
+          echo "::error::a watched account was not updated (QLD mix: ${{ steps.mix.outcome }}, copy: ${{ steps.copy.outcome }}, AI picks: ${{ steps.ai.outcome }}, active: ${{ steps.active.outcome }}, guard: ${{ steps.guard.outcome }}, ladder: ${{ steps.ladder.outcome }}, eight stocks: ${{ steps.focus.outcome }}, chosen stocks: ${{ steps.chosen.outcome }}); the QQQ account was"
           exit 1

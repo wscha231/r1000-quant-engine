@@ -13936,3 +13936,14 @@ for this combination, so it was run once after SMALLER_V1's rule against more te
 - Averages of ranks need rounding before they are ranked again. Noise in the last digit split ties and moved the first run from
   11.1% to 10.8% a year. A second calculation written from the text found it.
 - SEC insider data sets from 2026q2 on are under `/files/datastandardsinnovation/data/`, no longer `/files/structureddata/data/`.
+
+## 2026-12-27 - A page of numbers hid the worst news about its best stock (PAPER_CHOSEN_V1)
+
+- Judgement, not a tested rule: 65 companies were read, eight chosen, and a watched Paper account follows them. Target stays QQQ 100%.
+- The stock with the highest score after reading prices, estimates, quarters and the earnings release lost ten points once its other
+  filings were opened. What they held about how the company is run was not in the numbers. Open every 8-K, notice of late filing
+  and the legal and controls sections since the last quarter before a score decides a weight.
+- News search answers were often old or contradicted each other. Take facts for a score from the filing and use news only to find it.
+- Write the rule for ties before reading. Six stocks tied for the last two places and the rule had to be added afterwards.
+- `paper_focus.py` now runs any list of stocks and bills: a new account brings its own list check and trade. The registered account's
+  tests did not change.
