@@ -22,7 +22,7 @@ RULES = {  # dataset: (path pattern, days its newest file may lag)
     "fund_shares": (r"fund_files/fund_shares_(\d{8})T\d{4}Z\.csv\.gz", 9),
     "fund_holdings": (r"fund_files/fund_holdings_(\d{8})T\d{4}Z\.tar\.gz", 9),
     "nport": (r"nport/nport_(\d{8})T\d{4}Z\.jsonl\.gz", 9),
-    "form13f": (r"form13f/form13f_(\d{8})\.csv\.gz", 130),  # each covers three months of filings
+    "form13f": (r"form13f/form13f_(\d{8})_v2\.csv\.gz", 130),  # each covers three months of filings
 }
 STORE_DAYS, RATE_DAYS = 5, 10
 
