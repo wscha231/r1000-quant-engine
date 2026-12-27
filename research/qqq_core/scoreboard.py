@@ -13,7 +13,7 @@ import pandas as pd
 MONTHS, EDGE, ENTER, MORE, LEAVE = 36, 0.01, 1.0, 1.65, 0.0      # months on record; yearly lead over QQQ; t values
 SMALL, LARGE, ALL = 0.10, 0.20, 0.30                             # shares of the money; ALL is the most for stock accounts together
 STOCKS = {"active": "능동 운용", "focus": "8종목 이하와 현금", "copy": "듀케인 따라 사기", "ai": "AI 종목 선별"}
-CORE = {"mix": "QLD·금·추세추종", "guard": "위험 회피"}            # other ways to hold the core: compared, never promoted by this rule
+CORE = {"mix": "QLD·금·추세추종", "guard": "위험 회피", "ladder": "비중 조절"}      # other ways to hold the core: compared, never promoted by this rule
 # Changed only with the owner's approval, like paper_core.TARGET: the shares of the money stock accounts really have. A proposal is not an approval.
 APPROVED: dict[str, float] = {}
 PASSED = {"focus": False}      # an account with its own registered verdict gets nothing before it: True once PAPER_FOCUS_V1.md's verdict is a pass

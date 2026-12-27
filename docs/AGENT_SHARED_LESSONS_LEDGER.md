@@ -13892,6 +13892,16 @@ Rules in `research/qqq_core/PAPER_FOCUS_V1.md`. The owner approved a watched Pap
   the 30% cap, the foreign test restored every plan's weights monthly, and six input hashes were missing. Corrected foreign figures are in
   `results/system_v1_correction.json`; no verdict changed. When one plan runs through two simulators, test each one's trading dates.
 
+## 2026-12-27 - The exposure ladder's lead was lost to yearly tax, not to the rule (PAPER_LADDER_V1)
+
+- Seen years, not new evidence. After 22% tax on each year's gains the ladder trails QQQ since 1973 (12.3% against 12.5% a year). With
+  one 9.9% tax at the end, as in a Korean ISA, it leads by 0.6 to 2.0 points from each of four starting dates. Judge a rule that
+  trades often in the account it would really use.
+- `paper_guard.py` now runs any plan of funds by state. The two accounts share the engine; a test pins the warning account's rules,
+  because its ledger is refused if they change.
+- A replay that opens in cash misses the first session's move. It was 0.2 points a year above the backtest over eleven years for that
+  reason alone. Compare month by month before trusting or doubting a difference.
+
 ## 2026-12-27 - Smaller companies did not bring back the edge of learned stock picks (SMALLER_V1)
 
 Registered in `research/qqq_core/prereg/SMALLER_V1.md`, result in `research/qqq_core/results/SMALLER_V1_RESULT.md`.
@@ -13907,16 +13917,21 @@ Target stays QQQ 100%.
   trail it by 8.5 points a year, more than any known signal adds. Insider buying was dropped for this reason, unrun.
 - Do not register further stock rules built from published numeric signals on past data, whatever the size of company.
 
-## 2026-12-27 - Combining strength, earnings, chart, insider trades and quality did not beat QQQ (COMBINED_V1)
+## 2026-12-27 - Combining strength, earnings, chart, insider trades and quality did not pass (COMBINED_V1)
 
 Registered in `research/qqq_core/prereg/COMBINED_V1.md`, result in `research/qqq_core/results/COMBINED_V1_RESULT.md`. The user asked
 for this combination, so it was run once after SMALLER_V1's rule against more tests of published signals. Target stays QQQ 100%.
 
-- Russell 1000, five groups with equal weight, best 8 names, 2020-12-31 to 2026-12-18: the mean of the groups made 10.8% a year and
-  the count of strong groups 11.3%, QQQ 14.7%, random picks 7.3%. In 2016-2020 they made 8.8% and 10.1% against 25.6%.
+- Russell 1000, five groups with equal weight, best 8 names, 2020-12-31 to 2026-12-18: the mean of the groups made 17.3% a year and
+  the count of strong groups 11.7%, QQQ 14.7%, random picks 7.2%. In 2016-2020 they made 11.2% and 10.5% against 25.6%. The mean
+  failed on its first half (-2.8 points); with 20 names it made 12.9%.
+- The first run had said 10.8% for the mean. It used 10-Q figures from the day of the earnings release, before they were public, which
+  the registration did not say. Correcting 7% of the earnings values moved the account by 6.5 points a year and the rank correlation
+  by 0.001. An eight-name account cannot settle a question alone: read it with 20 names, the rank correlation and random blanks.
+- State in the registration any value that is used before its filing day, and store the public day next to every measure.
 - Relative strength against QQQ and chart measures are the same thing (rank correlation 0.89). Subtracting one QQQ return from
   every stock never changes their order. Insider trades run against both (-0.2 to -0.3), so the parts cancel out.
 - Insider trades and quality changed sign between the two periods. Do not pick the good groups from the table and test again.
-- Averages of ranks need rounding before they are ranked again. Noise in the last digit split ties and moved one account from
-  11.09% to 10.83% a year. A second calculation written from the text found it.
+- Averages of ranks need rounding before they are ranked again. Noise in the last digit split ties and moved the first run from
+  11.1% to 10.8% a year. A second calculation written from the text found it.
 - SEC insider data sets from 2026q2 on are under `/files/datastandardsinnovation/data/`, no longer `/files/structureddata/data/`.
