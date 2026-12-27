@@ -41,3 +41,5 @@
 - `python research/qqq_core/paper_core.py replay --start 2015-12-31`: 과거 가격으로 계산만 확인한다. 성과 증거로 쓰지 않는다.
 
 새 전략은 등록한 시험을 통과한 뒤에만 옆에 계좌로 더한다. 소유자가 승인한 관찰용 계좌만 예외이고, 목표 비중에는 영향을 주지 않는다(`PAPER_COPY_V1.md`, `PAPER_MIX_V1.md`, `PAPER_GUARD_V1.md`, `PAPER_FOCUS_V1.md`).
+
+월간 보고서는 관찰 계좌를 모두 QQQ와 나란히 보여 준다. 해마다 12월 말에 `prereg/SYSTEM_V1.md`의 승격 규칙을 적용하고, 기준을 넘은 종목 계좌가 있으면 '결정할 일'에 올린다. 제안일 뿐이며 `TARGET`은 저절로 바뀌지 않는다. 소유자가 승인한 종목 계좌의 비중은 `scoreboard.py`의 `APPROVED`에 적고, '이미 받은 계좌'인지는 이 값으로만 정한다.

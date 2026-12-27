@@ -13878,3 +13878,16 @@ Rules in `research/qqq_core/PAPER_FOCUS_V1.md`. The owner approved a watched Pap
   200 random accounts on the same lists. Three years cannot prove skill in an account that strays 14 points a year from QQQ.
 - The models were taught in December 2025 because the library's returns end there. That differs from the registered yearly lesson
   and is written in the account's rules.
+
+## 2026-12-26 - SYSTEM_V1: no core allocation passes one common yardstick
+
+- Seven ways to hold the core were compared with QQQ on the same data, costs, tax and dates since 1973. None passed. The registered
+  exposure ladder is the only one on watch: 14.8% against 13.1% a year, but behind QQQ after yearly tax and 84% likely to lead after 20 years
+  (90% needed). Gold's help disappears if gold earns only what bills earn. Do not rerun with other weights.
+- A stock account becomes eligible for real money only after 36 months, one point a year over QQQ and a t value of 1.0; checked each December.
+  With one year and no t value, 83% of made-up accounts without skill would have received money at least once in 20 years; now 42%.
+- `scoreboard.py` first read `month_end`, which `paper_copy.py` lines do not carry. Synthetic ledgers hid it; ledgers built by the real
+  engines showed it. Try a reader of several ledgers on one real ledger of each kind.
+- Review before the merge found four errors: a past proposal counted as money received, an account without its own verdict used room under
+  the 30% cap, the foreign test restored every plan's weights monthly, and six input hashes were missing. Corrected foreign figures are in
+  `results/system_v1_correction.json`; no verdict changed. When one plan runs through two simulators, test each one's trading dates.
