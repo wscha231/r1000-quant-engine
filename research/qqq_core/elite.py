@@ -197,7 +197,8 @@ def scores(d: dict, start: str) -> np.ndarray:
 
 
 # ---------------------------------------------------------------- account
-def account(d: dict, s: np.ndarray, chosen: np.ndarray, start: str, shape: tuple, late: int = 0, returns: str = "R") -> tuple[pd.Series, float]:
+def account(d: dict, s: np.ndarray, chosen: np.ndarray, start: str, shape: tuple, late: int = 0, returns: str = "R",
+            fee=cost) -> tuple[pd.Series, float]:
     """Signal at a month end, held from the next month. A stock is sold only outside the best `keep`; winners are not trimmed."""
     names, keep, power, most = shape
     R, months, p = d[returns], d["months"], d["p"]
@@ -217,7 +218,7 @@ def account(d: dict, s: np.ndarray, chosen: np.ndarray, start: str, shape: tuple
             w = d["size"][new] ** power
             now.update(zip(p[new], np.minimum(cash * w / w.sum(), most * total)))
         inside = sum(now.values())
-        paid = cost(months[t]) * cash * (2 if held else 1)
+        paid = fee(months[t]) * cash * (2 if held else 1)
         scale = (1 + (total - inside) / inside) * (1 - paid / total)
         held = {c: v * scale * (1 + np.nan_to_num(R[t + 1, c])) for c, v in now.items()}
         out[months[t + 1]] = sum(held.values()) / total - 1
