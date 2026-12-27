@@ -218,7 +218,7 @@ class Workflow(unittest.TestCase):
         text = (ROOT / ".github" / "workflows" / "core_paper_daily.yml").read_text(encoding="utf-8")
         self.assertIn("github.ref == 'refs/heads/master'", text)
         targets = re.findall(r'rclone copyto (?:"\$\{asdoc\[@\]\}" )?"[^"]*" "([^"\s]*)', text)
-        self.assertEqual(len(targets), 30)
+        self.assertEqual(len(targets), 31)
         for t in targets:
             self.assertTrue(t.startswith(("$CORE/", "$RUNNER_TEMP/", "$LEDGER", "$MIX_LEDGER", "$COPY_LEDGER", "$AI_LEDGER", "$ACTIVE_LEDGER",
                                           "$GUARD_LEDGER", "$LADDER_LEDGER", "$FOCUS_LEDGER", "$CHOSEN_LEDGER")), t)

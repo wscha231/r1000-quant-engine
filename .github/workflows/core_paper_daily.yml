@@ -20,6 +20,9 @@ name: Core Paper daily
 # (research/qqq_core/PAPER_CHOSEN_V1.md; its lists are private). If one fails, the
 # other accounts and the report are still recorded and only the last step turns the
 # run red.
+#
+# The run also stores closes and corporate actions of a private watch list
+# (data_system/collectors/alpaca_watch.py). That is data for research, not an account.
 
 on:
   schedule:
@@ -74,6 +77,7 @@ jobs:
           python tests/focus_paper_smoke.py
           python tests/chosen_paper_smoke.py
           python tests/system_smoke.py
+          python tests/watch_prices_smoke.py
 
       - name: Configure rclone
         env:
@@ -353,6 +357,23 @@ jobs:
           fi
           exit "$code"
 
+      - name: Store prices of the private watch list
+        id: watch
+        continue-on-error: true
+        env:
+          ALPACA_API_KEY: ${{ secrets.ALPACA_API_KEY }}
+          ALPACA_API_SECRET: ${{ secrets.ALPACA_API_SECRET }}
+        run: |
+          set -euo pipefail
+          if ! grep -qx 'watch/request.json' "$RUNNER_TEMP/core_ls.txt"; then
+            echo "[watch] no list on Drive"
+            exit 0
+          fi
+          rclone copyto "$CORE/watch/request.json" "$RUNNER_TEMP/watch_request.json"
+          mkdir -p "$RUNNER_TEMP/watch"
+          python data_system/collectors/alpaca_watch.py --request "$RUNNER_TEMP/watch_request.json" --out "$RUNNER_TEMP/watch" --have "$RUNNER_TEMP/core_ls.txt"
+          rclone copy --immutable "$RUNNER_TEMP/watch" "$CORE/watch"
+
       - name: Store the monthly report as a Google document
         run: |
           set -euo pipefail
@@ -378,7 +399,7 @@ jobs:
           done
 
       - name: Fail if a watched account failed
-        if: always() && (steps.mix.outcome == 'failure' || steps.copy.outcome == 'failure' || steps.ai.outcome == 'failure' || steps.active.outcome == 'failure' || steps.guard.outcome == 'failure' || steps.ladder.outcome == 'failure' || steps.focus.outcome == 'failure' || steps.chosen.outcome == 'failure')
+        if: always() && (steps.watch.outcome == 'failure' || steps.mix.outcome == 'failure' || steps.copy.outcome == 'failure' || steps.ai.outcome == 'failure' || steps.active.outcome == 'failure' || steps.guard.outcome == 'failure' || steps.ladder.outcome == 'failure' || steps.focus.outcome == 'failure' || steps.chosen.outcome == 'failure')
         run: |
-          echo "::error::a watched account was not updated (QLD mix: ${{ steps.mix.outcome }}, copy: ${{ steps.copy.outcome }}, AI picks: ${{ steps.ai.outcome }}, active: ${{ steps.active.outcome }}, guard: ${{ steps.guard.outcome }}, ladder: ${{ steps.ladder.outcome }}, eight stocks: ${{ steps.focus.outcome }}, chosen stocks: ${{ steps.chosen.outcome }}); the QQQ account was"
+          echo "::error::a watched account was not updated (QLD mix: ${{ steps.mix.outcome }}, copy: ${{ steps.copy.outcome }}, AI picks: ${{ steps.ai.outcome }}, active: ${{ steps.active.outcome }}, guard: ${{ steps.guard.outcome }}, ladder: ${{ steps.ladder.outcome }}, eight stocks: ${{ steps.focus.outcome }}, chosen stocks: ${{ steps.chosen.outcome }}, watch list prices: ${{ steps.watch.outcome }}); the QQQ account was"
           exit 1

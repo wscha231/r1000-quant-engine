@@ -51,6 +51,7 @@ data_system/
     openfigi_cusip_map.py  CUSIP → 후보 티커
     yahoo_prices.py        일별 가격 (비공개 저장)
     alpaca_closes.py       Yahoo가 비워 둔 마지막 종가를 Alpaca로 채움
+    alpaca_watch.py        비공개 관찰 목록의 일별 가격과 기업행동을 거래일마다 새 파일로 저장 (비공개)
     fred_macro.py          거시·금리 (공개/비공개 구분 저장)
     verify_identifiers.py  가격 대조로 티커 확정, 커버리지 계산
     sec_company_profile.py 티커 → SEC CIK·SIC·FF12 업종
