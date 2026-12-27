@@ -164,6 +164,10 @@ class Account(unittest.TestCase):
         n = self.run_to(at("2027-01-05"), moves={"A": {"2026-12-30": 0.9, "2027-01-04": 0.83}})
         self.assertEqual(paper.fallen(n), 1)
         self.assertIn("::warning::", paper.note(n))
+        for first, right, count in ((0.8, 0.7, 1), (0.7, 0.8, 0)):                                      # a later price correction counts, both ways
+            n = self.run_to(at("2027-01-05"), moves={"A": {"2027-01-04": first}})
+            self.assertEqual(paper.fallen(n), 1 - count)
+            self.assertEqual(paper.fallen(self.run_to(at("2027-01-06"), n, moves={"A": {"2027-01-04": right}})), count)
 
     def test_logs_hold_no_names(self):
         out, ledger, fake = io.StringIO(), Path(self.tmp.name) / "chosen.jsonl", FakeMarket(moves={"A": {"2026-12-29": 0.7}})

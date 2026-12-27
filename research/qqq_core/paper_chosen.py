@@ -82,10 +82,10 @@ def wanted(held: list[str], new: dict) -> list[str]:
 
 
 def fallen(lines: list[dict]) -> int:
-    """How many stocks are held far below the close they were bought at."""
-    grown: dict[str, float] = {}
+    """How many stocks are held far below the close they were bought at, with later price corrections."""
+    move, grown = copy.recorded(lines), {}
     for x in lines:
-        grown = {t: grown.get(t, 1.0) * (x["ratio"][t] if t in grown else 1.0) for t in x["holdings"] if t != IDLE}
+        grown = {t: grown[t] * move[(x["session"], t)] if t in grown else 1.0 for t in x["holdings"] if t != IDLE}
     return sum(v <= FALL for v in grown.values())
 
 
