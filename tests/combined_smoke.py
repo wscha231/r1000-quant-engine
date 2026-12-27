@@ -53,6 +53,17 @@ class Measures(unittest.TestCase):
         self.assertEqual(feb.loc[0, ["i", "g_rev", "g_ni"]].tolist(), [50, 0.9, 0.8])
         self.assertTrue(jan.loc[1].isna().all())
 
+    def test_net_income_waits_for_the_revenue_it_is_divided_by(self):
+        """September's revenue came out on 20 February, after December's net income on 25 January."""
+        import earnings_speed_data as es
+        end = pd.to_datetime(["2019-12-31", "2020-03-31", "2020-06-30", "2020-09-30", "2020-12-31"])
+        day = end + pd.Timedelta(days=25)
+        f = pd.DataFrame({"cik": "1", "end": end, "rev": 100.0, "ni": np.arange(5.0), "op": 1.0, "a_ni": day, "a_op": day,
+                          "a_rev": [*day[:3], pd.Timestamp("2021-02-20"), day[4]]})
+        o = c.quarterly(es.quarters(f)).iloc[-1]
+        self.assertEqual(o.d_ni, 0.04)
+        self.assertEqual([str(o.known_ni.date()), str(o.known_rev.date())], ["2021-02-20", "2021-02-20"])
+
 
 class Score(unittest.TestCase):
     def panel(self, n=20):

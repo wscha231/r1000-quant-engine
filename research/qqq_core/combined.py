@@ -32,7 +32,7 @@ GROUPS = {
 }
 STRONG, WIDE = 0.70, 60                                                   # a group is strong in the best 30%; sessions a release stays fresh
 SLOTS, KEEP = 8, 24
-RESULT = HERE / "results" / "combined_v1_corrected.json"             # combined_v1.json is the run before the erratum
+RESULT = HERE / "results" / "combined_v1_corrected_2.json"           # the two runs before the errata are kept beside it
 
 
 def folder() -> Path:
@@ -65,21 +65,33 @@ def insiders(T: pd.DataFrame, ciks: list[str], traded: np.ndarray, t: pd.Timesta
     return pd.DataFrame({"buyers": n.reindex(ciks).fillna(0.0).to_numpy(), "net": usd.reindex(ciks).fillna(0.0).to_numpy() / traded})
 
 
-def releases(end: pd.Timestamp, cal: pd.DatetimeIndex) -> pd.DataFrame:
-    """One row per company and quarter: the session that first closed after the release, and for revenue and net income the day
-    by which this quarter's figures and those of the four quarters before it were public."""
+def quarterly(o: pd.DataFrame) -> pd.DataFrame:
+    """Adds y_, the mean step of four quarters, and known_, the day by which every figure behind a measure was public.
+
+    A step is this figure minus the one a quarter before, over the revenue a quarter before. So a measure that looks back over four
+    steps rests on the figure itself in five quarters and on revenue in the four quarters before the newest."""
     import earnings_speed_data as es
-    o = es.quarters(es.accounts())
+    o = o.copy()
+    sales, days = o[["cik", "end", "a_rev"]].copy(), []
+    for _ in range(4):
+        sales["a_rev"] = es.before(sales, "a_rev")
+        days.append(sales.a_rev.to_numpy())
     for k in ("rev", "ni"):
-        back = [o["d_" + k].to_numpy()]
-        z = o[["cik", "end", "d_" + k, "a_" + k]].copy()
-        o["known_" + k] = o["a_" + k]
+        back, z, known = [o["d_" + k].to_numpy()], o[["cik", "end", "d_" + k, "a_" + k]].copy(), [o["a_" + k].to_numpy(), *days]
         for n in range(4):
             z["d_" + k], z["a_" + k] = es.before(z, "d_" + k), es.before(z, "a_" + k)
-            o["known_" + k] = np.fmax(o["known_" + k].to_numpy(), z["a_" + k].to_numpy())
+            known.append(z["a_" + k].to_numpy())
             if n < 3:
                 back.append(z["d_" + k].to_numpy())
         o["y_" + k] = np.mean(back, axis=0)                               # all four quarters needed
+        o["known_" + k] = np.fmax.reduce(known)
+    return o
+
+
+def releases(end: pd.Timestamp, cal: pd.DatetimeIndex) -> pd.DataFrame:
+    """One row per company and quarter with the session that first closed after the release."""
+    import earnings_speed_data as es
+    o = quarterly(es.quarters(es.accounts()))
     o = o[o.end >= "2014-12-01"].assign(key=lambda d: d.end + pd.Timedelta(days=8)).sort_values("key")
     r = pd.read_parquet(es.folder() / "releases.parquet").sort_values("at")
     q = pd.merge_asof(o, r[r["at"] <= end], left_on="key", right_on="at", by="cik", direction="forward", tolerance=pd.Timedelta(days=82))
