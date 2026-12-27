@@ -64,6 +64,25 @@ class Smaller(unittest.TestCase):
         at = (d["m"] == M.index("2005-06")) & (d["place"] > 40)
         self.assertGreater(np.corrcoef(v[at], d["Z"][at, 0])[0, 1], 0.5)
 
+    def test_the_skill_gate_needs_every_part(self):
+        m = [str(k) for k in pd.period_range("1995-01", "2025-11", freq="M")]
+        base = pd.Series(np.random.default_rng(0).normal(0.01, 0.05, len(m)), m)
+        edge = pd.Series(np.random.default_rng(1).normal(0.006, 0.02, len(m)), m)
+        good = base + edge
+        self.assertEqual(s.skill(good, good, good, base), {"t": True, "both_halves": True, "one_month_late": True, "worse_endings": True})
+        faded = good.where(good.index < s.MIDDLE, base - 0.001)
+        self.assertFalse(s.skill(faded, good, good, base)["both_halves"])
+        self.assertFalse(s.skill(good, base - 0.001, good, base)["one_month_late"])
+        self.assertFalse(s.skill(good, good, base - 0.001, base)["worse_endings"])
+
+    def test_the_fade_measures_each_month_after_the_signal(self):
+        T, n = 30, 50
+        r = np.zeros((T, n))
+        r[2:, :5] = 0.02                # the five best earn 2% every month
+        d = {"months": M[:T], "p": np.tile(np.arange(n), T), "m": np.repeat(np.arange(T), n), "first": np.arange(T + 1) * n, "R": r}
+        got = s.fade(d, np.tile(-np.arange(n, dtype=float), T), M[2], M[T - 1], names=5)
+        self.assertEqual(got, {k: 1.8 for k in ("1", "2", "3", "6", "12")})
+
     def test_the_account_charges_the_given_cost(self):
         T, n = 6, 30
         d = {"months": M[:T], "ids": np.arange(n), "m": np.repeat(np.arange(T), n), "p": np.tile(np.arange(n), T), "size": np.ones(T * n),
