@@ -32,7 +32,7 @@ GROUPS = {
 }
 STRONG, WIDE = 0.70, 60                                                   # a group is strong in the best 30%; sessions a release stays fresh
 SLOTS, KEEP = 8, 24
-RESULT = HERE / "results" / "combined_v1.json"
+RESULT = HERE / "results" / "combined_v1_corrected.json"             # combined_v1.json is the run before the erratum
 
 
 def folder() -> Path:
@@ -66,15 +66,19 @@ def insiders(T: pd.DataFrame, ciks: list[str], traded: np.ndarray, t: pd.Timesta
 
 
 def releases(end: pd.Timestamp, cal: pd.DatetimeIndex) -> pd.DataFrame:
-    """One row per company and quarter with the session that first closed after the release, as in earnings_speed_data.build."""
+    """One row per company and quarter: the session that first closed after the release, and for revenue and net income the day
+    by which this quarter's figures and those of the four quarters before it were public."""
     import earnings_speed_data as es
     o = es.quarters(es.accounts())
     for k in ("rev", "ni"):
         back = [o["d_" + k].to_numpy()]
-        z = o[["cik", "end", "d_" + k]].copy()
-        for _ in range(3):
-            z["d_" + k] = es.before(z, "d_" + k)
-            back.append(z["d_" + k].to_numpy())
+        z = o[["cik", "end", "d_" + k, "a_" + k]].copy()
+        o["known_" + k] = o["a_" + k]
+        for n in range(4):
+            z["d_" + k], z["a_" + k] = es.before(z, "d_" + k), es.before(z, "a_" + k)
+            o["known_" + k] = np.fmax(o["known_" + k].to_numpy(), z["a_" + k].to_numpy())
+            if n < 3:
+                back.append(z["d_" + k].to_numpy())
         o["y_" + k] = np.mean(back, axis=0)                               # all four quarters needed
     o = o[o.end >= "2014-12-01"].assign(key=lambda d: d.end + pd.Timedelta(days=8)).sort_values("key")
     r = pd.read_parquet(es.folder() / "releases.parquet").sort_values("at")
@@ -83,7 +87,17 @@ def releases(end: pd.Timestamp, cal: pd.DatetimeIndex) -> pd.DataFrame:
         q.loc[~((q["a_" + k] - q["at"]).dt.days <= es.SLOW), [p + k for p in ("d_", "y_", "ac_")]] = np.nan
     q["i"] = es.reaction_day(q["at"], cal)
     q = q[q["at"].notna() & (q.i < len(cal))].rename(columns={"d_rev": "g_rev", "d_ni": "g_ni"})
-    return q.sort_values(["i", "end"])[["cik", "i", "g_rev", "g_ni", "y_rev", "y_ni", "ac_rev", "ac_ni"]].reset_index(drop=True)
+    return q.sort_values(["i", "end"])[["cik", "i", "known_rev", "known_ni", "g_rev", "g_ni", "y_rev", "y_ni", "ac_rev", "ac_ni"]].reset_index(drop=True)
+
+
+def earnings(R: pd.DataFrame, ciks: list[str], i: int, t: pd.Timestamp) -> pd.DataFrame:
+    """What was known at the close of session i, day t: the last release (column i), and the newest public figures."""
+    z = R[(R.i + 1 <= i) & (R.i > i - 63 - WIDE)]
+    out = z.drop_duplicates("cik", keep="last").set_index("cik")[["i"]].reindex(ciks)
+    for k in ("rev", "ni"):
+        c = [p + k for p in ("g_", "y_", "ac_")]
+        out[c] = z[z["known_" + k] <= t].drop_duplicates("cik", keep="last").set_index("cik")[c].reindex(ciks)
+    return out.reset_index(drop=True)
 
 
 def build(last: str) -> int:
@@ -104,7 +118,7 @@ def build(last: str) -> int:
         x = prices(v, V, q, i, k)
         money = np.nanmedian(C[i - 19: i + 1][:, k] * V[i - 19: i + 1][:, k], axis=0)
         x = pd.concat([x, insiders(T, ciks, money, t)], axis=1)
-        z = R[(R.i + 1 <= i) & (R.i > i - 63 - WIDE)].drop_duplicates("cik", keep="last").set_index("cik").reindex(ciks).reset_index(drop=True)
+        z = earnings(R, ciks, i, t)
         j = z.i.fillna(1).astype(int).to_numpy()
         z["react"] = np.where(z.i.notna(), v[j + 1, k] / v[j - 1, k] - v[j + 1, q] / v[j - 1, q], np.nan)
         x = pd.concat([x, z.drop(columns="i")], axis=1)
@@ -123,7 +137,7 @@ def build(last: str) -> int:
 def grades(x: pd.DataFrame) -> pd.DataFrame:
     """Place of each name in each group, 0..1: the mean place of its measures (a missing one counts as the middle), placed again."""
     r = x.rank(pct=True).fillna(0.5)
-    return pd.DataFrame({g: r[c].mean(axis=1).rank(pct=True) for g, c in GROUPS.items()})
+    return pd.DataFrame({g: r[c].mean(axis=1).round(12).rank(pct=True) for g, c in GROUPS.items()})
 
 
 def mean_score(g: pd.DataFrame) -> pd.Series:

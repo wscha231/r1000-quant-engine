@@ -43,6 +43,16 @@ class Measures(unittest.TestCase):
         self.assertEqual(x.buyers.tolist(), [1, 0, 0])
         self.assertEqual(x.net.tolist(), [4, -5, 0])
 
+    def test_figures_wait_until_they_are_public(self):
+        """Released in session 50, filed on 20 February: at the end of January the quarter before still counts."""
+        day = pd.to_datetime
+        R = pd.DataFrame({"cik": ["1", "1"], "i": [5, 50], "known_rev": day(["2020-11-05", "2021-02-20"]), "known_ni": day(["2020-11-05", "2021-01-25"]),
+                          "g_rev": [0.1, 0.9], "g_ni": [0.2, 0.8], "y_rev": 0.0, "y_ni": 0.0, "ac_rev": 0.0, "ac_ni": 0.0})
+        jan, feb = (c.earnings(R, ["1", "2"], i, day(t)) for i, t in ((58, "2021-01-29"), (77, "2021-02-26")))
+        self.assertEqual(jan.loc[0, ["i", "g_rev", "g_ni"]].tolist(), [50, 0.1, 0.8])
+        self.assertEqual(feb.loc[0, ["i", "g_rev", "g_ni"]].tolist(), [50, 0.9, 0.8])
+        self.assertTrue(jan.loc[1].isna().all())
+
 
 class Score(unittest.TestCase):
     def panel(self, n=20):
@@ -59,6 +69,14 @@ class Score(unittest.TestCase):
         x = self.panel()
         x.loc["s00", c.GROUPS["earnings"]] = np.nan
         self.assertTrue(0.3 < c.grades(x).loc["s00", "earnings"] < 0.7)
+
+    def test_equal_groups_get_equal_places(self):
+        """Means of places that are equal on paper can differ in the last digit; the places must still be the same."""
+        x = self.panel(700)
+        g, r = c.grades(x), x.rank(pct=True)
+        for k, m in c.GROUPS.items():
+            whole = (r[m] * 700).round().sum(axis=1)                      # whole numbers: exact ties
+            np.testing.assert_allclose(g[k], whole.rank(pct=True), atol=1e-9)
 
     def test_strong_counts_groups_first(self):
         g = pd.DataFrame({"a": [0.7, 0.99, 0.69], "b": [0.7, 0.1, 0.69], "c": [0.1, 0.99, 0.69]}, index=list("xyz"))
