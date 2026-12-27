@@ -238,13 +238,13 @@ class SecReports(unittest.TestCase):
         self.assertEqual({r["etf"] for r in rows}, set(reports.FUNDS) - {"HACK"})
 
     def data_set(self, filings, rows):
-        """A 13F data set. filings: (accession, day, form, manager, amendment type); rows: (accession, cusip, value, shares, type, put/call)."""
+        """A 13F data set. filings: (accession, day, form, manager, amendment type[, amendment number]); rows: (accession, cusip, value, shares, type, put/call)."""
         p = Path(tempfile.mkdtemp()) / "x.zip"
         with zipfile.ZipFile(p, "w") as z:
             for name, head, body in (
                     ("SUBMISSION", "ACCESSION_NUMBER FILING_DATE SUBMISSIONTYPE CIK PERIODOFREPORT",
-                     [(a, f"{d}-NOV-2026", k, c, "30-SEP-2026") for a, d, k, c, _ in filings]),
-                    ("COVERPAGE", "ACCESSION_NUMBER AMENDMENTTYPE", [(a, m) for a, *_, m in filings]),
+                     [(a, f"{d}-NOV-2026", k, c, "30-SEP-2026") for a, d, k, c, *_ in filings]),
+                    ("COVERPAGE", "ACCESSION_NUMBER AMENDMENTNO AMENDMENTTYPE", [(f[0], (*f, "")[5], f[4]) for f in filings]),
                     ("INFOTABLE", "ACCESSION_NUMBER CUSIP VALUE SSHPRNAMT SSHPRNAMTTYPE PUTCALL",
                      [(*r, "SH", "")[:6] if len(r) == 4 else r for r in rows])):
                 z.writestr(f"d/{name}.tsv", "".join("\t".join(map(str, r)) + "\n" for r in (head.split(), *body)))
@@ -266,6 +266,29 @@ class SecReports(unittest.TestCase):
             [(a, "00000000A", 10 * n, n) for a, n in (("a1", 900), ("a2", 1), ("b1", 10), ("b2", 20), ("c1", 900), ("c2", 900),
                                                       ("c3", 100), ("d1", 1000), ("e1", 10000), ("e2", 10000))])
         self.assertEqual(reports.aggregate(p).values.tolist(), [["20260930", "00000000A", 11131, 111310, 5]])
+
+    def test_13f_amendments_of_one_day_count_in_their_own_order(self):
+        """Accession numbers start with the sender's id, so they do not tell which of two senders filed later."""
+        p = self.data_set([
+            ("9-1", 12, "13F-HR", 1, ""), ("1-1", 12, "13F-HR/A", 1, "RESTATEMENT", 1),
+            ("9-2", 12, "13F-HR/A", 2, "RESTATEMENT", 9), ("1-2", 12, "13F-HR/A", 2, "NEW HOLDINGS", 10)],
+            [(a, "00000000A", 10 * n, n) for a, n in (("9-1", 900), ("1-1", 1), ("9-2", 10), ("1-2", 100))])
+        self.assertEqual(reports.aggregate(p).values.tolist(), [["20260930", "00000000A", 111, 1110, 2]])
+
+    def test_13f_reference_price_gives_each_manager_one_vote(self):
+        rows = [("odd", "00000000A", 1, 100)] * 12 + [(f"g{i}", "00000000A", 1000, 100) for i in range(11)]
+        rows += [("odd", "00000000B", 10, 10 ** 6)]                                                        # hides the loss from the 5% limit
+        t = reports.aggregate(self.data_set([(a, 10, "13F-HR", n, "") for n, a in enumerate(dict.fromkeys(r[0] for r in rows))], rows))
+        self.assertEqual(t[t.cusip.eq("00000000A")].values.tolist(), [["20260930", "00000000A", 2300, 23000, 12]])
+
+    def test_13f_shares_without_a_value_count_as_left_out(self):
+        rows = [(f"g{i}", "00000000A", 1000, 100) for i in range(12)]
+        filings = [(a, 10, "13F-HR", n, "") for n, a in enumerate([*(r[0] for r in rows), "x"])]
+        for value in ("", "0", "none"):
+            with self.assertRaisesRegex(ValueError, "no believable price"):
+                reports.aggregate(self.data_set(filings, [*rows, ("x", "00000000A", value, 10 ** 6)]))
+            self.assertEqual(reports.aggregate(self.data_set(filings, [*rows, ("x", "00000000A", value, 1)])).values.tolist(),
+                             [["20260930", "00000000A", 1200, 12000, 12]])
 
     def test_13f_repairs_units_and_swapped_columns(self):
         price = {"A": 10, "B": 31, "C": 32, "D": 400, "E": 250}
