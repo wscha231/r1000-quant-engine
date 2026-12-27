@@ -13906,3 +13906,17 @@ Target stays QQQ 100%.
 - Before testing another signal on smaller companies, compare the candidates themselves with QQQ. Since 2010-07 they
   trail it by 8.5 points a year, more than any known signal adds. Insider buying was dropped for this reason, unrun.
 - Do not register further stock rules built from published numeric signals on past data, whatever the size of company.
+
+## 2026-12-27 - Combining strength, earnings, chart, insider trades and quality did not beat QQQ (COMBINED_V1)
+
+Registered in `research/qqq_core/prereg/COMBINED_V1.md`, result in `research/qqq_core/results/COMBINED_V1_RESULT.md`. The user asked
+for this combination, so it was run once after SMALLER_V1's rule against more tests of published signals. Target stays QQQ 100%.
+
+- Russell 1000, five groups with equal weight, best 8 names, 2020-12-31 to 2026-12-18: the mean of the groups made 10.8% a year and
+  the count of strong groups 11.3%, QQQ 14.7%, random picks 7.3%. In 2016-2020 they made 8.8% and 10.1% against 25.6%.
+- Relative strength against QQQ and chart measures are the same thing (rank correlation 0.89). Subtracting one QQQ return from
+  every stock never changes their order. Insider trades run against both (-0.2 to -0.3), so the parts cancel out.
+- Insider trades and quality changed sign between the two periods. Do not pick the good groups from the table and test again.
+- Averages of ranks need rounding before they are ranked again. Noise in the last digit split ties and moved one account from
+  11.09% to 10.83% a year. A second calculation written from the text found it.
+- SEC insider data sets from 2026q2 on are under `/files/datastandardsinnovation/data/`, no longer `/files/structureddata/data/`.
