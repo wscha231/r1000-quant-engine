@@ -71,7 +71,7 @@ def market(folder: Path, skill: bool = True, seed: int = 3) -> dict:
     pd.DataFrame(noise, columns=["date", "trial", "ret"]).to_csv(folder / "trials.csv", index=False)
     (folder / "case.json").write_text(json.dumps({
         "candidate": "made up", "rule_sha256": "a" * 64, "registered_at": f"{iso(FORWARD)}T12:00:00Z", "data_through": iso(len(DAYS) - 1), "benchmark": "MKT",
-        "main_calendar": "a", "capital_usd": 100000, "universe": "rule", "trials_declared": 4,
+        "capital_usd": 100000, "universe": "rule", "trials_declared": 4,
         "periods": {"seen": [iso(SEEN[0]), iso(SEEN[1])], "unseen": {"dates": [iso(UNSEEN[0]), iso(UNSEEN[1])], "used_before": False}, "forward_from": iso(FORWARD)}}))
     return paid
 
@@ -234,6 +234,11 @@ class Gate(unittest.TestCase):
     def test_one_deep_calendar_is_enough_to_fail(self) -> None:
         self.assertEqual(len(self.good["grades"]["economic"]["checks"]["drawdown_every_calendar"]["all"]), 3)
         self.assertEqual([g.deepest([-0.10, x, -0.05], 0.25)["ok"] for x in (-0.2501, -0.25)], [False, True])
+
+    def test_the_middle_calendar_is_judged_not_the_lucky_one(self) -> None:
+        c = self.good["grades"]["economic"]["checks"]["ahead_of_benchmark"]
+        self.assertEqual((len(set(c["leads"])), c["lead"]), (3, c["leads"][1]))
+        self.assertAlmostEqual(c["cagr"] - c["benchmark"], c["lead"], delta=0.02)         # the calendars start a few days apart
 
     def test_untold_trials_block(self) -> None:
         w = g.World(self.root / "skill", {**g.RULES, **FAST})

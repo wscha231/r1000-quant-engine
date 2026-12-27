@@ -117,7 +117,7 @@ class World:
             c = self.case = json.loads((self.folder / "case.json").read_text(encoding="utf-8"))
             self.through = pd.Timestamp(c["data_through"])
             self.registered = pd.Timestamp(c["registered_at"])
-            self.main, self.capital, self.trials_declared = c["main_calendar"], float(c["capital_usd"]), int(c["trials_declared"])
+            self.capital, self.trials_declared = float(c["capital_usd"]), int(c["trials_declared"])
             p = c["periods"]
             self.seen = tuple(pd.Timestamp(d) for d in p["seen"])
             u = p.get("unseen")
@@ -139,7 +139,6 @@ class World:
         need(not self.pool.duplicated(["date", "key"]).any() and not books.duplicated(["calendar", "date", "key"]).any(), "a name twice on one date")
         need(not self.pool.key.isin(CASH_TICKERS).any(), "CASH is reserved for cash")
         need((books.weight >= 0).all() and (books.groupby(["calendar", "date"]).weight.sum() <= 1 + 1e-6).all(), "books.csv: weights below 0% or above 100%")
-        need(self.main in set(books.calendar), "the main calendar has no book")
         self.books = books
         stocks = books[~books.key.isin(CASH_TICKERS)]
         self.keys = sorted(set(self.pool.key) | set(stocks.key) | {c["benchmark"]})
@@ -552,33 +551,35 @@ def period(w: World, run: Runner, a: pd.Timestamp, b: pd.Timestamp, kind: str) -
     r, cost = w.rules, w.rules["cost_bps"]
     plans = {k: inside(p, w, a, b) for k, p in w.plans.items()}
     need(all(p for p, _ in plans.values()), "a calendar has no trade in the period")
-    plan, end = plans[w.main]
+    end = max(e for _, e in plans.values())
     first = min(p[0][0] for p, _ in plans.values())
-    small_own, small_share = small(plan, w, end)
-    jobs = {("base", k): run.job(p, e, cost, full=k == w.main, **({"remove": r["remove"], "small": small_own} if k == w.main else {})) for k, (p, e) in plans.items()}
+    jobs = {("base", k): run.job(p, e, cost, full=True, remove=r["remove"], small=small(p, w, e)[0]) for k, (p, e) in plans.items()}
     jobs["market"] = run.job([(first, {w.bench: 1.0})], end, cost, full=True)
-    for k, (times, days) in STRESS.items():
-        jobs["stress", k] = run.job(late(plan, days), end, cost * times)
-    rng, most = np.random.default_rng(r["seed"]), per_group(plan, w)
-    books = [stand_ins(plan, w, rng, most) for _ in range(r["draws"])]
-    jobs.update({("random", n): run.job(p, end, cost, remove=r["remove"], small=small(p, w, end)[0]) for n, p in enumerate(books)})
     done = dict(zip(jobs, run.run(list(jobs.values()))))
-    for k, x in done.items():
-        need("blocked" not in x or k[0] == "random", f"the ledger refused {k if isinstance(k, str) else k[0]}: {x.get('blocked')}")
-    main, market = done["base", w.main], done["market"]
-    need(all(done["base", k]["stale_days"] == 0 for k in plans) and market["stale_days"] == 0, "a held price is missing on some days")
-    draws = [x for k, x in done.items() if k[0] == "random" and "blocked" not in x]
+    need(not any("blocked" in x for x in done.values()), "the ledger refused a book: a price is missing on a trading day")
+    market = done["market"]
+    need(all(x["stale_days"] == 0 for x in done.values()), "a held price is missing on some days")
 
     def ahead(x: dict, start: int) -> float:
         z = market["days"] >= w.days[min(start + 1, end)]
         return x["cagr"] - path(market["days"][z], market["line"][z] / market["line"][z][0])["cagr"]
 
     leads = {k: ahead(done["base", k], p[0][0]) for k, (p, _) in plans.items()}
+    middle = sorted(leads, key=leads.get)[(len(leads) - 1) // 2]       # nobody picks the lucky calendar: the rest is judged on the middle one
+    (plan, end), main = plans[middle], done["base", middle]
+    small_share = small(plan, w, end)[1]
+    rng, most = np.random.default_rng(r["seed"]), per_group(plan, w)
+    books = [stand_ins(plan, w, rng, most) for _ in range(r["draws"])]
+    jobs = {("stress", k): run.job(late(plan, days), end, cost * times) for k, (times, days) in STRESS.items()}
+    jobs.update({("random", n): run.job(p, end, cost, remove=r["remove"], small=small(p, w, end)[0]) for n, p in enumerate(books)})
+    done.update(zip(jobs, run.run(list(jobs.values()))))
+    need(not any("blocked" in x for k, x in done.items() if k[0] == "stress"), "the ledger refused a delayed book: a price is missing on a trading day")
+    draws = [x for k, x in done.items() if k[0] == "random" and "blocked" not in x]
     beaten = lambda own, other: float(np.mean([own > x for x in other])) if other else None  # noqa: E731
     checks, report = {}, {}
-    lead, unusable = float(np.median(list(leads.values()))), 1 - len(draws) / r["draws"]
+    lead, unusable = leads[middle], 1 - len(draws) / r["draws"]
     checks["calendars"] = check(None if len(plans) < r["min_calendars"] else True, count=len(plans))
-    checks["ahead_of_benchmark"] = check(lead >= (0.0 if kind == "forward" else r["min_lead"]), cagr=main["cagr"], benchmark=market["cagr"], median_lead=lead, leads=sorted(leads.values()))
+    checks["ahead_of_benchmark"] = check(lead >= (0.0 if kind == "forward" else r["min_lead"]), cagr=main["cagr"], benchmark=market["cagr"], lead=lead, leads=sorted(leads.values()))
     share = beaten(main["cagr"], [x["cagr"] for x in draws])
     checks["ahead_of_random"] = check(None if unusable > r["max_unusable_draws"] else share >= (r["forward_beaten"] if kind == "forward" else r["min_beaten"]),
                                       beaten=share, random_median=float(np.median([x["cagr"] for x in draws])) if draws else None, draws=len(draws),
