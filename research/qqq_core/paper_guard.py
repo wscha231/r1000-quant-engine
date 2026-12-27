@@ -14,6 +14,7 @@ import argparse
 import json
 import os
 import sys
+from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -34,6 +35,22 @@ JOBLESS, OLDEST = "UNRATENSA", 3         # the newest unemployment month may be 
 WINDOW = pd.Timedelta(days=420)          # prices for ten month-ends
 
 
+@dataclass(frozen=True)
+class Plan:
+    """What an account holds in each state. `monthly` restores the weights after every month-end, not only when the state changes."""
+    rules: dict
+    states: dict
+    monthly: bool = False
+    needed: tuple = NEEDED
+
+    def __post_init__(self):
+        if {t for w in self.rules["weights"].values() for t in w} != set(self.needed) or not set(self.states.values()) <= set(self.rules["weights"]):
+            raise ValueError("the plan's funds or states do not match its weights")
+
+
+GUARD = Plan(RULES, STATES)
+
+
 class Jobless:
     """Unemployment by month from FRED, fetched when the first month-end needs it."""
 
@@ -49,7 +66,7 @@ class Jobless:
         return self.kept
 
 
-def check(day: pd.Timestamp, mk: copy.Market, jobless: pd.Series) -> dict:
+def check(day: pd.Timestamp, mk: copy.Market, jobless: pd.Series, plan: Plan = GUARD) -> dict:
     """The state after the close of `day`, a month's last session, with the numbers it rests on."""
     cal = pd.DatetimeIndex(core.CALENDAR(day - pd.Timedelta(days=340), day).index)
     ends = pd.Series(cal, cal.to_period("M")).groupby(level=0).last().iloc[-exposure_v2.LONG:]
@@ -64,15 +81,15 @@ def check(day: pd.Timestamp, mk: copy.Market, jobless: pd.Series) -> dict:
     if pd.isna(e):
         raise Blocked("the state cannot be decided")
     ago = known.get(known.index[-1] - 12)
-    return {"day": f"{day:%Y-%m-%d}", "state": STATES[float(e)], "price": float(price.iloc[-1]),
+    return {"day": f"{day:%Y-%m-%d}", "state": plan.states[float(e)], "price": float(price.iloc[-1]),
             "average_10": float(price.mean()), "average_3": float(price.iloc[-exposure_v2.SHORT:].mean()),
             "jobless_month": str(known.index[-1]), "jobless": float(known.iloc[-1]), "jobless_year_ago": None if ago is None else float(ago)}
 
 
-def orders(prev: dict, line: dict, day: pd.Timestamp, mk: copy.Market) -> list[dict]:
+def orders(prev: dict, line: dict, day: pd.Timestamp, mk: copy.Market, plan: Plan = GUARD) -> list[dict]:
     """What this close's trade bought and sold, in shares of that day."""
     out = []
-    for t in NEEDED:
+    for t in plan.needed:
         dollars = line["holdings"].get(t, 0.0) - prev["holdings"].get(t, 0.0) * line["ratio"].get(t, 1.0)
         if abs(dollars) > 0.005:
             price = mk.as_traded(t, day)
@@ -80,7 +97,8 @@ def orders(prev: dict, line: dict, day: pd.Timestamp, mk: copy.Market) -> list[d
     return sorted(out, key=lambda o: o["side"], reverse=True)      # sells first
 
 
-def advance(lines: list[dict], mk: copy.Market, jobless, now: pd.Timestamp, start: pd.Timestamp | None = None):
+def advance(lines: list[dict], mk: copy.Market, jobless, now: pd.Timestamp, start: pd.Timestamp | None = None,
+            plan: Plan = GUARD):
     """Yield the line of every completed session after the last one, in order; stop where data may still arrive."""
     today = now.tz_convert("America/New_York").tz_localize(None).normalize()
     first = pd.Timestamp(lines[-1]["session"]) if lines else (start or today - pd.Timedelta(days=10))
@@ -91,7 +109,7 @@ def advance(lines: list[dict], mk: copy.Market, jobless, now: pd.Timestamp, star
     revised = copy.revisions(lines, mk) if lines and todo else {}
     for d in todo:
         late, month_end = now - closes[d] > core.LATE, cal[cal > d][0].month != d.month
-        gone = [t for t in NEEDED if not mk.has(t, d)]
+        gone = [t for t in plan.needed if not mk.has(t, d)]
         if gone and late:
             raise Blocked(f"no price of {', '.join(gone)} for {d:%Y-%m-%d} long after its close")
         if gone or (lines and copy.unsettled(lines[-1], d, mk) and not late):
@@ -100,7 +118,7 @@ def advance(lines: list[dict], mk: copy.Market, jobless, now: pd.Timestamp, star
         if month_end or not lines:       # the account opens in the state of the last finished month
             at = d if month_end else max(c for c in cal if c.to_period("M") < d.to_period("M"))
             try:
-                seen = check(at, mk, jobless())
+                seen = check(at, mk, jobless(), plan)
             except Exception as exc:      # noqa: BLE001 - FRED may be down; the session waits for it
                 if late or not lines:
                     raise exc if isinstance(exc, Blocked) else Blocked(f"the unemployment figures cannot be read: {type(exc).__name__}") from exc
@@ -111,12 +129,13 @@ def advance(lines: list[dict], mk: copy.Market, jobless, now: pd.Timestamp, star
                 raise Blocked("later price corrections are too large to accept unseen")
             line, revised, state = copy.step(prev, d, mk, money, index, revised), {}, prev["state"]
             if prev["decision"]:
-                line["orders"] = orders(prev, line, d, mk)
+                line["orders"] = orders(prev, line, d, mk, plan)
         else:
-            line, state = {"session": f"{d:%Y-%m-%d}", "rules": RULES, "holdings": {}, "cash": RULES["cash"], "equity": RULES["cash"], "qqq_index": 1.0}, None
-        new = seen["state"] if seen else state       # `state` is what the next close holds; it trades only when it changes
+            line, state = {"session": f"{d:%Y-%m-%d}", "rules": plan.rules, "holdings": {}, "cash": plan.rules["cash"], "equity": plan.rules["cash"], "qqq_index": 1.0}, None
+        new = seen["state"] if seen else state       # `state` is what the next close holds
         line |= {"month_end": bool(month_end), "state": new,
-                 "decision": {"signal": f"{d:%Y-%m-%d}", "from": state, "to": new, "weights": WEIGHTS[new]} if new != state else None}
+                 "decision": {"signal": f"{d:%Y-%m-%d}", "from": state, "to": new, "weights": plan.rules["weights"][new]}
+                 if new != state or (plan.monthly and month_end) else None}
         if seen:
             line["check"] = seen
         lines.append(line)
@@ -138,31 +157,31 @@ def standing(lines: list[dict]) -> dict:
     return out
 
 
-def main(argv: list[str] | None = None) -> int:
-    ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+def main(argv: list[str] | None = None, plan: Plan = GUARD, doc: str = __doc__) -> int:
+    ap = argparse.ArgumentParser(description=doc.splitlines()[0])
     sub = ap.add_subparsers(dest="cmd", required=True)
     r = sub.add_parser("run")
     r.add_argument("--ledger", type=Path, required=True)
     r.add_argument("--code-sha", default=os.environ.get("GITHUB_SHA", "local"))
     p = sub.add_parser("replay")
     p.add_argument("--start", default="2007-05-31")
-    a = ap.parse_args(argv)
+    a, tag = ap.parse_args(argv), f"[{plan.rules['account']}_paper]"
     now = pd.Timestamp(datetime.now(timezone.utc))
     try:
         if a.cmd == "replay":
             start = pd.Timestamp(a.start)
-            print(json.dumps(standing(list(advance([], copy.Market(start - WINDOW), Jobless(), now, start))), indent=1))
+            print(json.dumps(standing(list(advance([], copy.Market(start - WINDOW), Jobless(), now, start, plan))), indent=1))
             return 0
-        lines, new = core.load(a.ledger, RULES), 0
+        lines, new = core.load(a.ledger, plan.rules), 0
         mk = copy.Market((pd.Timestamp(lines[-1]["session"]) if lines else now.tz_localize(None).normalize()) - WINDOW)
-        for x in advance(lines, mk, Jobless(), now):      # saved one by one: a later stop keeps them
+        for x in advance(lines, mk, Jobless(), now, plan=plan):      # saved one by one: a later stop keeps them
             core.append(a.ledger, [x | {"recorded_at_utc": now.isoformat(timespec="seconds"), "code_sha": a.code_sha}])
             new += 1
-        lines = core.load(a.ledger, RULES)
-        print(f"[guard_paper] new_sessions={new} last={lines[-1]['session'] if lines else 'none'} sessions={len(lines)} "
+        lines = core.load(a.ledger, plan.rules)
+        print(f"{tag} new_sessions={new} last={lines[-1]['session'] if lines else 'none'} sessions={len(lines)} "
               f"trades={sum('orders' in x for x in lines)} closes_from_alpaca={mk.lent}")
     except Blocked as exc:
-        print(f"::error::[guard_paper] BLOCKED {exc}")
+        print(f"::error::{tag} BLOCKED {exc}")
         return 2
     return 0
 
