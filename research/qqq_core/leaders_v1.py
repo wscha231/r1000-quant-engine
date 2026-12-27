@@ -115,7 +115,7 @@ def account(L: pd.DataFrame, ranked: dict, cik: dict, cost: float = COST, late: 
     return pd.Series(nav, cal[min(todo):]), {"months": len(log), "sold": sold, "log": log}
 
 
-def luck(L: pd.DataFrame, names: dict, leave: float, draws: int = DRAWS, seed: int = 20261224) -> np.ndarray:
+def luck(L: pd.DataFrame, names: dict, leave: float, draws: int = DRAWS, seed: int = 20261224, slots: int = SLOTS) -> np.ndarray:
     """Final value of accounts that pick at random from the same lists and replace as many names a month.
 
     Money that is left over waits in QQQ and pays for later purchases, as in `account`.
@@ -130,9 +130,9 @@ def luck(L: pd.DataFrame, names: dict, leave: float, draws: int = DRAWS, seed: i
             before = cash + rest * q + sum(u * v[i, c] for c, u in held.items())
             for c in [c for c in held if c not in ok or rng.random() < leave]:
                 cash += held.pop(c) * v[i, c] * (1 - COST)
-            new = [c for c in rng.permutation(pool) if c not in held][: SLOTS - len(held)]
+            new = [c for c in rng.permutation(pool) if c not in held][: slots - len(held)]
             if new:
-                each, part = fund(cash, rest * q, len(new), before, SLOTS, COST)
+                each, part = fund(cash, rest * q, len(new), before, slots, COST)
                 rest, cash = rest - part / q, cash + part * (1 - COST)
                 for c in new:
                     held[c] = each * (1 - COST) / v[i, c]

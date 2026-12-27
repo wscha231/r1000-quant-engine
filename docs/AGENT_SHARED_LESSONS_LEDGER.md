@@ -13901,3 +13901,38 @@ Rules in `research/qqq_core/PAPER_FOCUS_V1.md`. The owner approved a watched Pap
   because its ledger is refused if they change.
 - A replay that opens in cash misses the first session's move. It was 0.2 points a year above the backtest over eleven years for that
   reason alone. Compare month by month before trusting or doubting a difference.
+
+## 2026-12-27 - Smaller companies did not bring back the edge of learned stock picks (SMALLER_V1)
+
+Registered in `research/qqq_core/prereg/SMALLER_V1.md`, result in `research/qqq_core/results/SMALLER_V1_RESULT.md`.
+Target stays QQQ 100%.
+
+- The ELITE_V1 model, moved to companies placed 501-2,000 by size, made 10.7% a year after cost over 1995-01 to 2025-11.
+  All candidates together made 10.4%, random picks 10.4% and QQQ 14.9%. Skill t -0.07 against the registered 3.0.
+- The choice period (1974-1994) had shown 30.0% against 17.8%, t 5.72. A large edge before 1995 says nothing about later
+  years. The monthly rank correlation fell from 0.087 to 0.03-0.04, step by step, in small and large companies alike.
+- What is left is avoiding bad stocks. The best fifth beats the average by 0.04-0.15 points a month since 2005, less than
+  the cost of trading. Fewer names did worse: 40, 20 and 10 stocks made 10.7%, 10.0% and 7.3%.
+- Before testing another signal on smaller companies, compare the candidates themselves with QQQ. Since 2010-07 they
+  trail it by 8.5 points a year, more than any known signal adds. Insider buying was dropped for this reason, unrun.
+- Do not register further stock rules built from published numeric signals on past data, whatever the size of company.
+
+## 2026-12-27 - Combining strength, earnings, chart, insider trades and quality did not pass (COMBINED_V1)
+
+Registered in `research/qqq_core/prereg/COMBINED_V1.md`, result in `research/qqq_core/results/COMBINED_V1_RESULT.md`. The user asked
+for this combination, so it was run once after SMALLER_V1's rule against more tests of published signals. Target stays QQQ 100%.
+
+- Russell 1000, five groups with equal weight, best 8 names, 2020-12-31 to 2026-12-18: the mean of the groups made 17.3% a year and
+  the count of strong groups 11.6%, QQQ 14.7%, random picks 7.3%. In 2016-2020 they made 11.4% and 10.8% against 25.6%. The mean
+  failed on its first half (-2.8 points); with 20 names it made 12.8%.
+- The first run had said 10.8% for the mean. It used 10-Q figures from the day of the earnings release, before they were public, which
+  the registration did not say. Correcting 7% of the earnings values moved the account by 6.5 points a year and the rank correlation
+  by 0.001. An eight-name account cannot settle a question alone: read it with 20 names, the rank correlation and random blanks.
+- State in the registration any value that is used before its filing day, and store the public day next to every measure. A ratio is
+  public when its last input is: the first correction dated net income growth by net income and forgot the revenue it is divided by.
+- Relative strength against QQQ and chart measures are the same thing (rank correlation 0.89). Subtracting one QQQ return from
+  every stock never changes their order. Insider trades run against both (-0.2 to -0.3), so the parts cancel out.
+- Insider trades and quality changed sign between the two periods. Do not pick the good groups from the table and test again.
+- Averages of ranks need rounding before they are ranked again. Noise in the last digit split ties and moved the first run from
+  11.1% to 10.8% a year. A second calculation written from the text found it.
+- SEC insider data sets from 2026q2 on are under `/files/datastandardsinnovation/data/`, no longer `/files/structureddata/data/`.
