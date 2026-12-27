@@ -13891,3 +13891,13 @@ Rules in `research/qqq_core/PAPER_FOCUS_V1.md`. The owner approved a watched Pap
 - Review before the merge found four errors: a past proposal counted as money received, an account without its own verdict used room under
   the 30% cap, the foreign test restored every plan's weights monthly, and six input hashes were missing. Corrected foreign figures are in
   `results/system_v1_correction.json`; no verdict changed. When one plan runs through two simulators, test each one's trading dates.
+
+## 2026-12-27 - The exposure ladder's lead was lost to yearly tax, not to the rule (PAPER_LADDER_V1)
+
+- Seen years, not new evidence. After 22% tax on each year's gains the ladder trails QQQ since 1973 (12.3% against 12.5% a year). With
+  one 9.9% tax at the end, as in a Korean ISA, it leads by 0.6 to 2.0 points from each of four starting dates. Judge a rule that
+  trades often in the account it would really use.
+- `paper_guard.py` now runs any plan of funds by state. The two accounts share the engine; a test pins the warning account's rules,
+  because its ledger is refused if they change.
+- A replay that opens in cash misses the first session's move. It was 0.2 points a year above the backtest over eleven years for that
+  reason alone. Compare month by month before trusting or doubting a difference.

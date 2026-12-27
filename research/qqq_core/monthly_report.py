@@ -4,7 +4,7 @@ The report is named after the month the target applies to: the decision made at 
 the January report. It holds target weights, not orders. Run:
     python research/qqq_core/monthly_report.py --ledger <qqq100.jsonl> --out <dir> \
         [--mix <qld_gold_trend.jsonl>] [--copy <duquesne.jsonl>] [--ai <ai_picks.jsonl>] [--active <active.jsonl>] \
-        [--guard <guard.jsonl>] [--focus <focus.jsonl>] [--stocks summary.json] [--stocks-run LAST_RUN.json] [--vault listing.txt]
+        [--guard <guard.jsonl>] [--ladder <ladder.jsonl>] [--focus <focus.jsonl>] [--stocks summary.json] [--stocks-run LAST_RUN.json] [--vault listing.txt]
 """
 from __future__ import annotations
 
@@ -155,28 +155,38 @@ def active(lines: list[dict], signal: str) -> str:
 
 
 def guarded(lines: list[dict], signal: str) -> str:
-    """The account that moves part of QQQ to bills and gold in a warning, with its trades; empty before it opens."""
-    from paper_guard import NEEDED, WEIGHTS
-    lines, head = [x for x in lines if x["session"] <= signal], "<h2>관찰만 하는 위험 회피 계좌</h2>"
+    """The account that moves part of QQQ to bills and gold in a warning; empty before it opens."""
+    from paper_guard import GUARD
+    return by_state(lines, signal, GUARD, "위험 회피", {"normal": "평소", "warning": "경보", "early": "경보 중 반등"})
+
+
+def laddered(lines: list[dict], signal: str) -> str:
+    """The account that holds 125, 100, 75 or 50% of the market by its state; empty before it opens."""
+    from paper_ladder import PLAN
+    return by_state(lines, signal, PLAN, "비중 조절", {"up": "상승", "normal": "보통", "warning": "경고", "early": "경고 중 반등"})
+
+
+def by_state(lines: list[dict], signal: str, plan, title: str, label: dict[str, str]) -> str:
+    """An account of paper_guard.py's engine: its state, what it does next and its trades."""
+    lines, head = [x for x in lines if x["session"] <= signal], f"<h2>관찰만 하는 {title} 계좌</h2>"
     if not lines:
         return ""
     now = lines[-1]
     if now["session"] != signal:
         return head + "<p>월말 기록이 늦어 이번 보고서에서는 성과를 뺐습니다.</p>"
-    label = {"normal": "평소", "warning": "경보", "early": "경보 중 반등"}
-    mix = lambda w: ", ".join(f"{t} {w[t]:.4g}%" for t in NEEDED if w.get(t))  # noqa: E731
-    want = {t: v * 100 for t, v in WEIGHTS[now["state"]].items()}
+    mix = lambda w: ", ".join(f"{t} {w[t]:.4g}%" for t in plan.needed if w.get(t))  # noqa: E731
+    want = {t: v * 100 for t, v in plan.rules["weights"][now["state"]].items()}
     c, text = now["check"], []
     jobs = "1년 전 값은 없습니다" if c["jobless_year_ago"] is None else f"1년 전에는 {c['jobless_year_ago']:.1f}%였습니다"
     text.append(f"판정은 {label[now['state']]}입니다. QQQ는 10개월 평균보다 {pct(c['price'] / c['average_10'] - 1)}이고, "
                 f"{c['jobless_month']} 실업률은 {c['jobless']:.1f}%입니다({jobs}).")
     if now["decision"]:
-        text.append(f"다음 거래일 종가에 {mix(want)}로 바꿉니다.")
+        text.append(f"다음 거래일 종가에 {mix(want)}로 {'바꿉니다' if now['decision']['from'] != now['state'] else '다시 맞춥니다'}.")
     else:
         text.append(f"다음 거래일에 사고팔 것은 없습니다. 지금 비중은 {mix({t: round(v / now['equity'] * 100, 1) for t, v in now['holdings'].items()})}입니다.")
     made = [[x["session"], "매수" if o["side"] == "buy" else "매도", o["ticker"], f"{o['shares']:.2f}", f"{o['price']:.2f}", f"{o['dollars']:,.0f}"]
             for x in lines for o in x.get("orders", [])]
-    return (head + performance([x | {"decision": x["month_end"]} for x in lines], "위험 회피") + "".join(f"<p>{escape(p)}</p>" for p in text)
+    return (head + performance([x | {"decision": x["month_end"]} for x in lines], title) + "".join(f"<p>{escape(p)}</p>" for p in text)
             + (table(["체결일 종가", "구분", "종목", "주식 수", "가격(달러)", "금액(달러)"], made[-9:]) if made else "")
             + "<p>관찰용이라 목표 비중에는 넣지 않았습니다.</p>")
 
@@ -229,6 +239,10 @@ def active_file(path: Path | None, signal: str) -> str:
 
 def guarded_file(path: Path | None, signal: str) -> str:
     return optional(guarded, path, signal, "위험 회피")
+
+
+def laddered_file(path: Path | None, signal: str) -> str:
+    return optional(laddered, path, signal, "비중 조절")
 
 
 def focused_file(path: Path | None, signal: str) -> str:
@@ -289,6 +303,7 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--ai", type=Path)
     ap.add_argument("--active", type=Path)
     ap.add_argument("--guard", type=Path)
+    ap.add_argument("--ladder", type=Path)
     ap.add_argument("--focus", type=Path)
     ap.add_argument("--stocks", type=Path)
     ap.add_argument("--stocks-run", type=Path)
@@ -304,10 +319,11 @@ def main(argv: list[str] | None = None) -> int:
     listing = a.vault.read_text(encoding="utf-8").splitlines() if a.vault and a.vault.exists() else None
     state = data_state(listing, read(a.stocks_run), pd.Timestamp.now(tz="UTC").date())
     a.out.mkdir(parents=True, exist_ok=True)
-    board, asked = scoreboard.section({"active": a.active, "focus": a.focus, "copy": a.copy, "ai": a.ai, "mix": a.mix, "guard": a.guard}, signal)
+    board, asked = scoreboard.section({"active": a.active, "focus": a.focus, "copy": a.copy, "ai": a.ai, "mix": a.mix, "guard": a.guard,
+                                      "ladder": a.ladder}, signal)
     (a.out / f"월간보고서_{month}.html").write_text(
         build(month, target, previous, lines, signal, read(a.stocks), state, asked,
-              copy=board + guarded_file(a.guard, signal) + mixed_file(a.mix, signal) + active_file(a.active, signal)
+              copy=board + laddered_file(a.ladder, signal) + guarded_file(a.guard, signal) + mixed_file(a.mix, signal) + active_file(a.active, signal)
               + focused_file(a.focus, signal) + watched_file(a.copy, signal) + picks_file(a.ai, signal)),
         encoding="utf-8")
     print(f"[report] {month} written")
