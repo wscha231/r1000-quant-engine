@@ -13947,3 +13947,16 @@ for this combination, so it was run once after SMALLER_V1's rule against more te
 - Write the rule for ties before reading. Six stocks tied for the last two places and the rule had to be added afterwards.
 - `paper_focus.py` now runs any list of stocks and bills: a new account brings its own list check and trade. The registered account's
   tests did not change.
+
+## 2026-12-27 - The stored 13F totals were wrong, and the first repair counted some managers twice
+
+- `sec_fund_reports.py` added up original 13F reports only and took the value column as dollars. About 300 managers a quarter still
+  report thousands, and in the June 2026 set one very large report had value and shares swapped, corrected by a restatement
+  the same day. Shares were off by more than 5% for 792 of 938 large companies in June and for 11 in September.
+- Test: value divided by shares against the quarter-end price from IWB's N-PORT. Within 5% for 70 of 938 names in June and 706 in
+  September before, 938 of 938 in both after. A total without such a check against another source is not evidence.
+- That check did not catch a double count: price is value over shares, so counting a manager twice leaves it unchanged. Two managers
+  had ticked "new holdings" on an original report and were added as report and addition. Writing the code a second time and
+  comparing the totals manager by manager found it. Compare quantities as well as ratios.
+- A report in thousands and one with swapped columns look the same for stocks around $32. Check for thousands first.
+- Corrected files end in `_v2`. The first files stay in the vault and must not be used.

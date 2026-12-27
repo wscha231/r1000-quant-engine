@@ -2,8 +2,10 @@
 
 nport:  monthly sales and redemptions (and equity holdings) that theme ETFs report on Form N-PORT. The only free
         flow figures for funds of First Trust, Global X, VanEck, Invesco and others. Known about two months late.
-form13f: SEC's quarterly 13F data sets, added up by report period and CUSIP: shares, value, number of managers.
-        Original reports only (no amendments), share positions only (no options). Usable from the filing date on.
+form13f: SEC's quarterly 13F data sets, added up by report period and CUSIP: shares, value in dollars, number of managers.
+        Share positions only (no options). Usable from the end of the filing window on. Each manager counts with the newest
+        full report in the set (the original or its restatement) plus later additions; see `repaired` for wrong units.
+        Only the main period, the one most rows are about, is a total. Files without _v2 in the name had these errors.
 
 Run:  python data_system/collectors/sec_fund_reports.py nport --out <dir> --stamp 20261226T1117Z
       python data_system/collectors/sec_fund_reports.py form13f --out <dir> --have <listing.txt> [--since 20261130]
@@ -21,6 +23,7 @@ import zipfile
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
+import numpy as np
 import pandas as pd
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -32,6 +35,7 @@ SEC = "https://www.sec.gov"
 F13_PAGE = f"{SEC}/data-research/sec-markets-data/form-13f-data-sets"
 LOOKBACK_DAYS, MIN_SHARE = 130, 0.8
 MIN_CUSIPS = 5_000
+PRICED, NEAR, MAX_LEFT_OUT = 10, 0.15, 0.05   # managers behind a reference price; log10 distance from it (41%); part of all shares
 
 
 def tag(e: ET.Element) -> str:
@@ -102,6 +106,56 @@ def data_sets(html: str) -> dict[str, str]:
     return {datetime.strptime(d, "%d%b%Y").strftime("%Y%m%d"): (u if u.startswith("http") else SEC + u) for u, d in links}
 
 
+def current(sub: pd.DataFrame) -> pd.DataFrame:
+    """The filings that count: each manager's newest full report for a period, and the additions filed after it.
+
+    Filings of one day go by amendment number, the original first. Accession numbers start with the sender's id and do not
+    tell which of two senders came later; they only settle what is left."""
+    amended = sub.SUBMISSIONTYPE.eq("13F-HR/A")
+    sub = sub.assign(filed=pd.to_datetime(sub.FILING_DATE, format="%d-%b-%Y"),
+                     turn=pd.to_numeric(sub.AMENDMENTNO, errors="coerce").fillna(0).clip(lower=0).where(amended, -1))
+    sub = sub.sort_values(["filed", "turn", "ACCESSION_NUMBER"], ignore_index=True)
+    amended = sub.SUBMISSIONTYPE.eq("13F-HR/A")
+    who = ["CIK", "PERIODOFREPORT"]
+    full = sub[sub.SUBMISSIONTYPE.eq("13F-HR") | (amended & sub.AMENDMENTTYPE.eq("RESTATEMENT"))].drop_duplicates(who, keep="last")
+    more = sub[amended & sub.AMENDMENTTYPE.eq("NEW HOLDINGS")]
+    since = more[who].merge(full[who].assign(row=full.index), on=who, how="left").row.fillna(-1).to_numpy()
+    return pd.concat([full, more[more.index > since]])
+
+
+def repaired(d: pd.DataFrame) -> pd.DataFrame:
+    """Values in dollars. Some managers still report thousands, and one had its value and share columns swapped.
+
+    A row is judged by its price (value / shares) against the median price of the same security and period, one vote per
+    manager. Rows that no repair brings near it, or that have shares but no value, are left out."""
+    d = d[d.shares > 0]
+    unvalued = ~(d.value > 0)
+    lost = d.shares[unvalued].sum()
+    d = d[~unvalued].reset_index(drop=True)
+    votes = (d.value / d.shares).groupby([d.period, d.cusip, d.CIK]).median().groupby(level=[0, 1]).agg(["median", "size"])
+    ref = d[["period", "cusip"]].join(votes["median"].where(votes["size"] >= PRICED), on=["period", "cusip"])["median"]
+
+    def off(top: pd.Series, bottom: pd.Series) -> pd.Series:
+        return np.log10(top / bottom / ref)
+
+    by = d.groupby("ACCESSION_NUMBER").ngroup()
+    straight, turned = off(d.value, d.shares).groupby(by), off(d.shares, d.value).groupby(by)
+    enough, middle = straight.transform("count") >= 3, straight.transform("median")
+    thousands = enough & ((middle + 3).abs() < NEAR)      # checked first: around $32 a share both explanations fit
+    swap = enough & (middle.abs() >= NEAR) & ~thousands & (turned.transform("median").abs() < 0.05)
+    d.loc[swap, ["value", "shares"]] = d.loc[swap, ["shares", "value"]].to_numpy()
+    # One filing can mix units, so each priced row is judged alone; the filing decides for securities few managers hold.
+    small = ((off(d.value, d.shares) + 3).abs() < NEAR) | (ref.isna() & thousands)
+    d.loc[small, "value"] *= 1000
+    bad = off(d.value, d.shares).abs() > NEAR
+    part = (lost + d.shares[bad].sum()) / (lost + d.shares.sum())
+    print(f"[form13f] rows {len(d)}: from thousands {small.sum()}, swapped columns {swap.sum()}, "
+          f"left out {bad.sum()} and {unvalued.sum()} without a value ({part:.2%} of shares)")
+    if part > MAX_LEFT_OUT:
+        raise ValueError(f"{part:.1%} of the shares have no believable price")
+    return d[~bad]
+
+
 def aggregate(path: Path) -> pd.DataFrame:
     with zipfile.ZipFile(path) as z:
         member = {n.rsplit("/", 1)[-1].upper(): n for n in z.namelist()}
@@ -109,14 +163,16 @@ def aggregate(path: Path) -> pd.DataFrame:
         def read(name: str, cols: list[str]) -> pd.DataFrame:
             with z.open(member[name]) as f:
                 return pd.read_csv(f, sep="\t", quoting=3, usecols=cols, dtype=str, encoding_errors="replace")
-        sub = read("SUBMISSION.TSV", ["ACCESSION_NUMBER", "SUBMISSIONTYPE", "CIK", "PERIODOFREPORT"])
+        sub = read("SUBMISSION.TSV", ["ACCESSION_NUMBER", "FILING_DATE", "SUBMISSIONTYPE", "CIK", "PERIODOFREPORT"])
+        sub = sub.merge(read("COVERPAGE.TSV", ["ACCESSION_NUMBER", "AMENDMENTNO", "AMENDMENTTYPE"]), on="ACCESSION_NUMBER", how="left")
         info = read("INFOTABLE.TSV", ["ACCESSION_NUMBER", "CUSIP", "VALUE", "SSHPRNAMT", "SSHPRNAMTTYPE", "PUTCALL"])
     info = info[info.SSHPRNAMTTYPE.eq("SH") & info.PUTCALL.fillna("").eq("")]
-    d = info.merge(sub[sub.SUBMISSIONTYPE.eq("13F-HR")], on="ACCESSION_NUMBER")
-    d = d.assign(cusip=d.CUSIP.str.upper(), shares=pd.to_numeric(d.SSHPRNAMT, errors="coerce"),
-                 value=pd.to_numeric(d.VALUE, errors="coerce"),
+    d = info.merge(current(sub)[["ACCESSION_NUMBER", "CIK", "PERIODOFREPORT"]], on="ACCESSION_NUMBER")
+    d = d.assign(cusip=d.CUSIP.str.upper().str.strip().str.zfill(9), shares=pd.to_numeric(d.SSHPRNAMT, errors="coerce").astype(float),
+                 value=pd.to_numeric(d.VALUE, errors="coerce").astype(float),
                  period=pd.to_datetime(d.PERIODOFREPORT, format="%d-%b-%Y").dt.strftime("%Y%m%d"))
-    return d.groupby(["period", "cusip"]).agg(shares=("shares", "sum"), value=("value", "sum"), holders=("CIK", "nunique")).reset_index()
+    return (repaired(d).groupby(["period", "cusip"])
+            .agg(shares=("shares", "sum"), value=("value", "sum"), holders=("CIK", "nunique")).reset_index())
 
 
 def run_form13f(out: Path, have: set[str], since: str, session) -> int:
@@ -125,7 +181,7 @@ def run_form13f(out: Path, have: set[str], since: str, session) -> int:
         print("[form13f] no data sets found on the SEC page")
         return 1
     for end in sorted(links):
-        name = f"form13f_{end}.csv.gz"
+        name = f"form13f_{end}_v2.csv.gz"
         if end < since or name in have:
             continue
         with tempfile.TemporaryDirectory() as tmp:

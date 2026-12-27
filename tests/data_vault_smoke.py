@@ -29,7 +29,7 @@ TODAY = date(2026, 12, 26)
 LISTING = ["estimates/README.md", "estimates/estimates_20261223.jsonl.gz", "estimates/estimates_20261226T1117Z.jsonl.gz",
            "macro/macro_20261226.tar.gz", "prices/private_store_20261226.tar", "sec_fails/cnsfails202611b.zip",
            "fund_files/fund_shares_20261226T1117Z.csv.gz", "fund_files/fund_holdings_20261226T1117Z.tar.gz",
-           "nport/nport_20261226T1117Z.jsonl.gz", "form13f/form13f_20261130.csv.gz",
+           "nport/nport_20261226T1117Z.jsonl.gz", "form13f/form13f_20261130_v2.csv.gz",
            "archive_20261223/a1_qqq_core.tar.gz.p00"]
 SAVED = date(2026, 12, 26)
 
@@ -237,17 +237,90 @@ class SecReports(unittest.TestCase):
         rows = [json.loads(x) for x in gzip.open(out / "nport_20261226T1117Z.jsonl.gz", "rt")]
         self.assertEqual({r["etf"] for r in rows}, set(reports.FUNDS) - {"HACK"})
 
-    def test_13f_counts_managers_once_and_leaves_out_options_and_amendments(self):
-        sub = ("ACCESSION_NUMBER\tFILING_DATE\tSUBMISSIONTYPE\tCIK\tPERIODOFREPORT\n" + "".join(
-            f"{a}\t14-NOV-2026\t{k}\t{c}\t30-SEP-2026\n" for a, k, c in (("a", "13F-HR", 1), ("b", "13F-HR", 2), ("c", "13F-HR/A", 3))))
-        info = "ACCESSION_NUMBER\tCUSIP\tVALUE\tSSHPRNAMT\tSSHPRNAMTTYPE\tPUTCALL\n" + "".join("\t".join(r) + "\n" for r in (
-            ("a", "00000000a", "10", "5", "SH", ""), ("a", "00000000A", "20", "7", "SH", ""), ("b", "00000000A", "30", "8", "SH", ""),
-            ("b", "00000000A", "9", "9", "SH", "Call"), ("b", "00000000A", "9", "9", "PRN", ""), ("c", "00000000A", "9", "9", "SH", "")))
+    def data_set(self, filings, rows):
+        """A 13F data set. filings: (accession, day, form, manager, amendment type[, amendment number]); rows: (accession, cusip, value, shares, type, put/call)."""
         p = Path(tempfile.mkdtemp()) / "x.zip"
         with zipfile.ZipFile(p, "w") as z:
-            z.writestr("d/SUBMISSION.tsv", sub)
-            z.writestr("d/INFOTABLE.tsv", info)
+            for name, head, body in (
+                    ("SUBMISSION", "ACCESSION_NUMBER FILING_DATE SUBMISSIONTYPE CIK PERIODOFREPORT",
+                     [(a, f"{d}-NOV-2026", k, c, "30-SEP-2026") for a, d, k, c, *_ in filings]),
+                    ("COVERPAGE", "ACCESSION_NUMBER AMENDMENTNO AMENDMENTTYPE", [(f[0], (*f, "")[5], f[4]) for f in filings]),
+                    ("INFOTABLE", "ACCESSION_NUMBER CUSIP VALUE SSHPRNAMT SSHPRNAMTTYPE PUTCALL",
+                     [(*r, "SH", "")[:6] if len(r) == 4 else r for r in rows])):
+                z.writestr(f"d/{name}.tsv", "".join("\t".join(map(str, r)) + "\n" for r in (head.split(), *body)))
+        return p
+
+    def test_13f_counts_managers_once_and_leaves_out_options(self):
+        p = self.data_set([("a", 14, "13F-HR", 1, ""), ("b", 14, "13F-HR", 2, "")], [
+            ("a", "00000000a", 10, 5), ("a", "00000000A", 20, 7), ("b", "A", 30, 8),                      # leading zeros dropped
+            ("b", "00000000A", 9, 9, "SH", "Call"), ("b", "00000000A", 9, 9, "PRN", "")])
         self.assertEqual(reports.aggregate(p).values.tolist(), [["20260930", "00000000A", 20, 60, 2]])
+
+    def test_13f_uses_each_managers_newest_report(self):
+        p = self.data_set([
+            ("a1", 12, "13F-HR", 1, ""), ("a2", 12, "13F-HR/A", 1, "RESTATEMENT"),                         # corrected the same day
+            ("b1", 10, "13F-HR", 2, ""), ("b2", 11, "13F-HR/A", 2, "NEW HOLDINGS"),                        # an addition
+            ("c1", 10, "13F-HR", 3, ""), ("c2", 11, "13F-HR/A", 3, "NEW HOLDINGS"), ("c3", 12, "13F-HR/A", 3, "RESTATEMENT"),
+            ("d1", 10, "13F-HR", 4, "NEW HOLDINGS"),                                                       # an original with the box ticked
+            ("e1", 10, "13F-HR", 5, ""), ("e2", 11, "13F-HR", 5, "")],                                     # sent twice
+            [(a, "00000000A", 10 * n, n) for a, n in (("a1", 900), ("a2", 1), ("b1", 10), ("b2", 20), ("c1", 900), ("c2", 900),
+                                                      ("c3", 100), ("d1", 1000), ("e1", 10000), ("e2", 10000))])
+        self.assertEqual(reports.aggregate(p).values.tolist(), [["20260930", "00000000A", 11131, 111310, 5]])
+
+    def test_13f_amendments_of_one_day_count_in_their_own_order(self):
+        """Accession numbers start with the sender's id, so they do not tell which of two senders filed later."""
+        p = self.data_set([
+            ("9-1", 12, "13F-HR", 1, ""), ("1-1", 12, "13F-HR/A", 1, "RESTATEMENT", 1),
+            ("9-2", 12, "13F-HR/A", 2, "RESTATEMENT", 9), ("1-2", 12, "13F-HR/A", 2, "NEW HOLDINGS", 10)],
+            [(a, "00000000A", 10 * n, n) for a, n in (("9-1", 900), ("1-1", 1), ("9-2", 10), ("1-2", 100))])
+        self.assertEqual(reports.aggregate(p).values.tolist(), [["20260930", "00000000A", 111, 1110, 2]])
+
+    def test_13f_reference_price_gives_each_manager_one_vote(self):
+        rows = [("odd", "00000000A", 1, 100)] * 12 + [(f"g{i}", "00000000A", 1000, 100) for i in range(11)]
+        rows += [("odd", "00000000B", 10, 10 ** 6)]                                                        # hides the loss from the 5% limit
+        t = reports.aggregate(self.data_set([(a, 10, "13F-HR", n, "") for n, a in enumerate(dict.fromkeys(r[0] for r in rows))], rows))
+        self.assertEqual(t[t.cusip.eq("00000000A")].values.tolist(), [["20260930", "00000000A", 2300, 23000, 12]])
+
+    def test_13f_shares_without_a_value_count_as_left_out(self):
+        rows = [(f"g{i}", "00000000A", 1000, 100) for i in range(12)]
+        filings = [(a, 10, "13F-HR", n, "") for n, a in enumerate([*(r[0] for r in rows), "x"])]
+        for value in ("", "0", "none"):
+            with self.assertRaisesRegex(ValueError, "no believable price"):
+                reports.aggregate(self.data_set(filings, [*rows, ("x", "00000000A", value, 10 ** 6)]))
+            self.assertEqual(reports.aggregate(self.data_set(filings, [*rows, ("x", "00000000A", value, 1)])).values.tolist(),
+                             [["20260930", "00000000A", 1200, 12000, 12]])
+
+    def test_13f_repairs_units_and_swapped_columns(self):
+        price = {"A": 10, "B": 31, "C": 32, "D": 400, "E": 250}
+        good = [(f"g{i}", c, p * 100, 100) for i in range(12) for c, p in price.items()]
+        k = [("k", c, p * 5, 5000) for c, p in price.items()] + [("k", "X", 7, 1000)]      # thousands; nobody else holds X
+        s = [("s", c, 700, price[c] * 700) for c in "ADE"]                                 # value and shares changed places
+        m = [("m", c, p * 100, 100) for c, p in price.items() if c != "D"] + [("m", "D", 40, 100)]           # one row in thousands
+        odd = [("o", "A", 5, 100)]                                                         # 200 times too cheap: left out
+        names = [f"g{i}" for i in range(12)] + ["k", "s", "m", "o"]
+        filings = [(a, 10, "13F-HR", n, "") for n, a in enumerate(names)]
+        t = reports.aggregate(self.data_set(filings, good + k + s + m + odd)).set_index("cusip")
+        for c, p in price.items():
+            row = t.loc[c.zfill(9)]
+            n = 6300 + (700 if c in "ADE" else 0)
+            self.assertEqual((row.shares, row.value, row.holders), (n, p * n, 15 if c in "ADE" else 14), c)
+        self.assertEqual(t.loc["00000000X", ["shares", "value"]].tolist(), [1000, 7000])
+
+    def test_13f_with_too_many_unbelievable_prices_is_refused(self):
+        rows = [(f"g{i}", "A", 1000, 100) for i in range(12)] + [("o", "A", 5, 100)]
+        with self.assertRaises(ValueError):
+            reports.aggregate(self.data_set([(a, 10, "13F-HR", n, "") for n, (a, *_) in enumerate(rows)], rows))
+
+    def test_13f_tables_with_the_old_errors_are_made_again(self):
+        page = unittest.mock.Mock(text='<a href="/f/01sep2026-30nov2026_form13f.zip">x</a>', content=b"")
+        table = pd.DataFrame({"period": "20260930", "cusip": range(6000), "shares": 1, "value": 1, "holders": 1})
+        for have, made in (("form13f_20261130.csv.gz", ["form13f_20261130_v2.csv.gz"]), ("form13f_20261130_v2.csv.gz", [])):
+            out = Path(tempfile.mkdtemp())
+            with unittest.mock.patch.object(reports, "get_with_retry", return_value=page), \
+                    unittest.mock.patch.object(reports, "aggregate", return_value=table):
+                self.assertEqual(reports.run_form13f(out, {have}, "20260831", None), 0)
+            self.assertEqual([f.name for f in out.iterdir()], made)
+        self.assertIsNone(vault.newest(["form13f/form13f_20261130.csv.gz"])["form13f"])
 
     def test_data_set_links(self):
         self.assertEqual(reports.data_sets('<a href="/f/01sep2026-30nov2026_form13f.zip">x</a><a href="/f/2023q4_form13f.zip">y</a>'),
