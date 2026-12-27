@@ -13891,3 +13891,18 @@ Rules in `research/qqq_core/PAPER_FOCUS_V1.md`. The owner approved a watched Pap
 - Review before the merge found four errors: a past proposal counted as money received, an account without its own verdict used room under
   the 30% cap, the foreign test restored every plan's weights monthly, and six input hashes were missing. Corrected foreign figures are in
   `results/system_v1_correction.json`; no verdict changed. When one plan runs through two simulators, test each one's trading dates.
+
+## 2026-12-27 - Smaller companies did not bring back the edge of learned stock picks (SMALLER_V1)
+
+Registered in `research/qqq_core/prereg/SMALLER_V1.md`, result in `research/qqq_core/results/SMALLER_V1_RESULT.md`.
+Target stays QQQ 100%.
+
+- The ELITE_V1 model, moved to companies placed 501-2,000 by size, made 10.7% a year after cost over 1995-01 to 2025-11.
+  All candidates together made 10.4%, random picks 10.4% and QQQ 14.9%. Skill t -0.07 against the registered 3.0.
+- The choice period (1974-1994) had shown 30.0% against 17.8%, t 5.72. A large edge before 1995 says nothing about later
+  years. The monthly rank correlation fell from 0.087 to 0.03-0.04, step by step, in small and large companies alike.
+- What is left is avoiding bad stocks. The best fifth beats the average by 0.04-0.15 points a month since 2005, less than
+  the cost of trading. Fewer names did worse: 40, 20 and 10 stocks made 10.7%, 10.0% and 7.3%.
+- Before testing another signal on smaller companies, compare the candidates themselves with QQQ. Since 2010-07 they
+  trail it by 8.5 points a year, more than any known signal adds. Insider buying was dropped for this reason, unrun.
+- Do not register further stock rules built from published numeric signals on past data, whatever the size of company.
