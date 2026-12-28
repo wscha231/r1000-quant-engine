@@ -203,7 +203,7 @@ jobs:
           ALPACA_API_SECRET: ${{ secrets.ALPACA_API_SECRET }}
         run: |
           set -uo pipefail
-          python data_system/collectors/yahoo_prices.py --refresh-days "$REFRESH_DAYS" ${LATEST:+--fill-through "$LATEST"} \
+          python data_system/collectors/yahoo_prices.py --paper-ledger "$PAPER_DIR" --refresh-days "$REFRESH_DAYS" ${LATEST:+--fill-through "$LATEST"} \
             || echo "::warning::some tickers kept their stored history (see log); paper.py checks coverage"
 
       - name: Verify tickers and sectors (weekly)

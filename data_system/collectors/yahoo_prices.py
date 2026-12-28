@@ -139,6 +139,16 @@ def replacement_problem(old: pd.DataFrame, new: pd.DataFrame | None) -> str:
     return ""
 
 
+def refresh_symbols(ledger: Path | None, now: pd.Timestamp) -> tuple[list[str], set[str]]:
+    names = set(universe())
+    extra: set[str] = set()
+    if ledger is not None:
+        sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "research" / "clean_v2"))
+        from paper import reviewed_child_quotes
+        extra = reviewed_child_quotes(ledger, now) - names
+    return sorted(names | extra), extra
+
+
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--start", default="2018-12-01")
@@ -147,10 +157,12 @@ def main() -> int:
     ap.add_argument("--new-only", action="store_true", help="only fetch tickers not stored yet")
     ap.add_argument("--fill-through", type=pd.Timestamp,
                     help="completed session: closes Yahoo still leaves blank up to it come from Alpaca")
+    ap.add_argument("--paper-ledger", type=Path,
+                    help="also refresh eligible reviewed children for Paper valuation")
     args = ap.parse_args()
     PRICES.mkdir(parents=True, exist_ok=True)
     end = (date.today() + timedelta(days=1)).isoformat()
-    tickers = universe()
+    tickers, extra = refresh_symbols(args.paper_ledger, pd.Timestamp.now(tz="UTC"))
     fresh = [t for t in tickers if not (PRICES / f"{t}.parquet").exists()]
     stale = [t for t in tickers if t not in fresh]
     got = download(fresh, args.start, end)
@@ -167,18 +179,23 @@ def main() -> int:
                 got[t] = full
             continue
         got[t] = splice_tail(old, new)
-    lent = alpaca_closes.fill(got, args.fill_through) if args.fill_through is not None else None
+    # Keep valuation-only additions outside the existing fallback request scope.
+    regular = {t: df for t, df in got.items() if t not in extra}
+    lent = alpaca_closes.fill(regular, args.fill_through) if args.fill_through is not None else None
+    got.update(regular)
     for t, df in got.items():
         df.to_parquet(PRICES / f"{t}.parquet")
     stored = sorted(p.stem for p in PRICES.glob("*.parquet"))
     missing = sorted(set(tickers) - set(stored))
     record_status("yahoo_prices_private", tickers_requested=len(tickers), tickers_stored=len(stored),
-                  updated_now=len(got), missing_count=len(missing), missing_sample=missing[:50],
-                  refetch_rejected_count=len(rejected), refetch_rejected=dict(sorted(rejected.items())[:50]),
+                  updated_now=len(got), missing_count=len(missing), missing_sample=[t for t in missing if t not in extra][:50],
+                  refetch_rejected_count=len(rejected), refetch_rejected=dict(sorted((t, v) for t, v in rejected.items() if t not in extra)[:50]),
                   closes_from_alpaca=dict(lent or {}), storage="private (not in git)")
     print(f"requested={len(tickers)} stored={len(stored)} updated={len(got)} missing={len(missing)} "
           f"refetch_rejected={len(rejected)} closes_from_alpaca={dict(lent or {})}")
     for t, why in sorted(rejected.items()):
+        if t in extra:
+            continue
         print(f"  kept stored history for {t}: {why}", file=sys.stderr)
     return 1 if rejected else 0
 
