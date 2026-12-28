@@ -678,6 +678,30 @@ def held_or_picked(state_dir: Path) -> tuple[str, ...]:
     return tuple(sorted(names))
 
 
+def reviewed_child_quotes(state_dir: Path, now: pd.Timestamp) -> set[str]:
+    """Prices only: a reviewed entitlement does not make its child selectable."""
+    from paper_actions import PINS
+    if not PINS:
+        return set()
+    through = latest_completed_session(now)
+    if through is None:
+        raise Blocked("missing completed session for action quotes")
+    states = []
+    for account in ACCOUNTS:
+        path = state_dir / account / "state.json"
+        if path.exists():
+            states.append(json.loads(path.read_text(encoding="utf-8")))
+    if not states:
+        return set()
+    history, *_ = bt.load()
+    terms = read_terms(state_dir, history, CALENDAR, through)
+    # Keep a held child current after settlement. During catch-up the parent
+    # could be acquired before ex-date, even if it isn't held at restore time.
+    return {action.child for (day, _), action in terms.items()
+            if action.child and any(pd.Timestamp(st["last_session"]) < day
+                                    or action.child in st["shares"] for st in states)}
+
+
 def probe(now: pd.Timestamp) -> str:
     """Latest completed session according to SPY's daily bars (one small request)."""
     import yfinance as yf

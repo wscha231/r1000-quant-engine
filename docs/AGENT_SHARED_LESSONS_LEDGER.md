@@ -1,5 +1,11 @@
 # Agent Shared Lessons Ledger
 
+## 2026-12-28 — Keep reviewed distribution quotes current
+
+A distributed security outside the identifier files needs a price through
+settlement and throughout holding. Check the refresh input separately from
+the selection universe. Keep the fallback provider scope unchanged.
+
 ## 2026-12-28 — Reconcile the Paper and Parquet validation registrations
 
 After #953, both branches expected 251 entries for different inventories.

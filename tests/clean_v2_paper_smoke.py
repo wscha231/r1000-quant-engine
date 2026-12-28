@@ -615,6 +615,35 @@ def test_nyse_calendar_closes():
     assert cal.loc["2025-12-24"] == pd.Timestamp("2025-12-24 18:00", tz=UTC)   # early close
 
 
+def test_reviewed_child_price_refresh_without_selection():
+    from unittest.mock import patch
+    import paper_actions as pa
+    sys.path.insert(0, str(ROOT / "data_system" / "collectors"))
+    import yahoo_prices as prices
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        mk, days = _actions([100., 75., 80.])
+        _terms(root, mk)
+        digest = next(iter(mk.terms.values())).digest
+        state = root / next(iter(paper.ACCOUNTS)) / "state.json"
+        state.parent.mkdir()
+        now = pd.Timestamp("2025-03-04T23:00Z")
+        state.write_text(json.dumps({"shares": {"X": 4}, "last_session": "2025-03-03"}))
+        with patch.dict(pa.PINS, {("2025-03-04", "X"): digest}), patch.object(
+                bt, "load", return_value=(mk.h, None, None, None)), patch.object(
+                prices, "universe", return_value=["X"]):
+            assert paper.reviewed_child_quotes(root, now - pd.Timedelta(days=1)) == set()
+            assert prices.refresh_symbols(root, now) == (["X", "Y"], {"Y"})
+            assert prices.refresh_symbols(None, now) == (["X"], set())
+            assert set(mk.h.ticker) == {"X"}
+            state.write_text(json.dumps({"shares": {"Y": 4}, "last_session": "2025-03-04"}))
+            assert prices.refresh_symbols(root, now + pd.Timedelta(days=1))[1] == {"Y"}
+            state.write_text(json.dumps({"shares": {"Z": 4}, "last_session": "2025-03-04"}))
+            assert prices.refresh_symbols(root, now)[1] == set()
+            (root / "actions" / (digest + ".json")).write_bytes(b"{}")
+            _blocked(prices.refresh_symbols, root, now)
+
+
 TESTS = [v for k, v in sorted(globals().items()) if k.startswith("test_") and callable(v)]
 
 
