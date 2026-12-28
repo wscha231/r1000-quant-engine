@@ -29,11 +29,11 @@ import pandas as pd
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path[:0] = [p for p in (str(ROOT), str(ROOT / "tools")) if p not in sys.path]
-from tools.execution_cost_model import EXECUTION_COST_MODE_SPREAD_ADV_IMPACT, ExecutionCostConfig, liquidity_snapshot  # noqa: E402
+from tools.execution_cost_model import EXECUTION_COST_MODE_SPREAD_ADV_IMPACT, ExecutionCostConfig  # noqa: E402
 from tools.run_broker_ledger_replay import CASH_TICKERS, CashCarryConfig, calc_metrics, cash_valuation_dates, replay  # noqa: E402
 from tools.run_cagr_walkforward import yearly_window  # noqa: E402
 from tools.run_leader_lifecycle_audit import holding_period_stats  # noqa: E402
-from tools.run_pit_membership_audit import audit_membership_file  # noqa: E402
+from tools.run_pit_membership_audit import audit_membership_file, normalized_membership_rows, read_csv_rows  # noqa: E402
 from tools.run_run287_multiple_testing_gate import (  # noqa: E402
     CANONICAL_THRESHOLDS, cscv_pbo, deflated_sharpe, selected_trial, sharpe_vector, white_reality_check)
 from tools.run_weekly_evaluation import load_price_series, px_cache_name  # noqa: E402
@@ -266,6 +266,27 @@ def purchases(plan: list) -> list:
     return out
 
 
+def additions(plan: list, w: World) -> list:
+    """Every purchase of a plan: new names, and names raised by more than 0.1 point above what they had grown to."""
+    held, since, out = {}, 0, []
+    dates = {i for i, _ in plan}
+    for i, x in settle(plan, w, len(w.days) - 1):
+        col = [w.col[c] for c in held]
+        moved = np.nan_to_num(w.filled[i, col] / w.filled[since, col], nan=1.0) if since <= i else np.ones(len(col))
+        grown = dict(zip(held, moved * np.array(list(held.values()))))
+        total = 1 - sum(held.values()) + sum(grown.values())
+        if i in dates:                                   # the other entries only pay out a name that ended
+            out += [(i, c) for c, v in x.items() if c not in held or v > grown[c] / total + 1e-3]
+        held, since = x, i + 1
+    return out
+
+
+def record(w: World, a: pd.Timestamp, b: pd.Timestamp) -> int:
+    """Sessions of the shortest account of a period, counted from its first purchase and not from the calendar."""
+    found = [inside(p, w, a, b) for p in w.plans.values()]
+    return min((end - p[0][0] if p else 0) for p, end in found)
+
+
 def positions(plan: list, end: int) -> list:
     """(name, session of the buy signal, session of the sell signal or the end)."""
     held, out = {}, []
@@ -318,6 +339,20 @@ def observed(cache: str, code: str) -> frozenset:
 def path(days, equity) -> dict:
     m = calc_metrics(pd.DataFrame({"date": days, "equity_usd": equity, "fill_mode": "next_close"}), pd.DataFrame(), 1.0)
     return {"cagr": m["cagr"], "max_drawdown": m["max_dd"], "sharpe": m["sharpe"]}
+
+
+def benchmark_cagr(market: dict, start: pd.Timestamp) -> float:
+    """The benchmark bought on `start`: it pays for its purchase like the candidate does."""
+    z = market["days"] >= start
+    return path(market["days"][z], market["line"][z] / market["line"][z][0] * market["line"][0])["cagr"]
+
+
+def usual_volume(prices: pd.DataFrame, config: ExecutionCostConfig) -> pd.Series:
+    """liquidity_snapshot().adv20_usd for all days at once (a test compares the two); unknown where too few earlier days have volume."""
+    v = prices["dollar_volume"].where(np.isfinite(prices["dollar_volume"]) & (prices["dollar_volume"] > 0)).shift(1)
+    n = config.lookback_sessions
+    full, part = v.rolling(n).mean(), v.rolling(n + 1, min_periods=config.min_history_sessions).mean()
+    return full.where(v.rolling(n + 1).count() == n + 1, part)
 
 
 def run_book(job: dict) -> dict:
@@ -401,6 +436,37 @@ def small(plan: list, w: World, end: int) -> tuple[list, float]:
 
 
 # ---------------------------------------------------------------- 1. data
+def listed_members(w: World, source: Path) -> tuple[int, int]:
+    """Lists without a membership record of the last days before them, and names on a list that the record does not have."""
+    m = pd.DataFrame(normalized_membership_rows(read_csv_rows(source)[1]))
+    m["date"] = pd.to_datetime(m.rebalance_date, errors="coerce")
+    by_date = {d: z for d, z in m.dropna(subset=["date"]).groupby("date")}
+    known_dates, dates, names = pd.DatetimeIndex(sorted(by_date)), 0, 0
+    for d, z in w.pool.groupby("date"):
+        j = known_dates.searchsorted(d, side="right") - 1
+        if j < 0 or (d - known_dates[j]).days > w.rules["max_pool_age_days"]:
+            dates += 1
+            continue
+        x = by_date[known_dates[j]]
+        members = set(x.ticker[(x.membership_end_date == "") | (x.membership_end_date >= str(d.date()))])
+        names += int((~z.key.str.upper().isin(members)).sum())
+    return dates, names
+
+
+def ended_per_year(w: World) -> list:
+    """Share of the list that ended, for every twelve months and for the last twelve."""
+    a, b, step = w.pool.date.min(), w.pool.date.max(), pd.Timedelta(days=365)
+    starts = [a + n * step for n in range(max(1, (b - a) // step))]
+    if b - a > step and starts[-1] + step < b:
+        starts.append(b - step)
+    sizes, ends = w.pool.groupby("date").size(), pd.Series([w.events[k][0] for k in set(w.pool.key) if k in w.events], dtype="datetime64[ns]")
+    out = []
+    for x in starts:
+        stop = min(x + step, b)
+        out.append(float(ends.between(x, stop, inclusive="both" if stop == b else "left").sum() / sizes[(sizes.index >= x) & (sizes.index <= stop)].mean() / max((stop - x) / step, 1e-9)))
+    return out
+
+
 def data_stage(w: World) -> dict:
     r, pool, out = w.rules, w.pool, {}
     late_rows = int((~(known(pool.public_at) <= close_of(pool.date))).sum())
@@ -409,24 +475,27 @@ def data_stage(w: World) -> dict:
         with tempfile.TemporaryDirectory() as t:
             source = w.folder / "membership.csv"
             ok = audit_membership_file(source, Path(t))["audit"]["pit_evidence_eligible"] if source.is_file() else None
-        out["index_membership"] = check(ok)
+        dates, names = listed_members(w, source) if ok else (0, 0)
+        out["index_membership"] = check((None if dates else names == 0) if ok else ok, lists_without_recent_members=dates, names_that_were_not_members=names)
 
-    unlisted = sum(1 for p in w.plans.values() for i, c in purchases(p) if (q := w.pool_at(i)) is None or c not in q.index)
+    unlisted = sum(1 for p in w.plans.values() for i, c in additions(p, w) if (q := w.pool_at(i)) is None or c not in q.index)
     out["bought_from_the_list"] = check(unlisted == 0, purchases_outside=unlisted)
-    cuts, wrong = sorted((w.folder / "cuts").glob("*.csv")), 0
-    for f in cuts:
+    wrong, left = 0, set()
+    for f in sorted((w.folder / "cuts").glob("*.csv")):
         until = pd.Timestamp(f.stem)
+        before, after = w.books.date[w.books.date <= until], (w.books.date > until).any() and (pool.date > until).any()
+        if not len(before) or not after:                                   # nothing was removed, so nothing was tested
+            continue
+        left.add(before.max())
         again = table(f, ("calendar", "date", "key", "weight"), ("weight",))
         a, b = (x[x.date <= until].set_index(["calendar", "date", "key"]).weight for x in (w.books, again))
         both = pd.concat([a, b], axis=1).fillna(0.0)                       # not in a book = 0% of it
         wrong += int((both.iloc[:, 0] - both.iloc[:, 1]).abs().max() > 1e-6) if len(a) and len(b) else 1
-    out["same_books_without_later_data"] = check(None if len(cuts) < r["min_cuts"] else wrong == 0, cuts=len(cuts), different=wrong)
+    out["same_books_without_later_data"] = check(False if wrong else None if len(left) < r["min_cuts"] else True, cuts=len(left), different=wrong)
 
-    sizes, years = pool.groupby("date").size(), max((pool.date.max() - pool.date.min()).days / 365.25, 1e-9)
-    ended = sum(1 for k in set(pool.key) if k in w.events and pool.date.min() <= w.events[k][0] <= pool.date.max())
-    rate = ended / (sizes.mean() * years)
+    sizes, ended = pool.groupby("date").size(), ended_per_year(w)
     out["pool_size"] = check(sizes.min() >= r["min_pool"], smallest=int(sizes.min()))
-    out["names_that_ended_are_included"] = check(rate >= r["min_ended_per_year"], ended=ended, share_per_year=round(rate, 4))
+    out["names_that_ended_are_included"] = check(min(ended) >= r["min_ended_per_year"], lowest_year=round(min(ended), 4), years=[round(x, 4) for x in ended])
     out["final_payment_known"] = check(None if w.without_event else w.wrong_event == 0, prices_stop_without_an_event=w.without_event, event_on_another_day=w.wrong_event)
 
     n = np.zeros(3, dtype=int)
@@ -447,7 +516,7 @@ def data_stage(w: World) -> dict:
 # ---------------------------------------------------------------- 2.-4. accounts of one period
 def overfitting(w: World, main: dict, bench: dict) -> tuple[dict, dict]:
     """Every rule that was tried on these years, beside the candidate. Nothing is imputed."""
-    r, days = w.rules, main["days"][1:]
+    days = main["days"][1:]
     both = pd.DataFrame({"own": pd.Series(main["line"], main["days"]), "market": pd.Series(bench["line"], bench["days"])}).loc[main["days"]]
     need(both.notna().all().all(), "the benchmark has no price on some days")
     own, market = both.pct_change().iloc[1:].to_numpy().T
@@ -462,7 +531,16 @@ def overfitting(w: World, main: dict, bench: dict) -> tuple[dict, dict]:
     if len(ids) != w.trials_declared or len(days) < CANONICAL_THRESHOLDS["minimum_synchronous_observations"]:
         return check(None, why="the daily returns of some trials are missing or the period is short", declared=w.trials_declared, found=len(ids)), check(None)
     excess = X - market[:, None]
-    white = white_reality_check(excess, ids)
+    if excess.std(axis=0).min() < 1e-12:
+        return check(None, why="a trial is the same as the benchmark; its test is undefined"), check(None)
+    try:
+        return tests_of_trials(w, X, market, excess, ids, days)
+    except ValueError as e:                                  # the shared statistics refuse a stretch without any variation
+        return check(None, why=f"a statistical test is undefined: {e}"), check(None)
+
+
+def tests_of_trials(w: World, X: np.ndarray, market: np.ndarray, excess: np.ndarray, ids: list, days) -> tuple[dict, dict]:
+    r, white = w.rules, white_reality_check(excess, ids)
     tests = {"trials": len(ids), "white_p": max(x["p_value"] for x in white["results"])}
     ok = white["passed"]
     if len(ids) > 1:
@@ -530,13 +608,11 @@ def liquidity(w: World, run: Runner, plan: list, end: int, main: dict) -> tuple[
     if "blocked" in usual or not (usual["summary"] or {}).get("coverage_complete"):
         return check(None, why="high, low or volume is missing for some orders"), {}
     config, slow = ExecutionCostConfig(mode=EXECUTION_COST_MODE_SPREAD_ADV_IMPACT), []
-    h = main["holdings"][main["holdings"].date.isin({day(w, i + 1) for i, _ in plan})]
-    prices = {c: load_price_series(Path(run.cache), c, include_liquidity=True) for c in h.ticker.unique()}
-    for d, c, v in zip(h.date, h.ticker, h.market_value_usd):
-        s = liquidity_snapshot(prices[c], d, config)
-        if s.status != "complete":
-            return check(None, why="the dollar volume of a held name is missing"), {}
-        slow.append(v / (r["exit_share"] * s.adv20_usd))
+    for c, z in main["holdings"].groupby("ticker"):                                # every day it is held, not only after a trade
+        volume = usual_volume(load_price_series(Path(run.cache), c, include_liquidity=True), config).reindex(pd.to_datetime(z.date))
+        slow += list(z.market_value_usd.to_numpy() / (r["exit_share"] * volume.to_numpy()))
+    if not np.isfinite(slow).all():
+        return check(None, why="the dollar volume of a held name is missing"), {}
     s = usual["summary"]
     report = {"capital_usd": w.capital, "cagr_with_spread_and_impact": usual["cagr"], "mean_cost_bps": s["gross_weighted_total_cost_bps"],
               "largest_order_of_daily_volume": s["max_participation_rate"], "p95_order_of_daily_volume": s["p95_participation_rate"],
@@ -561,8 +637,7 @@ def period(w: World, run: Runner, a: pd.Timestamp, b: pd.Timestamp, kind: str) -
     need(all(x["stale_days"] == 0 for x in done.values()), "a held price is missing on some days")
 
     def ahead(x: dict, start: int) -> float:
-        z = market["days"] >= w.days[min(start + 1, end)]
-        return x["cagr"] - path(market["days"][z], market["line"][z] / market["line"][z][0])["cagr"]
+        return x["cagr"] - benchmark_cagr(market, w.days[min(start + 1, end)])
 
     leads = {k: ahead(done["base", k], p[0][0]) for k, (p, _) in plans.items()}
     middle = sorted(leads, key=leads.get)[(len(leads) - 1) // 2]       # nobody picks the lucky calendar: the rest is judged on the middle one
@@ -579,7 +654,7 @@ def period(w: World, run: Runner, a: pd.Timestamp, b: pd.Timestamp, kind: str) -
     checks, report = {}, {}
     lead, unusable = leads[middle], 1 - len(draws) / r["draws"]
     checks["calendars"] = check(None if len(plans) < r["min_calendars"] else True, count=len(plans))
-    checks["ahead_of_benchmark"] = check(lead >= (0.0 if kind == "forward" else r["min_lead"]), cagr=main["cagr"], benchmark=market["cagr"], lead=lead, leads=sorted(leads.values()))
+    checks["ahead_of_benchmark"] = check(lead >= (0.0 if kind == "forward" else r["min_lead"]), cagr=main["cagr"], benchmark=main["cagr"] - lead, lead=lead, leads=sorted(leads.values()))
     share = beaten(main["cagr"], [x["cagr"] for x in draws])
     checks["ahead_of_random"] = check(None if unusable > r["max_unusable_draws"] else share >= (r["forward_beaten"] if kind == "forward" else r["min_beaten"]),
                                       beaten=share, random_median=float(np.median([x["cagr"] for x in draws])) if draws else None, draws=len(draws),
@@ -590,7 +665,7 @@ def period(w: World, run: Runner, a: pd.Timestamp, b: pd.Timestamp, kind: str) -
     checks["can_be_sold"], report["liquidity"] = liquidity(w, run, plan, end, main)
     if kind == "seen":
         checks["overfitting"], checks["walk_forward"] = overfitting(w, main, market)
-    report["without_best_names"] = {"gate": False, **{n: {"cagr": main["without"][n], "lead": main["without"][n] - market["cagr"],
+    report["without_best_names"] = {"gate": False, **{n: {"cagr": main["without"][n], "lead": main["without"][n] - main["cagr"] + lead,
                                     "random_beaten": beaten(main["without"][n], [x["without"][n] for x in draws])} for n in r["remove"]}}
     report["volume_line"] = {"gate": False, "line_usd": r["volume_line"], "purchases_below": small_share, "gain_from_below": main["gain_small"],
                              "cagr_without": main["without_small"], "random_beaten_without": beaten(main["without_small"], [x["without_small"] for x in draws])}
@@ -640,7 +715,7 @@ def evaluate(folder: Path, looks: Path | None = None, workers: int = 3, rules: d
                 step = "independent"
                 need(w.unseen is not None, "no unseen period is left; wait for the forward record")
                 (a, b), _ = w.unseen
-                need(len(w.days[(w.days >= a) & (w.days <= b)]) >= rules["min_unseen_sessions"], "the unseen period is short")
+                need(record(w, a, b) >= rules["min_unseen_sessions"], "the accounts of the unseen period are short")
                 why = first_look(w, looks or folder.parent / "looks.jsonl")
                 need(why is None, why or "")
                 checks, report = period(w, run, a, b, "unseen")
@@ -649,7 +724,7 @@ def evaluate(folder: Path, looks: Path | None = None, workers: int = 3, rules: d
                     return out
                 step = "forward"
                 need(w.forward is not None and w.registered < close_of(pd.Series([w.forward]))[0], "no forward period after the registration")
-                sessions = int((w.days > w.forward).sum())
+                sessions = record(w, w.forward, w.through)
                 if sessions < rules["min_forward_sessions"]:
                     grades[step].update(status="WAITING", sessions=sessions, needed=rules["min_forward_sessions"])
                     return out

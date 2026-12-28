@@ -9,6 +9,7 @@ import tempfile
 import unittest
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+from unittest import mock
 
 import numpy as np
 import pandas as pd
@@ -16,15 +17,16 @@ import pandas as pd
 ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT), str(ROOT / "research" / "qqq_core")]
 import selection_gate as g  # noqa: E402
+from tools.execution_cost_model import liquidity_snapshot  # noqa: E402
 from tools.run_broker_ledger_replay import cash_valuation_dates  # noqa: E402
 from tools.run_weekly_evaluation import px_cache_name  # noqa: E402
 
 DAYS = pd.DatetimeIndex(cash_valuation_dates(pd.Timestamp("2019-01-02"), pd.Timestamp("2022-08-31")))
 SEEN, UNSEEN, FORWARD = (30, 545), (545, 805), 805
 STEP, SHIFTS = 21, {"a": 30, "b": 35, "c": 40}       # prices start before the first trade
-FAST = {"draws": 10, "min_pool": 30, "min_train": 250, "test": 100, "min_unseen_sessions": 250, "min_forward_sessions": 100}
+FAST = {"draws": 10, "min_pool": 30, "min_train": 250, "test": 100, "min_unseen_sessions": 230, "min_forward_sessions": 90}
 GOOD, NAMES = 8, 48
-ENDS = {"N10": 200, "N20": 640}                # these two are bought by another company
+ENDS = {"N10": 200, "N15": 420, "N20": 640, "N25": 860}                # bought by another company, one in every year
 
 
 def iso(i: int) -> str:
@@ -180,6 +182,55 @@ class Gate(unittest.TestCase):
         got = self.grade(f)["checks"]["prices_present"]
         self.assertEqual((got["ok"], got["own_missing_days"] > 0), (None, True))
 
+    def test_every_year_needs_names_that_ended(self) -> None:
+        f = self.copy("one_year")
+        self.edit(f, "pool.csv", lambda x: x[x.key != "N15"])               # the other three years still have theirs
+        got = self.grade(f)["checks"]["names_that_ended_are_included"]
+        self.assertEqual((got["ok"], got["lowest_year"]), (False, 0.0))
+
+    def test_buying_more_of_a_name_that_left_the_list(self) -> None:
+        w = g.World(self.root / "skill", {**g.RULES, **FAST})
+        a, first, second = w.code["N40"], *w.pool_days[:2]
+        w.pools[second] = w.pools[second].drop(a)
+        drift = w.filled[second, w.col[a]] / w.filled[first + 1, w.col[a]]
+        for weight, ok in ((1.0, False), (0.1 * drift / (0.9 + 0.1 * drift), True), (0.05, True)):       # more, untouched, less
+            w.plans = {"a": [(int(first), {a: 0.1}), (int(second), {a: weight})]}
+            self.assertIs(g.data_stage(w)["bought_from_the_list"]["ok"], ok, weight)
+
+    def test_membership_has_to_cover_the_names_and_dates_of_the_list(self) -> None:
+        f = self.copy("members")
+        c = json.loads((f / "case.json").read_text())
+        (f / "case.json").write_text(json.dumps({**c, "universe": "membership"}))
+        pool = pd.read_csv(f / "pool.csv", dtype=str)
+        more = pd.DataFrame([(d, f"X{i:03d}") for d in pool.date.unique() for i in range(400)], columns=["date", "key"])
+        m = pd.concat([pool[["date", "key"]], more]).rename(columns={"date": "rebalance_date", "key": "ticker"})
+        m = m.assign(membership_source="historical_membership_file", membership_available_from="2018-12-31", universe_label="historical_membership_file",
+                     official_r1000_membership_proven="false", proxy_universe_flag="false", survivorship_status="clean", delisted_coverage_status="clean",
+                     ticker_change_coverage_status="clean", membership_pit_status="clean", source_provenance_status="reviewed")
+        got = {}
+        for name, x in {"all": m, "other names": m[m.ticker != "N30"], "other dates": m[m.rebalance_date <= iso(300)]}.items():
+            x.to_csv(f / "membership.csv", index=False)
+            got[name] = self.grade(f)["checks"]["index_membership"]["ok"]
+        self.assertEqual(got, {"all": True, "other names": False, "other dates": None})
+
+    def test_a_cut_that_removes_nothing_is_no_test(self) -> None:
+        f = self.copy("late_cuts")
+        for i, d in ((300, "2030-01-02"), (700, "2030-02-01")):
+            (f / "cuts" / f"{iso(i)}.csv").unlink()
+            shutil.copyfile(f / "books.csv", f / "cuts" / f"{d}.csv")
+        got = self.grade(f)["checks"]["same_books_without_later_data"]
+        self.assertEqual((got["ok"], got["cuts"]), (None, 0))
+
+    def test_an_account_that_starts_late_is_a_short_record(self) -> None:
+        f = self.copy("short")
+        self.edit(f, "books.csv", lambda x: x[~((x.date >= iso(545)) & (x.date < iso(780))) & ~((x.date >= iso(805)) & (x.date < iso(890)))])
+        looks = self.root / "short.jsonl"
+        with mock.patch.object(g, "data_stage", return_value={}), mock.patch.object(g, "period", return_value=({}, {})):
+            got = g.evaluate(f, looks, workers=1, rules=FAST)["grades"]
+            self.assertEqual((got["economic"]["status"], got["independent"]["status"], looks.exists()), ("PASS", "BLOCKED", False))
+            got = g.evaluate(f, looks, workers=1, rules={**FAST, "min_unseen_sessions": 5})["grades"]
+            self.assertEqual((got["independent"]["status"], got["forward"]["status"]), ("PASS", "WAITING"))
+
     # ---- accounts
     def test_a_missing_day_is_left_out_not_zero(self) -> None:
         f = self.copy("stale")
@@ -238,7 +289,14 @@ class Gate(unittest.TestCase):
     def test_the_middle_calendar_is_judged_not_the_lucky_one(self) -> None:
         c = self.good["grades"]["economic"]["checks"]["ahead_of_benchmark"]
         self.assertEqual((len(set(c["leads"])), c["lead"]), (3, c["leads"][1]))
-        self.assertAlmostEqual(c["cagr"] - c["benchmark"], c["lead"], delta=0.02)         # the calendars start a few days apart
+        self.assertAlmostEqual(c["cagr"] - c["benchmark"], c["lead"], places=12)           # both over the same days
+
+    def test_the_benchmark_pays_for_its_purchase_too(self) -> None:
+        flat = {"days": DAYS[:300], "line": np.full(300, 0.9975)}               # bought once at 25bp, the price never moves
+        own = g.path(flat["days"], flat["line"])["cagr"]
+        self.assertLess(own, 0)
+        self.assertAlmostEqual(g.benchmark_cagr(flat, DAYS[0]), own, places=12)
+        self.assertAlmostEqual(g.benchmark_cagr(flat, DAYS[40]), g.path(DAYS[40:300], flat["line"][40:])["cagr"], places=12)
 
     def test_untold_trials_block(self) -> None:
         w = g.World(self.root / "skill", {**g.RULES, **FAST})
@@ -252,6 +310,46 @@ class Gate(unittest.TestCase):
         x = self.good["grades"]["economic"]["checks"]["can_be_sold"]
         self.assertTrue(x["ok"] and x["days_to_sell_longest"] < 1 and x["largest_order_of_daily_volume"] > 0)
         self.assertLess(x["cagr_at_10x_capital"], x["cagr_with_spread_and_impact"])
+
+    def test_volume_that_dries_up_while_a_name_is_held(self) -> None:
+        f = self.copy("dry")
+        self.price(f, "N40", lambda x: x.assign(Volume=x.Volume.where(x.index < DAYS[80], 100.0)))
+        got = {}
+        for name, folder in (("wet", self.root / "skill"), ("dry", f)):
+            w = g.World(folder, {**g.RULES, **FAST})
+            plan = [(60, {w.code["N40"]: 1.0})]
+            with tempfile.TemporaryDirectory() as t:
+                run = g.Runner(w, Path(t), 1)
+                got[name] = g.liquidity(w, run, plan, 150, run.run([run.job(plan, 150, 25.0, full=True)])[0])[0]
+                run.pool.shutdown()
+        self.assertEqual((got["wet"]["ok"], got["dry"]["ok"]), (True, False))
+
+    def test_the_usual_volume_is_the_one_of_the_cost_model(self) -> None:
+        config, days = g.ExecutionCostConfig(mode=g.EXECUTION_COST_MODE_SPREAD_ADV_IMPACT), DAYS[:120]
+        close, rng = pd.Series(np.linspace(20, 30, 120), days), np.random.default_rng(2)
+        x = pd.DataFrame({"close": close, "high": close * 1.01, "low": close * 0.99, "volume": rng.uniform(1e5, 1e6, 120)})
+        x.loc[days[[50, 51, 70]], "volume"] = 0.0
+        x["dollar_volume"] = x.close * x.volume
+        fast, seen = g.usual_volume(x, config), 0
+        for d in days[1:]:
+            s = liquidity_snapshot(x, d, config)
+            if s.status == "complete":
+                seen += 1
+                self.assertAlmostEqual(fast[d] / s.adv20_usd, 1.0, places=9)
+        self.assertGreater(seen, 100)
+        self.assertTrue(fast.iloc[:12].isna().all())
+
+    def test_a_trial_equal_to_the_benchmark_blocks_instead_of_crashing(self) -> None:
+        f, days = self.copy("control"), DAYS[:520]
+        own = np.cumprod(np.r_[1.0, 1 + np.random.default_rng(6).normal(0.0008, 0.01, 519)])
+        moving = np.cumprod(np.r_[1.0, 1 + np.random.default_rng(5).normal(0.0004, 0.01, 519)])
+        half = np.r_[np.ones(260), moving[1:261]]
+        for line, same in ((moving, moving), (np.ones(520), np.ones(520)), (np.ones(520), half)):           # equal, equal without rounding, equal for a while
+            ret = pd.Series(same, days).pct_change().fillna(0.0)
+            self.edit(f, "trials.csv", lambda x: x.assign(ret=[repr(float(ret.get(pd.Timestamp(d), 0.0))) if k == "t0" else r for d, k, r in zip(x.date, x.trial, x.ret)]))
+            a, b = g.overfitting(g.World(f, {**g.RULES, **FAST}), {"days": days, "line": own}, {"days": days, "line": line})
+            self.assertEqual((a["ok"], b["ok"]), (None, None))
+            self.assertIn("undefined", a["why"])
 
     def test_output_is_never_replaced(self) -> None:
         out = self.root / "kept.json"

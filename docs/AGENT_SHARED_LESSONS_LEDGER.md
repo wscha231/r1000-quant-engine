@@ -13961,6 +13961,18 @@ for this combination, so it was run once after SMALLER_V1's rule against more te
 - A report in thousands and one with swapped columns look the same for stocks around $32. Check for thousands first.
 - Corrected files end in `_v2`. The first files stay in the vault and must not be used.
 
+## 2026-12-28 - A second slash in a Drive path sent daily results into whichever folder came first
+
+- `Free Data Daily Update` and `Free Historical Data Backfill` set `BASE="gdrive:<folder>/"` and wrote to `"$BASE/research_runs/..."`.
+  The upload step stayed green while its results went into unrelated folders (`paper_clean_v2` on 12-22, `paper_core` from 12-23).
+- Cause, read in rclone's Drive backend: an empty path part is looked up without a name filter, and a folder's empty export name
+  equals it, so the first folder in the listing matches. `gdrive:/x` is safe because outer slashes are trimmed; `folder//x` is not.
+- Write `"${BASE}path"` when the root ends with a slash. `tests/workflow_artifact_smoke.py` checks every workflow.
+- A folder found by name may be a stray. Research files were later uploaded into the stray `research_runs` in `paper_core`:
+  check the parent before writing, and look inside a stray before removing it.
+- `free_data_daily_update.yml` is pinned by hash for the managed A1 job (`code_pins` in its control, and `repeatable_producer_blobs`
+  in `reconcile_a1_managed_close.py`). Any edit to it, even in another job, needs new pins at the next A1 renewal.
+
 ## 2026-12-28 - A judge for selection rules must reuse the ledger and must refuse to guess (SELECTION_GATE_V1)
 
 - `research/qqq_core/selection_gate.py` checks a selection rule in five separate grades. Every account, the random ones too, runs
@@ -13977,14 +13989,15 @@ for this combination, so it was run once after SMALLER_V1's rule against more te
 - New information (estimate changes, industry shift, filings read by AI) has its own test for what it adds to the present score. It
   answers WAITING until the registered date and does not read the file before it.
 
-## 2026-12-28 - A second slash in a Drive path sent daily results into whichever folder came first
+## 2026-12-28 - The selection gate was merged before its automated review had finished
 
-- `Free Data Daily Update` and `Free Historical Data Backfill` set `BASE="gdrive:<folder>/"` and wrote to `"$BASE/research_runs/..."`.
-  The upload step stayed green while its results went into unrelated folders (`paper_clean_v2` on 12-22, `paper_core` from 12-23).
-- Cause, read in rclone's Drive backend: an empty path part is looked up without a name filter, and a folder's empty export name
-  equals it, so the first folder in the listing matches. `gdrive:/x` is safe because outer slashes are trimmed; `folder//x` is not.
-- Write `"${BASE}path"` when the root ends with a slash. `tests/workflow_artifact_smoke.py` checks every workflow.
-- A folder found by name may be a stray. Research files were later uploaded into the stray `research_runs` in `paper_core`:
-  check the parent before writing, and look inside a stray before removing it.
-- `free_data_daily_update.yml` is pinned by hash for the managed A1 job (`code_pins` in its control, and `repeatable_producer_blobs`
-  in `reconcile_a1_managed_close.py`). Any edit to it, even in another job, needs new pins at the next A1 renewal.
+- The automated review of PR #974 started when the draft was marked ready and ended seven minutes after the merge, with eight
+  correct findings. Required checks being green is not the end of a review: wait for the review of the exact head, then merge.
+- Five findings were places where the code was looser than its own registered document: ended names averaged over all years instead of
+  every year, only first purchases checked against the list, selling time looked at only after trades, record length counted from the
+  calendar instead of the accounts, and cut dates that removed nothing counted as tests. Read a gate against its document line by line.
+- A membership file can be clean and still say nothing about the names and dates being judged. Check coverage, not only quality.
+- Dividing a benchmark curve by its first value removes the cost of buying it, so the candidate pays a cost the benchmark does not.
+- A trial equal to the benchmark leaves differences of about 1e-17 instead of 0. The shared statistics then return a number that is
+  only rounding. Treat such a series as undefined before testing it.
+- No threshold changed. No rule had passed the gate before the correction.
