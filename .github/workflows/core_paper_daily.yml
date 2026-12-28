@@ -1,7 +1,7 @@
 name: Core Paper daily
 
-# Forward paper account that holds the approved target, QQQ 100%
-# (research/qqq_core/PAPER_CORE_V1.md), and the monthly report. Each run records
+# Forward paper account that holds QQQ 100%, which everything is compared with
+# (research/qqq_core/PAPER_CORE_V1.md), and the monthly report with the owner's target. Each run records
 # every completed session since the last one, so a late or failed run is
 # repaired by the next slot. The ledger and the report stay in Google Drive.
 # Logs carry counts and dates only.
@@ -380,9 +380,11 @@ jobs:
           rclone copyto "$STOCKS/ledger/summary.json" "$RUNNER_TEMP/stocks.json" || true
           rclone copyto "$STOCKS/LAST_RUN.json" "$RUNNER_TEMP/stocks_run.json" || true
           rclone lsf -R --files-only "$VAULT" > "$RUNNER_TEMP/vault.txt" || true
+          # The owner's share for the chosen stocks. Without it the target is unknown, so this step must fail, not fall back to QQQ.
+          rclone copyto "$CORE/approved_shares.json" "$RUNNER_TEMP/approved.json"
           python research/qqq_core/monthly_report.py --ledger "$LEDGER" --out "$RUNNER_TEMP/report" --mix "$MIX_LEDGER" --copy "$COPY_LEDGER" --ai "$AI_LEDGER" \
             --active "$ACTIVE_LEDGER" --guard "$GUARD_LEDGER" --ladder "$LADDER_LEDGER" --focus "$FOCUS_LEDGER" --chosen "$CHOSEN_LEDGER" \
-            --stocks "$RUNNER_TEMP/stocks.json" --stocks-run "$RUNNER_TEMP/stocks_run.json" --vault "$RUNNER_TEMP/vault.txt"
+            --approved "$RUNNER_TEMP/approved.json" --lists "$CHOSEN_INPUTS" --stocks "$RUNNER_TEMP/stocks.json" --stocks-run "$RUNNER_TEMP/stocks_run.json" --vault "$RUNNER_TEMP/vault.txt"
           # One document per month: written once, so notes added to it are never overwritten.
           asdoc=(--drive-import-formats html --drive-export-formats html)
           rclone mkdir "$CORE/reports"
