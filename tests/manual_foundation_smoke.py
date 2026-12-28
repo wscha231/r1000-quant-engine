@@ -9813,7 +9813,10 @@ class ManualTests(unittest.TestCase):
         programs.update({'tests/control_plane_agent_contract_smoke.py',
                          'tests/system_state_materializer_smoke.py',
                          'tests/manual_foundation_smoke.py', 'tools/run_pr_validation.py'})
-        self.assertEqual(len(registered_validation.DEFAULT_TESTS), 251)
+        self.assertEqual(len(registered_validation.DEFAULT_TESTS), 252)
+        self.assertEqual(registered_validation.DEFAULT_TESTS.count(
+            ('tests/clean_v2_paper_monitor_smoke.py', [])), 1)
+        self.assertIn('tools/clean_v2_paper_monitor.py', manual.A6_FIXED_PROOF_PROGRAMS)
         self.assertEqual(registered_validation.DEFAULT_TESTS.count(
             ('tests/parquet_exit_smoke.py', [])), 1)
         self.assertEqual(registered_validation.DEFAULT_TESTS.count(

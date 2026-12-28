@@ -1,5 +1,14 @@
 # Agent Shared Lessons Ledger
 
+## 2026-12-28 — Verify the committed Paper session even after a successful save
+
+Two scheduled attempts for NYSE 2026-12-22 saved unchanged ledgers with
+processed=0 on all three accounts. The next save advanced one day but was
+still behind the probe. Compare each account's last_session to the intended
+NYSE day, contiguous NAV rows, and durable state_history. A later nothing_new
+receipt cannot prove which run committed the session. Record the stored SPY
+date and the cross-section coverage separately when diagnosing a delayed bar.
+
 ## 2026-12-21 — A digest of joined files does not fix where each file ends
 
 Hashing 14 quarterly files as one byte stream accepts a row moved from one

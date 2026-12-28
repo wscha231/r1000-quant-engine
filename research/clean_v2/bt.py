@@ -57,6 +57,18 @@ def load():
     stocks = [c for c in A.columns if c not in ETFS]
     had = A[stocks].shift(1).notna(); has = A[stocks].notna() & had
     share = has.sum(axis=1) / had.sum(axis=1).replace(0, np.nan)
+    # Report only counts from the exact pre-trim panel used by Paper.
+    if location := os.environ.get("CLEAN_V2_COVERAGE"):
+        try:
+            counts = {str(day.date()): [int(both), int(prior)]
+                      for day, both, prior in zip(share.index[-31:], has.tail(31).sum(axis=1),
+                                                  had.tail(31).sum(axis=1))}
+            Path(location).write_text(json.dumps({
+                "stored_spy": str(spy_days[-1].date()) if len(spy_days) else None,
+                "rows": counts,
+            }), encoding="utf8")
+        except OSError:
+            print("::warning::Paper price diagnostics could not be saved")
     while len(share) and share.iloc[-1] < 0.95:
         share = share.iloc[:-1]
     A, C, V, P = A.loc[share.index], C.loc[share.index], V.loc[share.index], P.loc[share.index]
