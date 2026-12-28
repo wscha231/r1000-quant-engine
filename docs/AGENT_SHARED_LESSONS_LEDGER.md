@@ -13996,3 +13996,19 @@ for this combination, so it was run once after SMALLER_V1's rule against more te
   comparing the totals manager by manager found it. Compare quantities as well as ratios.
 - A report in thousands and one with swapped columns look the same for stocks around $32. Check for thousands first.
 - Corrected files end in `_v2`. The first files stay in the vault and must not be used.
+
+## 2026-12-28 - A judge for selection rules must reuse the ledger and must refuse to guess (SELECTION_GATE_V1)
+
+- `research/qqq_core/selection_gate.py` checks a selection rule in five separate grades. Every account, the random ones too, runs
+  through `tools/run_broker_ledger_replay.py`. The first draft had its own account calculation and was thrown away: two engines give
+  two answers, and nobody can say which one failed.
+- The first draft also carried the last price over missing days. That turns a missing price into a return of 0, makes an account look
+  calmer and hides delisted names. A missing price now blocks the verdict, and long runs of unchanged closes are treated as filled data.
+- The ledger marks a held name without a price at its last known price. Whoever reads its equity curve has to look for such days.
+- A price that stops without a documented final payment is not a delisting return of 0 or -100%. It is unknown and blocks.
+- Removing the best names is a stress test. Most concentrated accounts lose their lead that way, so the number only means something
+  beside random accounts that lose their own best names too.
+- `leader_capture_stats` in `tools/run_leader_lifecycle_audit.py` counts the labels WIN and GOOD_EXIT but not BIG_WIN, so the largest
+  gains are left out. Not used here and not changed here.
+- New information (estimate changes, industry shift, filings read by AI) has its own test for what it adds to the present score. It
+  answers WAITING until the registered date and does not read the file before it.
