@@ -1,5 +1,13 @@
 # Agent Shared Lessons Ledger
 
+## 2026-12-28 — A ZIP built twice in a test has two digests
+
+`ZipFile.writestr` with a plain name stores the current time in steps of two
+seconds. A fixture that rebuilt its ZIP and compared the SHA-256 failed only
+when the two builds fell in different steps, so one shard of an unrelated PR
+turned red. Pass a `ZipInfo`, whose date is fixed, when a digest is compared,
+and check a fix with a clock that moves on at every reading.
+
 ## 2026-12-28 — Include collector dependencies in the CI checkout
 
 A clean_v2 Paper test imported the price refresher locally while Tier 1
