@@ -382,9 +382,14 @@ jobs:
           rclone lsf -R --files-only "$VAULT" > "$RUNNER_TEMP/vault.txt" || true
           # The owner's share for the chosen stocks. Without it the target is unknown, so this step must fail, not fall back to QQQ.
           rclone copyto "$CORE/approved_shares.json" "$RUNNER_TEMP/approved.json"
+          # What earlier reports said: the next report compares its target with these, not with lists that came later.
+          mkdir -p "$RUNNER_TEMP/targets"
+          if grep -q '^targets/' "$RUNNER_TEMP/core_ls.txt"; then
+            rclone copy "$CORE/targets" "$RUNNER_TEMP/targets" --include 'target_*.json'
+          fi
           python research/qqq_core/monthly_report.py --ledger "$LEDGER" --out "$RUNNER_TEMP/report" --mix "$MIX_LEDGER" --copy "$COPY_LEDGER" --ai "$AI_LEDGER" \
             --active "$ACTIVE_LEDGER" --guard "$GUARD_LEDGER" --ladder "$LADDER_LEDGER" --focus "$FOCUS_LEDGER" --chosen "$CHOSEN_LEDGER" \
-            --approved "$RUNNER_TEMP/approved.json" --lists "$CHOSEN_INPUTS" --stocks "$RUNNER_TEMP/stocks.json" --stocks-run "$RUNNER_TEMP/stocks_run.json" --vault "$RUNNER_TEMP/vault.txt"
+            --approved "$RUNNER_TEMP/approved.json" --lists "$CHOSEN_INPUTS" --targets "$RUNNER_TEMP/targets" --stocks "$RUNNER_TEMP/stocks.json" --stocks-run "$RUNNER_TEMP/stocks_run.json" --vault "$RUNNER_TEMP/vault.txt"
           # One document per month: written once, so notes added to it are never overwritten.
           asdoc=(--drive-import-formats html --drive-export-formats html)
           rclone mkdir "$CORE/reports"
@@ -395,6 +400,8 @@ jobs:
             if grep -Fxq "$name" "$RUNNER_TEMP/reports.txt"; then
               echo "[report] already stored"
             else
+              month="${name%.html}"; month="${month##*_}"
+              rclone copyto "$RUNNER_TEMP/report/target_$month.json" "$CORE/targets/target_$month.json"
               rclone copyto "${asdoc[@]}" "$f" "$CORE/reports/$name"
               echo "[report] stored"
             fi

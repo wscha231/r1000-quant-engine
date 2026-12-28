@@ -1,5 +1,6 @@
 """Offline checks of the watched account of stocks chosen by reading. Run: python tests/chosen_paper_smoke.py"""
 import contextlib
+import hashlib
 import io
 import json
 import os
@@ -200,6 +201,11 @@ class Target(unittest.TestCase):
         self.lines = [json.dumps(y) + "\n" for y in x]
         store(self.dir / "lists", "2026-12-24", FULL, ("2026-12-27",))
         self.share([{"from": "2026-12-28", "chosen": 1.0}])
+        (self.dir / "targets").mkdir()
+        self.ledger(self.account())
+
+    def ledger(self, lines):
+        (self.dir / "chosen.jsonl").write_text("".join(json.dumps(x) + "\n" for x in lines))
 
     def share(self, rows):
         (self.dir / "approved.json").write_text(json.dumps(rows))
@@ -209,7 +215,9 @@ class Target(unittest.TestCase):
         out = Path(tempfile.mkdtemp(dir=self.dir))
         with contextlib.redirect_stdout(io.StringIO()) as said:
             code = report.main(["--ledger", str(self.dir / "qqq100.jsonl"), "--out", str(out), "--approved", str(self.dir / "approved.json"),
-                                "--lists", str(self.dir / "lists"), *more], now)
+                                "--lists", str(self.dir / "lists"), "--chosen", str(self.dir / "chosen.jsonl"), "--targets", str(self.dir / "targets"),
+                                *more], now)
+        self.kept = {p.name: p.read_text(encoding="utf-8") for p in out.glob("target_*.json")}
         self.assertNotRegex(said.getvalue(), r"\b[A-HX]\b")                # no name in the public log
         text = "".join(p.read_text(encoding="utf-8") for p in out.glob("*.html"))
         return code, text, said.getvalue()
@@ -225,6 +233,7 @@ class Target(unittest.TestCase):
     def test_a_part_of_the_money(self):
         self.share([{"from": "2026-12-28", "chosen": 0.3}])
         store(self.dir / "lists", "2026-12-24", dict(zip("ABCDEFG", paper.LADDER)), ("2026-12-27",))      # one empty place
+        self.ledger(self.account())
         text = self.report(2, at("2027-01-01", "00:10"))[1]
         self.assertIn("목표는 QQQ 70%, A 5.25%, B 5.25%, C 3.75%, D 3.75%, E 3.75%, F 3.75%, BIL 2.25%, G 2.25%입니다", text)
         self.assertIn(f"목표에서 {30 * paper.RULES['band']:.4g}%p 넘게", text)       # the account's band, on its part of the money
@@ -264,19 +273,47 @@ class Target(unittest.TestCase):
         self.assertIn("목표는 QQQ 100%입니다", self.report(2, now)[1])
 
     def test_the_account_is_shown_as_the_target_not_as_watched(self):
-        lines = [x | {"month_end": x["session"] == "2026-12-31"} for x in self.account()]
-        (self.dir / "chosen.jsonl").write_text("".join(json.dumps(x) + "\n" for x in lines))
-        text = self.report(2, at("2027-01-01", "00:10"), "--chosen", str(self.dir / "chosen.jsonl"))[1]
+        self.ledger([x | {"month_end": x["session"] == "2026-12-31"} for x in self.account()])
+        text = self.report(2, at("2027-01-01", "00:10"))[1]
         self.assertIn("목표를 따라가는 읽고 고른 8종목 계좌", text)
         self.assertIn("목표 비중의 100%가 이 목록을 따릅니다", text)
         self.assertEqual(text.count("읽고 고른 8종목 계좌"), 1)
         self.assertLess(text.index("목표를 따라가는"), text.index("비교용 QQQ 100% 계좌"))
 
-    @staticmethod
-    def account():
+    def test_a_used_list_that_was_changed_or_cannot_be_checked_stops_the_report(self):
+        now = at("2027-01-01", "00:10")
+        store(self.dir / "lists", "2026-12-24", dict(zip(reversed(NAMES), paper.LADDER)), ("2026-12-27",))      # still a valid list
+        self.assertEqual(self.report(2, now)[:2], (2, ""))
+        store(self.dir / "lists", "2026-12-24", FULL, ("2026-12-27",))
+        self.assertEqual(self.report(2, now)[0], 0)
+        (self.dir / "chosen.jsonl").unlink()                                      # the account that used the list is gone
+        self.assertEqual(self.report(2, now)[:2], (2, ""))
+        self.share([{"from": "2026-12-28", "chosen": 0}])                         # QQQ only: the lists do not matter
+        self.assertIn("목표는 QQQ 100%입니다", self.report(2, now)[1])
+
+    def test_last_month_is_what_its_report_said(self):
+        january = self.report(2, at("2027-01-01", "00:10"))[1]                    # written with the old list
+        self.assertIn("목표는 A 17.5%", january)
+        self.assertEqual(set(self.kept), {"target_2027-01.json"})
+        record = self.kept["target_2027-01.json"]
+        new = {t: w for t, w in FULL.items() if t != "H"} | {"X": 0.075}
+        store(self.dir / "lists", "2026-12-31", new, ("2027-01-02",))             # the list of the month came after the report
+        store(self.dir / "lists", "2027-01-29", new, ("2027-01-29", "18:00"))
+        text = self.report(3, at("2027-01-29"))[1]                                # no record: worked out again, and said so
+        self.assertIn("지난달 보고서의 목표 기록이 없어", text.split("결정할 일")[1])
+        (self.dir / "targets" / "target_2027-01.json").write_text(record, encoding="utf-8")
+        text = self.report(3, at("2027-01-29"))[1]
+        self.assertIn("바꿀 종목은 X, H입니다", text)
+        self.assertNotIn("목표 기록이 없어", text)
+        for bad in ("{", json.dumps({"month": "2027-02", "target": {"A": 1.0}}), json.dumps({"month": "2027-01", "target": {"A": 0.9}})):
+            (self.dir / "targets" / "target_2027-01.json").write_text(bad)
+            self.assertEqual(self.report(3, at("2027-01-29"))[:2], (2, ""), bad)
+
+    def account(self):
+        sha = hashlib.sha256((self.dir / "lists" / "chosen_2026-12-24.json").read_bytes()).hexdigest()
         held = {t: 100_000 * w for t, w in FULL.items()} | {"BIL": 0.0}
-        first = {"session": "2026-12-24", "holdings": {}, "cash": 100_000.0, "equity": 100_000.0, "qqq_index": 1.0, "decision": None}
-        buy = {"signal": "2026-12-24", "list": {"signal": "2026-12-24"}, "bought": sorted(FULL), "sold": []}
+        first = {"session": "2026-12-24", "rules": paper.RULES, "holdings": {}, "cash": 100_000.0, "equity": 100_000.0, "qqq_index": 1.0, "decision": None}
+        buy = {"signal": "2026-12-24", "list": {"signal": "2026-12-24", "sha256": sha}, "bought": sorted(FULL), "sold": []}
         return [first, first | {"session": "2026-12-28", "holdings": held, "cash": 0.0} | buy, first | {"session": "2026-12-31", "holdings": held, "cash": 0.0}]
 
 
@@ -293,6 +330,10 @@ class Workflow(unittest.TestCase):
         self.assertIn('--chosen "$CHOSEN_LEDGER"', steps["Store the monthly report as a Google document"])
         self.assertIn('--approved "$RUNNER_TEMP/approved.json" --lists "$CHOSEN_INPUTS"', steps["Store the monthly report as a Google document"])
         self.assertRegex(steps["Store the monthly report as a Google document"], r'rclone copyto "\$CORE/approved_shares.json" "\$RUNNER_TEMP/approved.json"\n')
+        stores = steps["Store the monthly report as a Google document"]             # the target is kept before its report, and read back next month
+        self.assertIn('--targets "$RUNNER_TEMP/targets"', stores)
+        self.assertLess(stores.index('"$CORE/targets/target_$month.json"'), stores.index('"$CORE/reports/$name"'))
+        self.assertLess(stores.index('rclone copy "$CORE/targets" "$RUNNER_TEMP/targets"'), stores.index("monthly_report.py"))
         self.assertIn("python tests/chosen_paper_smoke.py", steps["Check the engine on synthetic prices"])
         self.assertEqual(re.findall(r'rclone copy "([^"]*)" "\$CHOSEN_INPUTS"(.*)', steps[mine]),
                          [("$CORE/chosen", " --include 'chosen_*.json' --drive-use-created-date || exit 1")])

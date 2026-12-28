@@ -196,11 +196,11 @@ class Report(unittest.TestCase):
         d = Path(tempfile.mkdtemp())
         ledger, run = d / "qqq100.jsonl", ["--ledger", str(d / "qqq100.jsonl"), "--out", str(d / "report")]
         self.assertEqual(report.main(run), 0)            # the account has not opened yet
-        for last, files in (("2026-01-05", []), ("2026-02-04", ["월간보고서_2026-02.html"])):
+        for last, files in (("2026-01-05", []), ("2026-02-04", ["target_2026-02.json", "월간보고서_2026-02.html"])):
             ledger.unlink(missing_ok=True)
             core.append(ledger, daily(raw(), "2026-01-05", last))
             self.assertEqual(report.main(run), 0)
-            self.assertEqual([p.name for p in (d / "report").glob("*")], files)
+            self.assertEqual(sorted(p.name for p in (d / "report").glob("*")), files)
 
     def test_changes_and_stale_data_are_named(self):
         stocks = [{"account": "main", "genesis_signal_session": "2026-12-18", "return_since_start": -0.0024}]
@@ -218,7 +218,7 @@ class Workflow(unittest.TestCase):
         text = (ROOT / ".github" / "workflows" / "core_paper_daily.yml").read_text(encoding="utf-8")
         self.assertIn("github.ref == 'refs/heads/master'", text)
         targets = re.findall(r'rclone copyto (?:"\$\{asdoc\[@\]\}" )?"[^"]*" "([^"\s]*)', text)
-        self.assertEqual(len(targets), 32)
+        self.assertEqual(len(targets), 33)
         for t in targets:
             self.assertTrue(t.startswith(("$CORE/", "$RUNNER_TEMP/", "$LEDGER", "$MIX_LEDGER", "$COPY_LEDGER", "$AI_LEDGER", "$ACTIVE_LEDGER",
                                           "$GUARD_LEDGER", "$LADDER_LEDGER", "$FOCUS_LEDGER", "$CHOSEN_LEDGER")), t)
