@@ -1,9 +1,10 @@
 """One-page monthly report (Korean, HTML; the workflow stores it in Drive as a private Google document).
 
 The report is named after the month the target applies to: the decision made at the last close of December is
-the January report. It holds target weights, not orders. Run:
-    python research/qqq_core/monthly_report.py --ledger <qqq100.jsonl> --out <dir> \
-        [--mix <qld_gold_trend.jsonl>] [--copy <duquesne.jsonl>] [--ai <ai_picks.jsonl>] [--active <active.jsonl>] \
+the January report. It holds target weights, not orders. The QQQ account is what everything is compared with; the share of
+the money that follows the stocks chosen by reading comes from a private file of the owner (PAPER_CORE_V1.md). Run:
+    python research/qqq_core/monthly_report.py --ledger <qqq100.jsonl> --out <dir> [--approved <shares.json> --lists <folder>] \
+        [--chosen-stored] [--targets <earlier targets> --reports <names of the stored reports>] [--mix <qld_gold_trend.jsonl>] [--copy <duquesne.jsonl>] [--ai <ai_picks.jsonl>] [--active <active.jsonl>] \
         [--guard <guard.jsonl>] [--ladder <ladder.jsonl>] [--focus <focus.jsonl>] \
         [--chosen <chosen.jsonl>] [--stocks summary.json] [--stocks-run LAST_RUN.json] [--vault listing.txt]
 """
@@ -22,6 +23,11 @@ NAMES = {"main": "Main (20종목)", "concentrated": "Concentrated (8종목)", "c
 VAULT = {"estimates": ("이익 추정치", 9), "macro": ("거시·금리", 9), "prices": ("종목 가격 사본", 9),
          "sec_fails": ("SEC 결제 실패 파일", 48)}   # days a dataset may lag, as in data_system/vault.py
 STOCKS_DAYS = 5
+WAIT = pd.Timedelta("6h")        # after the last close of a month its new stock list may still come: the next run writes the report
+
+
+def weight(x: float) -> str:
+    return f"{x * 100:.4g}%"
 
 
 def pct(x: float | None) -> str:
@@ -66,6 +72,76 @@ def performance(lines: list[dict], name: str = "Paper 계좌") -> str:
             ["시작 이후", *(pct(f[k].iloc[-1] - 1) for k in f)], ["최대 낙폭", *(pct(dd[k]) for k in f)]]
     return (table(["", *(shown[k] for k in f)], rows)
             + f"<p>{lines[0]['session']}에 10만 달러로 시작했습니다. 비용은 사고팔 때마다 0.25%입니다.</p>")
+
+
+def approved(path: Path | None, day: str) -> float:
+    """The share of the money the owner gave the stocks chosen by reading, as of a day. The file is private: [{"from": day, "chosen": share}, ...]"""
+    from paper_core import Blocked
+    if path is None:
+        return 0.0
+    try:
+        x = [(str(date.fromisoformat(r["from"])), float(r["chosen"])) for r in json.loads(path.read_text(encoding="utf-8"))]
+    except (OSError, ValueError, KeyError, TypeError) as exc:
+        raise Blocked(f"the approved shares cannot be read: {type(exc).__name__}") from exc
+    if not x or [d for d, _ in x] != sorted({d for d, _ in x}) or not all(0 <= v <= 1 for _, v in x):
+        raise Blocked("the approved shares are not valid")
+    return next((v for d, v in reversed(x) if d <= day), 0.0)
+
+
+def with_stocks(rest: dict, share: float, lists: list[dict], day: str) -> tuple[dict, str]:
+    """The target of a month-end and the day of its stock list: the newest list up to that day gets `share`, the present target the rest."""
+    from paper_chosen import IDLE
+    from paper_core import Blocked
+    if not share:
+        return dict(rest), ""
+    used = [x for x in lists if x["signal"] <= day]
+    if not used:
+        raise Blocked("there is no stock list for the approved share")
+    w = used[-1]["weights"]
+    out = {t: share * v for t, v in w.items()} | {IDLE: round(share * (1 - sum(w.values())), 9)}      # an empty place is bills
+    for t, v in rest.items():
+        out[t] = out.get(t, 0.0) + (1 - share) * v
+    return {t: v for t, v in out.items() if v > 0}, used[-1]["signal"]
+
+
+def checked_lists(folder: Path | None, ledger: Path | None, stored: bool) -> list[dict]:
+    """The stock lists, once the account that follows them is stored and confirms that no list it used was changed or removed."""
+    import paper_chosen
+    from paper_active import in_use
+    from paper_core import Blocked, load
+    if not stored:
+        raise Blocked("the account that follows the stock lists was not stored in this run")
+    used = load(ledger, paper_chosen.RULES) if ledger else []
+    if not used or folder is None:
+        raise Blocked("the stock lists cannot be checked: the account that follows them has no ledger")
+    lists = paper_chosen.lists(folder)
+    in_use(used, lists)
+    return lists
+
+
+def report_name(month: str) -> str:
+    return f"월간보고서_{month}.html"
+
+
+def told(folder: Path | None, month: str, reports: Path | None) -> dict | None:
+    """The target that the report of a month gave the owner; None without a record of it.
+
+    The record is stored just before its report, so it counts only when that report is among the stored ones.
+    """
+    from paper_core import Blocked
+    path = folder / f"target_{month}.json" if folder else None
+    given = reports.read_text(encoding="utf-8").splitlines() if reports and reports.exists() else []
+    if path is None or not path.exists() or report_name(month) not in given:
+        return None
+    try:
+        x = json.loads(path.read_text(encoding="utf-8"))
+        target = {str(t): float(w) for t, w in x["target"].items()}
+        good = x["month"] == month and min(target.values()) > 0 and abs(sum(target.values()) - 1) < 1e-6
+    except (ValueError, KeyError, TypeError, AttributeError) as exc:
+        raise Blocked(f"last month's target cannot be read: {type(exc).__name__}") from exc
+    if not good:
+        raise Blocked("last month's target is not valid")
+    return target
 
 
 def mixed(lines: list[dict], signal: str) -> str:
@@ -196,14 +272,15 @@ def focused(lines: list[dict], signal: str) -> str:
     return listed(lines, signal, "8종목 이하와 현금", "과거 시험에서 불합격한 규칙이라 기록만 봅니다.")
 
 
-def chosen(lines: list[dict], signal: str) -> str:
-    return listed(lines, signal, "읽고 고른 8종목", "시험으로 검증한 규칙이 아니라 실적과 공시를 읽고 내린 판단이라 기록만 봅니다.")
+def chosen(lines: list[dict], signal: str, share: float = 0.0) -> str:
+    why = "시험으로 검증한 규칙이 아니라 실적과 공시를 읽고 내린 판단"
+    return listed(lines, signal, "읽고 고른 8종목", f"{why}입니다." if share else f"{why}이라 기록만 봅니다.", share)
 
 
-def listed(lines: list[dict], signal: str, title: str, why: str) -> str:
+def listed(lines: list[dict], signal: str, title: str, why: str, share: float = 0.0) -> str:
     """An account of at most eight stocks and bills, as of the same month-end as the report; empty before it opens."""
     from paper_focus import IDLE
-    lines, head = [x for x in lines if x["session"] <= signal], f"<h2>관찰만 하는 {title} 계좌</h2>"
+    lines, head = [x for x in lines if x["session"] <= signal], f"<h2>{'목표를 따라가는' if share else '관찰만 하는'} {title} 계좌</h2>"
     if not lines:
         return ""
     if lines[-1]["session"] != signal:
@@ -217,7 +294,8 @@ def listed(lines: list[dict], signal: str, title: str, why: str) -> str:
         f"{f'지금 비중은 {held}이고' if held else '지금 담은 종목은 없고'} 단기국채는 {now['holdings'][IDLE] / now['equity']:.0%}입니다.",
         f"{last['signal']} 종가로 만든 목록을 {last['session']} 종가에 반영했습니다. 산 종목은 {', '.join(last['bought']) or '없'}{'이' if last['bought'] else ''}고 "
         f"판 종목은 {', '.join(last['sold']) + '입니다' if last['sold'] else '없습니다'}.",
-        f"{why} 판정은 2029년 12월 마지막 거래일 뒤에 한 번 합니다.", "관찰용이라 목표 비중에는 넣지 않았습니다."))
+        f"{why} 판정은 2029년 12월 마지막 거래일 뒤에 한 번 합니다.",
+        f"목표 비중의 {weight(share)}가 이 목록을 따릅니다." if share else "관찰용이라 목표 비중에는 넣지 않았습니다."))
 
 
 def optional(show, path: Path | None, signal: str, title: str) -> str:
@@ -258,18 +336,21 @@ def focused_file(path: Path | None, signal: str) -> str:
     return optional(focused, path, signal, "8종목 이하와 현금")
 
 
-def chosen_file(path: Path | None, signal: str) -> str:
-    return optional(chosen, path, signal, "읽고 고른 8종목")
+def chosen_file(path: Path | None, signal: str, share: float = 0.0) -> str:
+    return optional(lambda lines, day: chosen(lines, day, share), path, signal, "읽고 고른 8종목")
 
 
 def build(month: str, target: dict, previous: dict, lines: list[dict], signal: str, stocks: list[dict] | None,
-          state: list[list[str]], decide: list[str] = (), copy: str = "") -> str:
-    names = sorted(set(target) | set(previous), key=lambda t: -target.get(t, 0))
-    rows = [[t, f"{previous.get(t, 0):.0%}", f"{target.get(t, 0):.0%}",
+          state: list[list[str]], decide: list[str] = (), copy: str = "", share: float = 0.0, listed_on: str = "", real: str = "") -> str:
+    names = sorted(set(target) | set(previous), key=lambda t: (-target.get(t, 0), t))
+    rows = [[t, weight(previous.get(t, 0)), weight(target.get(t, 0)),
              "그대로" if target.get(t, 0) == previous.get(t, 0) else
              "늘리기" if target.get(t, 0) > previous.get(t, 0) else "줄이기"] for t in names]
     changed = [r[0] for r in rows if r[3] != "그대로"]
-    goal = ", ".join(f"{t} {target[t]:.0%}" for t in names if target.get(t))
+    goal = ", ".join(f"{t} {weight(target[t])}" for t in names if target.get(t))
+    about = "" if not share else (
+        f"<p>돈의 {weight(share)}는 읽고 고른 종목이고, {escape(listed_on)} 종가로 만든 목록입니다. 시험을 통과한 규칙이 아니라 소유자가 정한 비중입니다. "
+        f"이미 담은 종목은 목표에서 {weight(share * 0.05)}p 넘게 벗어났을 때만 맞춥니다." + (" BIL은 만기가 짧은 미국 국채 펀드입니다." if target.get("BIL") else "") + "</p>")
     todo = [*decide, *(f"자료 확인: {r[0]} ({r[2]}, 마지막 {r[1]})" for r in state if r[2] != "정상")]
     y, m = month.split("-")
     seen = "" if not stocks else (
@@ -283,8 +364,8 @@ def build(month: str, target: dict, previous: dict, lines: list[dict], signal: s
         f"<p><b>목표는 {escape(goal)}입니다. "
         + (f"바꿀 종목은 {escape(', '.join(changed))}입니다." if changed else "이번 달에 바꿀 종목은 없습니다.") + "</b></p>",
         f"<p>{escape(signal)} 종가까지의 자료로 정했습니다. 주문은 직접 하시면 됩니다.</p>",
-        "<h2>목표 비중</h2>", table(["종목", "지난달", "이번 달", "할 일"], rows),
-        "<h2>성과</h2>", performance(lines), copy, seen,
+        "<h2>목표 비중</h2>", table(["종목", "지난달", "이번 달", "할 일"], rows), about, real,
+        "<h2>비교용 QQQ 100% 계좌</h2>" if share else "<h2>성과</h2>", performance(lines), copy, seen,
         "<h2>자료 상태</h2>", table(["자료", "마지막 날짜", "상태"], state),
         "<h2>결정할 일</h2>", "<ul>" + "".join(f"<li>{escape(t)}</li>" for t in todo) + "</ul>" if todo else "<p>없습니다.</p>",
         "</body></html>"])
@@ -305,9 +386,18 @@ def latest(lines: list[dict]) -> tuple[str, dict, dict, str] | None:
     return month_after(made[-1]["signal"]), made[-1]["target"], made[-2]["target"] if len(made) > 1 else {}, made[-1]["signal"]
 
 
-def main(argv: list[str] | None = None) -> int:
+def main(argv: list[str] | None = None, now: pd.Timestamp | None = None) -> int:
+    from paper_core import Blocked
+    try:
+        return run(argv, now if now is not None else pd.Timestamp.now(tz="UTC"))
+    except Blocked as exc:                       # a target that is not certain is not written down
+        print(f"::error::[report] BLOCKED {exc}")
+        return 2
+
+
+def run(argv: list[str] | None, now: pd.Timestamp) -> int:
+    import paper_core
     import scoreboard
-    from paper_core import load
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--ledger", type=Path, required=True)
     ap.add_argument("--out", type=Path, required=True)
@@ -319,26 +409,49 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--ladder", type=Path)
     ap.add_argument("--focus", type=Path)
     ap.add_argument("--chosen", type=Path)
+    ap.add_argument("--chosen-stored", action="store_true", help="the ledger of the chosen stocks reached Drive in this run")
     ap.add_argument("--stocks", type=Path)
     ap.add_argument("--stocks-run", type=Path)
     ap.add_argument("--vault", type=Path)
+    ap.add_argument("--approved", type=Path)
+    ap.add_argument("--lists", type=Path)
+    ap.add_argument("--targets", type=Path)
+    ap.add_argument("--reports", type=Path)
     a = ap.parse_args(argv)
     read = lambda p: json.loads(p.read_text(encoding="utf-8")) if p and p.exists() else None  # noqa: E731
-    lines = load(a.ledger)
+    lines = paper_core.load(a.ledger)
     new = latest(lines)
     if new is None:
         print("[report] no month-end decision yet")
         return 0
     month, target, previous, signal = new
+    share, listed_on, unsure = approved(a.approved, signal), "", False
+    if a.approved:
+        last = max((x for x in lines if x["decision"] and x["decision"]["signal"] < signal), key=lambda x: x["session"], default=None)
+        before = last["decision"]["signal"] if last else ""
+        said = told(a.targets, month_after(before), a.reports) if last and last["month_end"] else None
+        old = 0.0 if said else approved(a.approved, before)
+        lists = checked_lists(a.lists, a.chosen, a.chosen_stored) if share or old else []
+        target, listed_on = with_stocks(target, share, lists, signal)
+        previous, unsure = said or with_stocks(previous, old, lists, before)[0], bool(last and last["month_end"] and not said)
+        if share and listed_on < signal and now < paper_core.CALENDAR(signal, signal).iloc[0] + WAIT:
+            print("[report] waiting for this month's stock list")
+            return 0
     listing = a.vault.read_text(encoding="utf-8").splitlines() if a.vault and a.vault.exists() else None
-    state = data_state(listing, read(a.stocks_run), pd.Timestamp.now(tz="UTC").date())
+    state = data_state(listing, read(a.stocks_run), now.date())
     a.out.mkdir(parents=True, exist_ok=True)
     board, asked = scoreboard.section({"active": a.active, "focus": a.focus, "chosen": a.chosen, "copy": a.copy, "ai": a.ai, "mix": a.mix, "guard": a.guard,
                                       "ladder": a.ladder}, signal)
-    (a.out / f"월간보고서_{month}.html").write_text(
-        build(month, target, previous, lines, signal, read(a.stocks), state, asked,
+    if share and listed_on[:7] != signal[:7]:
+        asked = [*asked, f"이번 달 종목 목록이 아직 없어 {listed_on} 목록을 그대로 썼습니다. 새 목록을 확인해 주세요."]
+    if unsure:
+        asked = [*asked, "지난달 보고서의 목표 기록이 없어 지금 있는 파일로 다시 계산한 값과 비교했습니다. 지난달 보고서와 맞는지 확인해 주세요."]
+    mine = chosen_file(a.chosen, signal, share)
+    (a.out / f"target_{month}.json").write_text(json.dumps({"month": month, "signal": signal, "target": target}, sort_keys=True), encoding="utf-8")
+    (a.out / report_name(month)).write_text(
+        build(month, target, previous, lines, signal, read(a.stocks), state, asked, share=share, listed_on=listed_on, real=mine if share else "",
               copy=board + laddered_file(a.ladder, signal) + guarded_file(a.guard, signal) + mixed_file(a.mix, signal) + active_file(a.active, signal)
-              + focused_file(a.focus, signal) + chosen_file(a.chosen, signal) + watched_file(a.copy, signal) + picks_file(a.ai, signal)),
+              + focused_file(a.focus, signal) + ("" if share else mine) + watched_file(a.copy, signal) + picks_file(a.ai, signal)),
         encoding="utf-8")
     print(f"[report] {month} written")
     return 0
