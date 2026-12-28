@@ -1,5 +1,11 @@
 # Agent Shared Lessons Ledger
 
+## 2026-12-28 — Include collector dependencies in the CI checkout
+
+A clean_v2 Paper test imported the price refresher locally while Tier 1
+omitted its directory. Keep the sparse paths and A6 inventory in sync
+with the transitive Python imports of the registered offline smoke.
+
 ## 2026-12-28 — Keep reviewed distribution quotes current
 
 A distributed security outside the identifier files needs a price through
