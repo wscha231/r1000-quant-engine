@@ -132,6 +132,37 @@ class TestDailyReceipt(unittest.TestCase):
             self.assertIn("ACTION_REVIEW", output.getvalue())
             self.assertNotIn("PRIVATE", output.getvalue())
 
+    def test_rollback_to_target_cannot_be_current(self):
+        r = watch.compare(snapshot("2026-12-28"), snapshot(DAY), DAY, DAY, None)
+        self.assertFalse(r["current"])
+        for original in ("success", "nothing_new"):
+            self.assertEqual(watch.receipt_status(original, r), "session_conflict")
+        self.assertEqual(watch.receipt_status("computed_not_saved", r), "computed_not_saved")
+
+    def test_missing_interior_session_and_holiday(self):
+        with tempfile.TemporaryDirectory() as d:
+            f = pd.DataFrame({"Stock Splits": [0, 0, 2], "Dividends": [0, 0, 0]},
+                             index=pd.to_datetime(["2026-12-21", "2026-12-23", DAY]))
+            with patch.object(pd, "read_parquet", return_value=f):
+                r = watch.price_events(Path(d), {"X"}, "2026-12-21", DAY)
+            self.assertEqual((r["status"], r["incomplete"]), ("PARTIAL", 1))
+            self.assertEqual(len(r["candidates"]), 1)
+            f.index = pd.to_datetime(["2026-12-23", DAY, "2026-12-28"])
+            with patch.object(pd, "read_parquet", return_value=f):
+                r = watch.price_events(Path(d), {"X"}, DAY, "2026-12-28")
+            self.assertEqual((r["status"], r["incomplete"]), ("OBSERVED", 0))
+
+    def test_unrestored_prices_are_unknown(self):
+        with tempfile.TemporaryDirectory() as d:
+            r = watch.compare(snapshot(DAY), snapshot(DAY), DAY, DAY, None)
+            r["actions"] = {"gaps": [], "candidates": []}
+            r["prices"] = watch.price_events(Path(d) / "absent", {"X"}, DAY, DAY)
+            output = io.StringIO()
+            with contextlib.redirect_stdout(output):
+                watch.annotate({"status": "nothing_new"}, r)
+            self.assertIn("price_events=unknown", output.getvalue())
+            self.assertNotIn("price_events=0", output.getvalue())
+
     def test_daily_wiring(self):
         w = (ROOT / ".github/workflows/clean_v2_paper_daily.yml").read_text()
         self.assertLess(w.index("monitor.py open"), w.index("Advance the paper accounts"))

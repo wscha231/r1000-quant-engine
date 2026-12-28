@@ -1,5 +1,11 @@
 # Agent Shared Lessons Ledger
 
+## 2026-12-28 — Check every ex-date and the direction of ledger progress
+
+A missing interior day can hide a distribution even when the latest close
+exists. Compare the entire expected NYSE index, distinguish an unread store
+from zero events, and reject a rollback even when it lands on the target day.
+
 ## 2026-12-28 — Verify the committed Paper session even after a successful save
 
 Two scheduled attempts for NYSE 2026-12-22 saved unchanged ledgers with

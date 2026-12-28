@@ -107,6 +107,10 @@ def price_events(directory, watched, start, target):
     """Independent ex-day hints from the already restored Yahoo store."""
     if not directory.is_dir():
         return {"status": "NOT_RESTORED", "candidates": None}
+    import pandas_market_calendars as mcal
+    required = mcal.get_calendar("NYSE").schedule(day(start), day(target)).index
+    if required.empty or required[-1] != pd.Timestamp(target):
+        return {"status": "UNKNOWN", "candidates": None}
     found, incomplete = [], 0
     fields = ("Stock Splits", "Dividends")
     for symbol in sorted(watched):
@@ -116,12 +120,15 @@ def price_events(directory, watched, start, target):
             df = pd.read_parquet(directory / (symbol + ".parquet"), columns=list(fields))
             if not df.index.is_unique or not isinstance(df.index, pd.DatetimeIndex):
                 raise ValueError("ambiguous prices")
-            window = df.loc[(df.index >= pd.Timestamp(start)) & (df.index <= pd.Timestamp(target))]
-            if pd.Timestamp(target) not in window.index or window.isna().any().any():
-                incomplete += 1
+            window = df.reindex(required)
+            bad = window.isna().any().any()
+            hints = []
             for field in fields:
                 for stamp in window.index[window[field].fillna(0).ne(0)]:
-                    found.append({"symbols": [symbol], "kind": field, "event_date": str(stamp.date())})
+                    hints.append({"symbols": [symbol], "kind": field, "event_date": str(stamp.date())})
+            found.extend(hints)
+            if bad:
+                incomplete += 1
         except Exception:
             incomplete += 1
     return dict(status="PARTIAL" if incomplete else "OBSERVED", incomplete=incomplete,
@@ -159,7 +166,7 @@ def compare(before, after, target, probe, coverage):
         elif last < target:
             reasons.append("NO_PROGRESS" if first == last else "PARTIAL_PROGRESS")
     return dict(target=target, probe=probe, sessions=sessions,
-                current=all(r["after"] == target for r in sessions.values()),
+                current="SESSION_CONFLICT" not in reasons and all(r["after"] == target for r in sessions.values()),
                 reasons=sorted(set(reasons)), coverage=coverage)
 
 
@@ -194,8 +201,10 @@ def receipt_status(original, report):
         return original
     if report is None:
         return "monitor_unavailable"
+    if "SESSION_CONFLICT" in report["reasons"]:
+        return "session_conflict"
     if not report["current"]:
-        return "session_behind" if "SESSION_CONFLICT" not in report["reasons"] else "session_conflict"
+        return "session_behind"
     return original
 
 
@@ -208,15 +217,18 @@ def annotate(receipt, report):
         return
     reasons = report["reasons"] + report["actions"]["gaps"]
     candidates = report["actions"]["candidates"]
-    if report["prices"]["status"] in ("PARTIAL", "UNKNOWN"):
+    if report["prices"]["status"] in ("PARTIAL", "UNKNOWN") or (
+            report["prices"]["status"] == "NOT_RESTORED" and original == "success"):
         reasons.append("PRICE_ACTIONS_INCOMPLETE")
     if candidates or report["prices"]["candidates"]:
         reasons.append("ACTION_REVIEW")
     if reasons:
         print("::warning::Paper " + ", ".join(reasons))
+    hints = report["prices"]["candidates"]
     print("[paper] calendar=" + report["target"] + " candidates=" +
           ("unknown" if candidates is None else str(len(candidates))) +
-          " price_events=" + str(len(report["prices"]["candidates"] or [])))
+          " price_status=" + report["prices"]["status"] +
+          " price_events=" + ("unknown" if hints is None else str(len(hints))))
 
 
 def main():
