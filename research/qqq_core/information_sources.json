@@ -1,0 +1,32 @@
+{
+ "family": "SELECTION_GATE_V1",
+ "sources": {
+  "consensus_change": {
+   "what": "이익 추정치의 90일 변화와 올린 애널리스트의 비율",
+   "collector": "data_system/collectors/yahoo_estimates.py",
+   "registered_in": "prereg/FORWARD_V1.md",
+   "first_collected": "2026-12-23",
+   "horizon_sessions": 21,
+   "min_dates": 30,
+   "not_before": "2030-01-01"
+  },
+  "industry_shift": {
+   "what": "ETF 자금과 구성종목 변화로 본 산업 전환",
+   "collector": "data_system/collectors/fund_files.py",
+   "registered_in": "",
+   "first_collected": "2026-12-26",
+   "horizon_sessions": 63,
+   "min_dates": 12,
+   "not_before": "2030-01-01"
+  },
+  "ai_filing_reading": {
+   "what": "AI가 공시를 읽고 봉인한 점수",
+   "collector": "research/qqq_core/ai_picks.py",
+   "registered_in": "prereg/AI_PICKS_V1.md",
+   "first_collected": "2027-01-01",
+   "horizon_sessions": 21,
+   "min_dates": 24,
+   "not_before": "2029-01-01"
+  }
+ }
+}
