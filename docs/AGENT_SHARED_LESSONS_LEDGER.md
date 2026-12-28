@@ -8,6 +8,54 @@ when the two builds fell in different steps, so one shard of an unrelated PR
 turned red. Pass a `ZipInfo`, whose date is fixed, when a digest is compared,
 and check a fix with a clock that moves on at every reading.
 
+## 2026-12-28 — Include collector dependencies in the CI checkout
+
+A clean_v2 Paper test imported the price refresher locally while Tier 1
+omitted its directory. Keep the sparse paths and A6 inventory in sync
+with the transitive Python imports of the registered offline smoke.
+
+## 2026-12-28 — Keep reviewed distribution quotes current
+
+A distributed security outside the identifier files needs a price through
+settlement and throughout holding. Check the refresh input separately from
+the selection universe. Keep the fallback provider scope unchanged.
+
+## 2026-12-28 — Reconcile the Paper and Parquet validation registrations
+
+After #953, both branches expected 251 entries for different inventories.
+Retain both tests and both A6 dependency sets, then verify all 252 programs
+and the actual process exit. For a held ETF, compare declared distributions
+with cash changes at full precision before reporting rounded dollar amounts.
+
+## 2026-12-21 — An optional state key can bypass a restart check
+
+Verify the restored corporate-action map against a separate committed
+event digest before reading any new prices. Test a deleted map, a single
+missing receiving lot and altered values as well as the normal restart.
+
+## 2026-12-21 — Check both legs and the restored identities
+
+Reject a simultaneous split on a distributed security unless separately
+reconciled. Bind both identities through restart before admitting a later
+mark. Register new Paper tests in the runner and A6 inventory together.
+
+## 2026-12-21 — Missing prices and total-return adjustments cannot establish merger terms
+
+A missing quote supplies no sale price. Check explicit split and dividend records,
+apply stock and cash terms to opening lots only, and stop publication when the
+terms, identity, fraction or time are unresolved. On the 21 pending symbols
+including BIL, all 5,292 archived transitions reconciled the ordinary action
+fields. This checks the feed shape, not the completeness of its event coverage.
+
+## 2026-12-21 — Test both representations of a distributed security
+
+The clean_v2 Paper synthetic probe on ff37ecd3 showed two failure modes.
+An unadjusted parent drop can create a false trailing stop. A change in the
+total-return adjustment can create dividend cash while losing the child
+shares and their subsequent return. Check the entitlement, cash and both
+securities across the ex-date and a later price move. A successful save
+before the first fill proves persistence only. Verify order rows separately.
+
 ## 2026-12-21 — A digest of joined files does not fix where each file ends
 
 Hashing 14 quarterly files as one byte stream accepts a row moved from one

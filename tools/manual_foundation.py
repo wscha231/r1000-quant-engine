@@ -430,6 +430,16 @@ A6_FIXED_PROOF_INPUTS = (
     'docs/A4_FLOW_RELATIONSHIPS_V1.md',
 )
 A6_FIXED_PROOF_PROGRAMS = (
+    'tests/clean_v2_paper_smoke.py',
+    'research/clean_v2/paper.py',
+    'research/clean_v2/paper_actions.py',
+    'data_system/collectors/yahoo_prices.py',
+    'data_system/collectors/alpaca_closes.py',
+    'research/clean_v2/run_exposure.py',
+    'research/clean_v2/run_bt.py',
+    'research/clean_v2/bt.py',
+    'data_system/collectors/common.py',
+    'data_system/collectors/verify_identifiers.py',
     'tools/python_startup/sitecustomize.py',
     'tests/parquet_exit_smoke.py',
     'tools/a4_flow_relationships.py',
