@@ -240,12 +240,12 @@ jobs:
               rclone copy "$d" "$BASE$d/"
             fi
           done
-          rclone copy outputs/free_historical_data_backfill "$BASE/research_runs/${SAFE_BRANCH}/${GITHUB_RUN_ID}/free_historical_data_backfill/"
-          rclone copy outputs/free_historical_data_coverage "$BASE/research_runs/${SAFE_BRANCH}/${GITHUB_RUN_ID}/free_historical_data_coverage/"
+          rclone copy outputs/free_historical_data_backfill "${BASE}research_runs/${SAFE_BRANCH}/${GITHUB_RUN_ID}/free_historical_data_backfill/"
+          rclone copy outputs/free_historical_data_coverage "${BASE}research_runs/${SAFE_BRANCH}/${GITHUB_RUN_ID}/free_historical_data_coverage/"
           if [ -d outputs/free_data_selection_overlay ]; then
-            rclone copy outputs/free_data_selection_overlay "$BASE/research_runs/${SAFE_BRANCH}/${GITHUB_RUN_ID}/free_data_selection_overlay/"
+            rclone copy outputs/free_data_selection_overlay "${BASE}research_runs/${SAFE_BRANCH}/${GITHUB_RUN_ID}/free_data_selection_overlay/"
           fi
           if [ -d outputs/free_data_forward_paper_ledger ]; then
-            rclone copy outputs/free_data_forward_paper_ledger "$BASE/research_runs/${SAFE_BRANCH}/${GITHUB_RUN_ID}/free_data_forward_paper_ledger/"
+            rclone copy outputs/free_data_forward_paper_ledger "${BASE}research_runs/${SAFE_BRANCH}/${GITHUB_RUN_ID}/free_data_forward_paper_ledger/"
             rclone copy outputs/free_data_forward_paper_ledger "${BASE}research_state/${SAFE_BRANCH}/free_data_forward_paper_ledger/"
           fi

@@ -407,10 +407,10 @@ jobs:
               rclone copy "$d" "$BASE$d/"
             fi
           done
-          rclone copy outputs/free_data_engine_validation "$BASE/research_runs/${SAFE_BRANCH}/${GITHUB_RUN_ID}/free_data_engine_validation/"
-          rclone copy outputs/free_data_proxy_backtest "$BASE/research_runs/${SAFE_BRANCH}/${GITHUB_RUN_ID}/free_data_proxy_backtest/"
-          rclone copy outputs/free_historical_data_coverage "$BASE/research_runs/${SAFE_BRANCH}/${GITHUB_RUN_ID}/free_historical_data_coverage/"
-          rclone copy outputs/ten_year_backtest_readiness "$BASE/research_runs/${SAFE_BRANCH}/${GITHUB_RUN_ID}/ten_year_backtest_readiness/"
+          rclone copy outputs/free_data_engine_validation "${BASE}research_runs/${SAFE_BRANCH}/${GITHUB_RUN_ID}/free_data_engine_validation/"
+          rclone copy outputs/free_data_proxy_backtest "${BASE}research_runs/${SAFE_BRANCH}/${GITHUB_RUN_ID}/free_data_proxy_backtest/"
+          rclone copy outputs/free_historical_data_coverage "${BASE}research_runs/${SAFE_BRANCH}/${GITHUB_RUN_ID}/free_historical_data_coverage/"
+          rclone copy outputs/ten_year_backtest_readiness "${BASE}research_runs/${SAFE_BRANCH}/${GITHUB_RUN_ID}/ten_year_backtest_readiness/"
           if [ -d outputs/a1_managed_ohlcv ]; then
-            rclone copy outputs/a1_managed_ohlcv "$BASE/research_runs/${SAFE_BRANCH}/${GITHUB_RUN_ID}/a1_managed_ohlcv/"
+            rclone copy outputs/a1_managed_ohlcv "${BASE}research_runs/${SAFE_BRANCH}/${GITHUB_RUN_ID}/a1_managed_ohlcv/"
           fi
