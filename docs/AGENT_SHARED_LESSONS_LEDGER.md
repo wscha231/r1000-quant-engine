@@ -14012,3 +14012,16 @@ for this combination, so it was run once after SMALLER_V1's rule against more te
   gains are left out. Not used here and not changed here.
 - New information (estimate changes, industry shift, filings read by AI) has its own test for what it adds to the present score. It
   answers WAITING until the registered date and does not read the file before it.
+
+## 2026-12-28 - The selection gate was merged before its automated review had finished
+
+- The automated review of PR #974 started when the draft was marked ready and ended seven minutes after the merge, with eight
+  correct findings. Required checks being green is not the end of a review: wait for the review of the exact head, then merge.
+- Five findings were places where the code was looser than its own registered document: ended names averaged over all years instead of
+  every year, only first purchases checked against the list, selling time looked at only after trades, record length counted from the
+  calendar instead of the accounts, and cut dates that removed nothing counted as tests. Read a gate against its document line by line.
+- A membership file can be clean and still say nothing about the names and dates being judged. Check coverage, not only quality.
+- Dividing a benchmark curve by its first value removes the cost of buying it, so the candidate pays a cost the benchmark does not.
+- A trial equal to the benchmark leaves differences of about 1e-17 instead of 0. The shared statistics then return a number that is
+  only rounding. Treat such a series as undefined before testing it.
+- No threshold changed. No rule had passed the gate before the correction.
