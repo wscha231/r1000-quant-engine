@@ -202,6 +202,7 @@ class Target(unittest.TestCase):
         store(self.dir / "lists", "2026-12-24", FULL, ("2026-12-27",))
         self.share([{"from": "2026-12-28", "chosen": 1.0}])
         (self.dir / "targets").mkdir()
+        (self.dir / "reports.txt").write_text("월간보고서_2027-01.html\n", encoding="utf-8")
         self.ledger(self.account())
 
     def ledger(self, lines):
@@ -210,13 +211,13 @@ class Target(unittest.TestCase):
     def share(self, rows):
         (self.dir / "approved.json").write_text(json.dumps(rows))
 
-    def report(self, sessions, now, *more):
+    def report(self, sessions, now, *more, stored=True):
         (self.dir / "qqq100.jsonl").write_text("".join(self.lines[:sessions]))
         out = Path(tempfile.mkdtemp(dir=self.dir))
         with contextlib.redirect_stdout(io.StringIO()) as said:
             code = report.main(["--ledger", str(self.dir / "qqq100.jsonl"), "--out", str(out), "--approved", str(self.dir / "approved.json"),
                                 "--lists", str(self.dir / "lists"), "--chosen", str(self.dir / "chosen.jsonl"), "--targets", str(self.dir / "targets"),
-                                *more], now)
+                                "--reports", str(self.dir / "reports.txt"), *(["--chosen-stored"] if stored else []), *more], now)
         self.kept = {p.name: p.read_text(encoding="utf-8") for p in out.glob("target_*.json")}
         self.assertNotRegex(said.getvalue(), r"\b[A-HX]\b")                # no name in the public log
         text = "".join(p.read_text(encoding="utf-8") for p in out.glob("*.html"))
@@ -291,6 +292,26 @@ class Target(unittest.TestCase):
         self.share([{"from": "2026-12-28", "chosen": 0}])                         # QQQ only: the lists do not matter
         self.assertIn("목표는 QQQ 100%입니다", self.report(2, now)[1])
 
+    def test_the_account_must_be_stored_before_a_target_is_given(self):
+        now = at("2027-01-01", "00:10")
+        code, text, said = self.report(2, now, stored=False)
+        self.assertEqual((code, text, self.kept), (2, "", {}))
+        self.assertIn("BLOCKED the account that follows the stock lists was not stored", said)
+        self.share([{"from": "2026-12-28", "chosen": 0}])                         # QQQ only: the account is only watched
+        self.assertIn("목표는 QQQ 100%입니다", self.report(2, now, stored=False)[1])
+
+    def test_a_target_whose_report_was_never_stored_does_not_count(self):
+        (self.dir / "targets" / "target_2027-01.json").write_text(json.dumps({"month": "2027-01", "target": {"X": 1.0}}))
+        store(self.dir / "lists", "2027-01-29", FULL, ("2027-01-29", "18:00"))
+        text = self.report(3, at("2027-01-29"))[1]
+        self.assertIn("<td>X</td><td>100%</td><td>0%</td><td>줄이기</td>", text)
+        (self.dir / "reports.txt").write_text("월간보고서_2026-12.html\n", encoding="utf-8")
+        text = self.report(3, at("2027-01-29"))[1]
+        self.assertNotIn("<td>X</td>", text)
+        self.assertIn("지난달 보고서의 목표 기록이 없어", text.split("결정할 일")[1])
+        (self.dir / "reports.txt").unlink()                                       # the stored reports are not known
+        self.assertNotIn("<td>X</td>", self.report(3, at("2027-01-29"))[1])
+
     def test_last_month_is_what_its_report_said(self):
         january = self.report(2, at("2027-01-01", "00:10"))[1]                    # written with the old list
         self.assertIn("목표는 A 17.5%", january)
@@ -334,6 +355,11 @@ class Workflow(unittest.TestCase):
         self.assertIn('--targets "$RUNNER_TEMP/targets"', stores)
         self.assertLess(stores.index('"$CORE/targets/target_$month.json"'), stores.index('"$CORE/reports/$name"'))
         self.assertLess(stores.index('rclone copy "$CORE/targets" "$RUNNER_TEMP/targets"'), stores.index("monthly_report.py"))
+        self.assertLess(stores.index('> "$RUNNER_TEMP/reports.txt"'), stores.index("monthly_report.py"))        # a record counts only with its report
+        self.assertIn('--reports "$RUNNER_TEMP/reports.txt"', stores)
+        self.assertIn("CHOSEN_OUTCOME: ${{ steps.chosen.outcome }}", stores)        # no target from an account that was not stored
+        self.assertRegex(stores, r'stored=\(\)\n +if \[ "\$CHOSEN_OUTCOME" = success \]; then stored=\(--chosen-stored\); fi\n')
+        self.assertRegex(stores, r'monthly_report\.py "\$\{stored\[@\]\}" ')
         self.assertIn("python tests/chosen_paper_smoke.py", steps["Check the engine on synthetic prices"])
         self.assertEqual(re.findall(r'rclone copy "([^"]*)" "\$CHOSEN_INPUTS"(.*)', steps[mine]),
                          [("$CORE/chosen", " --include 'chosen_*.json' --drive-use-created-date || exit 1")])

@@ -4,7 +4,7 @@ The report is named after the month the target applies to: the decision made at 
 the January report. It holds target weights, not orders. The QQQ account is what everything is compared with; the share of
 the money that follows the stocks chosen by reading comes from a private file of the owner (PAPER_CORE_V1.md). Run:
     python research/qqq_core/monthly_report.py --ledger <qqq100.jsonl> --out <dir> [--approved <shares.json> --lists <folder>] \
-        [--targets <earlier targets>] [--mix <qld_gold_trend.jsonl>] [--copy <duquesne.jsonl>] [--ai <ai_picks.jsonl>] [--active <active.jsonl>] \
+        [--chosen-stored] [--targets <earlier targets> --reports <names of the stored reports>] [--mix <qld_gold_trend.jsonl>] [--copy <duquesne.jsonl>] [--ai <ai_picks.jsonl>] [--active <active.jsonl>] \
         [--guard <guard.jsonl>] [--ladder <ladder.jsonl>] [--focus <focus.jsonl>] \
         [--chosen <chosen.jsonl>] [--stocks summary.json] [--stocks-run LAST_RUN.json] [--vault listing.txt]
 """
@@ -104,11 +104,13 @@ def with_stocks(rest: dict, share: float, lists: list[dict], day: str) -> tuple[
     return {t: v for t, v in out.items() if v > 0}, used[-1]["signal"]
 
 
-def checked_lists(folder: Path | None, ledger: Path | None) -> list[dict]:
-    """The stock lists, once the account that follows them confirms that no list it used was changed or removed."""
+def checked_lists(folder: Path | None, ledger: Path | None, stored: bool) -> list[dict]:
+    """The stock lists, once the account that follows them is stored and confirms that no list it used was changed or removed."""
     import paper_chosen
     from paper_active import in_use
     from paper_core import Blocked, load
+    if not stored:
+        raise Blocked("the account that follows the stock lists was not stored in this run")
     used = load(ledger, paper_chosen.RULES) if ledger else []
     if not used or folder is None:
         raise Blocked("the stock lists cannot be checked: the account that follows them has no ledger")
@@ -117,11 +119,19 @@ def checked_lists(folder: Path | None, ledger: Path | None) -> list[dict]:
     return lists
 
 
-def told(folder: Path | None, month: str) -> dict | None:
-    """The target that the report of a month gave the owner; None without a record of it."""
+def report_name(month: str) -> str:
+    return f"월간보고서_{month}.html"
+
+
+def told(folder: Path | None, month: str, reports: Path | None) -> dict | None:
+    """The target that the report of a month gave the owner; None without a record of it.
+
+    The record is stored just before its report, so it counts only when that report is among the stored ones.
+    """
     from paper_core import Blocked
     path = folder / f"target_{month}.json" if folder else None
-    if path is None or not path.exists():
+    given = reports.read_text(encoding="utf-8").splitlines() if reports and reports.exists() else []
+    if path is None or not path.exists() or report_name(month) not in given:
         return None
     try:
         x = json.loads(path.read_text(encoding="utf-8"))
@@ -399,12 +409,14 @@ def run(argv: list[str] | None, now: pd.Timestamp) -> int:
     ap.add_argument("--ladder", type=Path)
     ap.add_argument("--focus", type=Path)
     ap.add_argument("--chosen", type=Path)
+    ap.add_argument("--chosen-stored", action="store_true", help="the ledger of the chosen stocks reached Drive in this run")
     ap.add_argument("--stocks", type=Path)
     ap.add_argument("--stocks-run", type=Path)
     ap.add_argument("--vault", type=Path)
     ap.add_argument("--approved", type=Path)
     ap.add_argument("--lists", type=Path)
     ap.add_argument("--targets", type=Path)
+    ap.add_argument("--reports", type=Path)
     a = ap.parse_args(argv)
     read = lambda p: json.loads(p.read_text(encoding="utf-8")) if p and p.exists() else None  # noqa: E731
     lines = paper_core.load(a.ledger)
@@ -417,9 +429,9 @@ def run(argv: list[str] | None, now: pd.Timestamp) -> int:
     if a.approved:
         last = max((x for x in lines if x["decision"] and x["decision"]["signal"] < signal), key=lambda x: x["session"], default=None)
         before = last["decision"]["signal"] if last else ""
-        said = told(a.targets, month_after(before)) if last and last["month_end"] else None
+        said = told(a.targets, month_after(before), a.reports) if last and last["month_end"] else None
         old = 0.0 if said else approved(a.approved, before)
-        lists = checked_lists(a.lists, a.chosen) if share or old else []
+        lists = checked_lists(a.lists, a.chosen, a.chosen_stored) if share or old else []
         target, listed_on = with_stocks(target, share, lists, signal)
         previous, unsure = said or with_stocks(previous, old, lists, before)[0], bool(last and last["month_end"] and not said)
         if share and listed_on < signal and now < paper_core.CALENDAR(signal, signal).iloc[0] + WAIT:
@@ -436,7 +448,7 @@ def run(argv: list[str] | None, now: pd.Timestamp) -> int:
         asked = [*asked, "지난달 보고서의 목표 기록이 없어 지금 있는 파일로 다시 계산한 값과 비교했습니다. 지난달 보고서와 맞는지 확인해 주세요."]
     mine = chosen_file(a.chosen, signal, share)
     (a.out / f"target_{month}.json").write_text(json.dumps({"month": month, "signal": signal, "target": target}, sort_keys=True), encoding="utf-8")
-    (a.out / f"월간보고서_{month}.html").write_text(
+    (a.out / report_name(month)).write_text(
         build(month, target, previous, lines, signal, read(a.stocks), state, asked, share=share, listed_on=listed_on, real=mine if share else "",
               copy=board + laddered_file(a.ladder, signal) + guarded_file(a.guard, signal) + mixed_file(a.mix, signal) + active_file(a.active, signal)
               + focused_file(a.focus, signal) + ("" if share else mine) + watched_file(a.copy, signal) + picks_file(a.ai, signal)),
