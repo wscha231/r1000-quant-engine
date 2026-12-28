@@ -10,7 +10,7 @@ Columns kept exactly as served (auto_adjust=False): Open, High, Low, Close
 Volume, Dividends, Stock Splits. A backtest that needs the price a trader saw
 on day t must undo later splits (see verify_identifiers.raw_close).
 
-Run:  python data_system/collectors/yahoo_prices.py [--start 2018-12-01] [--refresh-days 7] [--new-only]
+Run:  python data_system/collectors/yahoo_prices.py [--start 2018-12-01] [--refresh-days 7] [--new-only] [--fill-through 2026-12-23]
 """
 from __future__ import annotations
 
@@ -23,6 +23,7 @@ from pathlib import Path
 import pandas as pd
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import alpaca_closes  # noqa: E402
 from common import PRIVATE, PUBLIC, record_status  # noqa: E402
 
 PRICES = PRIVATE / "prices_yahoo"
@@ -144,6 +145,8 @@ def main() -> int:
     ap.add_argument("--refresh-days", type=int, default=7,
                     help="re-download this many recent days for tickers already stored")
     ap.add_argument("--new-only", action="store_true", help="only fetch tickers not stored yet")
+    ap.add_argument("--fill-through", type=pd.Timestamp,
+                    help="completed session: closes Yahoo still leaves blank up to it come from Alpaca")
     args = ap.parse_args()
     PRICES.mkdir(parents=True, exist_ok=True)
     end = (date.today() + timedelta(days=1)).isoformat()
@@ -164,6 +167,7 @@ def main() -> int:
                 got[t] = full
             continue
         got[t] = splice_tail(old, new)
+    lent = alpaca_closes.fill(got, args.fill_through) if args.fill_through is not None else None
     for t, df in got.items():
         df.to_parquet(PRICES / f"{t}.parquet")
     stored = sorted(p.stem for p in PRICES.glob("*.parquet"))
@@ -171,9 +175,9 @@ def main() -> int:
     record_status("yahoo_prices_private", tickers_requested=len(tickers), tickers_stored=len(stored),
                   updated_now=len(got), missing_count=len(missing), missing_sample=missing[:50],
                   refetch_rejected_count=len(rejected), refetch_rejected=dict(sorted(rejected.items())[:50]),
-                  storage="private (not in git)")
+                  closes_from_alpaca=dict(lent or {}), storage="private (not in git)")
     print(f"requested={len(tickers)} stored={len(stored)} updated={len(got)} missing={len(missing)} "
-          f"refetch_rejected={len(rejected)}")
+          f"refetch_rejected={len(rejected)} closes_from_alpaca={dict(lent or {})}")
     for t, why in sorted(rejected.items()):
         print(f"  kept stored history for {t}: {why}", file=sys.stderr)
     return 1 if rejected else 0

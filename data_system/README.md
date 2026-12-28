@@ -21,6 +21,8 @@ Codex, Claude, 사람 누구나 언제든 같은 자료로 연구·백테스트�
 | 일별 가격 | 약 1,230종목과 벤치마크·섹터·팩터·채권·금·달러 ETF, VIX | 2018-12 ~ 현재 | 비공개 (Yahoo) |
 | 거시·금리 | 금리·커브·기대인플레·연준 자산·TGA·지준·M2·달러·실업수당·고용·물가·산업생산·소매판매 24개 | 시리즈별 | 공개 (미국 정부) |
 | 거시 (제3자) | 역레포, Sahm, NFCI, STLFSI, HY/IG 스프레드, VIXCLS 9개 | 시리즈별 | 비공개 |
+| 이익 추정치 | Yahoo 추정치, 상향·하향 수, 다음 발표일. 약 1,019종목 | 2026-12-23부터 매주 | 비공개 (Yahoo) |
+| SEC 결제 실패 파일 | 사라진 종목의 가격까지 든 SEC 원본 | 2026-11부터 | 공개 자료, 드라이브 보관 |
 
 ### 종목 코드
 해외 본사 기업(Medtronic, Chubb, Aon 등)은 N-PORT에 CUSIP이 `000000000`으로 적혀 있어 ISIN으로 식별한다(`security_key`).
@@ -31,6 +33,8 @@ N-PORT에는 분기말 평가액과 주식수가 있어 그날 가격을 역산�
 80%에 못 미치지만 일부 분기만 맞는 `partial`(2개)은 다른 회사일 수 있으므로 백테스트와 커버리지 계산에서 뺀다. 예: CoreSite(CUSIP 21870Q105)가 Cencora의 티커 COR에 잘못 붙는다.
 
 가격 갱신(`yahoo_prices.py`)은 최근 며칠만 다시 받아 이어 붙인다. 같은 날짜는 새로 받은 값이 우선하지만, 새 행에 가격(Close, Adj Close)이 비어 있으면 저장된 가격을 그대로 둔다. 그 사이 배당이나 분할이 생기면 Yahoo는 과거 수정주가 전체를 다시 계산하므로, 겹치는 날의 값이 달라지면 그 종목은 전체 기간을 다시 받는다. 그래야 이음매에 가짜 수익률이 생기지 않는다. 다시 받은 기록이 짧으면(시작이 늦거나, 끝이 이르거나, 거래일이 2% 넘게 빠지면) 기존 파일을 그대로 두고 `status.json`의 `refetch_rejected`에 사유를 남긴 뒤 실패(종료 코드 1)로 알린다.
+
+**빈 종가:** Yahoo는 밤사이 많은 종목의 마지막 종가를 몇 시간, 길면 하루까지 비워 둔다. `--fill-through <거래일>`을 주면 그 종가를 Alpaca(미국 전체 거래소 시세, 무료 요금제는 15분 늦음)에서 가져온다. 24종목의 2024-01~2026-10 종가 16,752개를 비교하면 99.98%가 0.5센트 안에서 같고, 가장 큰 차이는 0.09%다. 최근 다섯 종가가 두 곳에서 0.2% 안에서 같은 종목만 채우고, 분할이나 분사가 있는 날은 Yahoo를 기다린다. 배당이 있는 날은 Alpaca의 배당 금액을 쓰되, Yahoo가 적은 금액과 다르면 기다린다. 채운 값은 다음 갱신 때 Yahoo 값으로 바뀐다. 키(`ALPACA_API_KEY`, `ALPACA_API_SECRET`)가 없거나 Alpaca가 응답하지 않으면 예전처럼 Yahoo를 기다린다.
 
 ### 알려진 한계 (생존 편향)
 Yahoo는 상장폐지 종목 가격을 대부분 지운다(SIVB, FRC, ATVI, ABMD 등). 그래서 2019년 지수 비중의 약 9%, 2026년의 약 3%는 가격이 없다(`public/identifiers/quarterly_price_coverage.csv`). 가격이 남은 종목만의 지수 수익률은 IWB보다 연 약 0.6%p 높다(`research/clean_v2/surv.py`). 백테스트 결과에는 이 두 값을 함께 적는다. 완전히 없애려면 상장폐지 종목 가격을 유료로 구해야 한다(아래 6절).
@@ -46,10 +50,17 @@ data_system/
     sec_iwb_membership.py  SEC N-PORT → 편입 이력
     openfigi_cusip_map.py  CUSIP → 후보 티커
     yahoo_prices.py        일별 가격 (비공개 저장)
+    alpaca_closes.py       Yahoo가 비워 둔 마지막 종가를 Alpaca로 채움
+    alpaca_watch.py        비공개 관찰 목록의 일별 가격과 기업행동을 거래일마다 새 파일로 저장 (비공개)
     fred_macro.py          거시·금리 (공개/비공개 구분 저장)
     verify_identifiers.py  가격 대조로 티커 확정, 커버리지 계산
     sec_company_profile.py 티커 → SEC CIK·SIC·FF12 업종
-    refresh_all.py         전체를 순서대로 실행
+    yahoo_estimates.py     이익 추정치 주간 저장 (비공개)
+    sec_fails_prices.py    새 SEC 결제 실패 파일
+    fund_files.py          ETF 82개의 일별 발행좌수와 구성종목 (비공개)
+    sec_fund_reports.py    테마 ETF 월별 자금(N-PORT), 기관 보유 합계(13F)
+    refresh_all.py         전체를 순서대로 실행 (매주 보관소에만 넣는 추정치, 결제 실패, 펀드, 13F 자료는 제외)
+  vault.py             드라이브 보관소의 기한과 보관 규칙
   public/              GitHub에 올리는 공개 자료
     iwb_membership/  identifiers/  macro_fred/  status.json
   private/             이용권 있는 자료 (git 제외, 로컬 전용)
@@ -64,7 +75,22 @@ data_system/
 - 키·개인 주소는 어디에도 넣지 않는다. SEC 접속에는 `SEC_USER_AGENT` 환경변수를 쓰고, 없으면 일반 연구용 이름을 쓴다.
 - 파일 하나는 2MB를 넘지 않는다(PR 검사 규칙).
 
-비공개 자료를 여러 에이전트가 함께 쓸 보관소는 소유자가 정한다. 후보는 비공개 GitHub 저장소와 Google Drive 폴더다. 정해지기 전에는 각자 `yahoo_prices.py`로 다시 받는다. 전 종목을 처음 받는 데 약 10분 걸린다.
+비공개 자료의 보관소는 Google Drive `r1000_top30_institutional/data_vault/`다(2026-12-23 소유자 결정). `.github/workflows/data_vault_weekly.yml`이 매주 토요일에 채운다.
+
+| 폴더 | 내용 | 며칠 넘게 낡으면 빨간불 |
+|---|---|---:|
+| `estimates/` | Yahoo 이익 추정치. 지우지 않고 쌓는다 | 9 |
+| `macro/` | 거시·금리 33개 시리즈의 그날 값 | 9 |
+| `sec_fails/` | SEC 결제 실패 파일 원본 | 48 |
+| `fund_files/` | iShares와 State Street ETF의 최근 60일 발행좌수·순자산가치, 그날의 구성종목 | 9 |
+| `nport/` | 테마 ETF 46개가 SEC에 낸 월별 판매·환매액과 보유 주식(약 두 달 늦음) | 9 |
+| `form13f/` | SEC 분기 13F 자료를 종목별로 더한 주식 수, 금액(달러), 기관 수. 기관마다 정정까지 반영한 최신 신고 하나와 그 뒤의 추가 신고를 쓴다. 이름 끝에 `_v2`가 없는 파일은 금액과 주식 수가 틀리므로 쓰지 않는다 | 130 |
+| `prices/` | Paper 가격 저장소 사본. 최근 4개만 남긴다 | 9 |
+| `archive_20261223/` | 2026년 12월까지의 연구 자료. 복원 방법은 그 안의 `RESTORE.md` | 해당 없음 |
+
+`fund_files/`는 운용사 약관상 개인용이라 다시 배포하지 않는다. State Street는 최신 구성종목만 보여 주므로 빠뜨린 주는 나중에 받을 수 없다. 순유입은 좌수의 하루 변화에 전날 순자산가치를 곱해 구한다. iShares는 분할 뒤 과거 값까지 고쳐 주고 State Street는 고치지 않는다.
+
+기한과 규칙은 `vault.py`에 있다. 가격을 바로 받으려면 `yahoo_prices.py`를 쓴다. 전 종목을 처음 받는 데 약 10분 걸린다.
 
 ## 5. 사용법
 

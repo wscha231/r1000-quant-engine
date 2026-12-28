@@ -1,0 +1,301 @@
+{
+ "QQQ": {
+  "full": {
+   "cagr": 0.10430222977787418,
+   "mdd": -0.8296390723543953
+  },
+  "recent": {
+   "cagr": 0.1568671845011549,
+   "mdd": -0.5340402134644465
+  }
+ },
+ "commit": "d59e73fe82ea8ef8534415132118571663f90cef",
+ "cost_per_side": 0.0025,
+ "decision": {
+  "gates": {
+   "both_windows": true,
+   "drawdown": true,
+   "foreign_t": false,
+   "one_month_late": true
+  },
+  "verdict": "FAIL"
+ },
+ "foreign": {
+  "excess_per_year": 0.006424374428320821,
+  "quarters": 169,
+  "start": "1984-05",
+  "t": 1.3680070800331303
+ },
+ "inputs_sha256": {
+  "BIL.csv": "a902a9ce6648e1ef24cda0ffa4f0a5cfc1151325a795faa0b43dd9cdb68c9cd0",
+  "DTB3.csv": "a06d11cbdfcc9ca7ce28eb763dfa1b25b45dd32ee3ba6f039c92be4661a6ecce",
+  "IR3TIB01ATM156N.csv": "b0a96034df7b953a463650e89546d43cc6d2203471ad58c3e9e477fd83278785",
+  "IR3TIB01AUM156N.csv": "ecb306242bc51c6fc15c3c1aab2704450a5b612b334ca596e0034cac703c6c2d",
+  "IR3TIB01BEM156N.csv": "56f3d857191482161f36942496b9d1076c3c540dbf4a685c60b9b4a2c1c6c0f2",
+  "IR3TIB01CAM156N.csv": "8fe366e998d55e373e7dc3ce08cc94787f95a05ded75bc55a605dcbd6d6a3430",
+  "IR3TIB01DEM156N.csv": "14a33d55398cb9e738975a98bdc1e3b591ff6bd0934ef9451dfcc4f3c4e3faae",
+  "IR3TIB01DKM156N.csv": "642dc9aee787e295b25c4d25beded6797fb812beb323b18cdcd5c3b8f211e431",
+  "IR3TIB01ESM156N.csv": "b57a131d4eac420fe0dbc172b82dcf9ef15f0e1ad60b25332083a3f46b166adf",
+  "IR3TIB01FIM156N.csv": "9da9cbdd9d22973c0950728242ea108a0d5f09e673ac6bcae227b7d4f4ebf003",
+  "IR3TIB01FRM156N.csv": "a23698d68c7f6b61d1665668222318fb55f6996c331d6919c908074309e3ea2c",
+  "IR3TIB01GBM156N.csv": "40c23cc654a1380ed278a2b0be691f368d5cc1648493cadbbf1a2a2f654d33d4",
+  "IR3TIB01IEM156N.csv": "cf51517439f1a6fbc6d1792aa8a642b8e1b16ada2c242abba2406431f40eb52c",
+  "IR3TIB01ITM156N.csv": "dc2c556e8052e972376e12b4458261be18990d796445e15bd3f22c50fd2f65d0",
+  "IR3TIB01JPM156N.csv": "9d423808da34a3444f44bace21dce996e5e403239dd2ccfdce41191e772b875b",
+  "IR3TIB01KRM156N.csv": "aeb10e8eae0ac3b1a53d8955275b06e1bd451f3b40134fc90ed1cbddcb6b774a",
+  "IR3TIB01NLM156N.csv": "80a5c7850acb9598e1726f9150154f3b1dfc293873fc8f0197f7919ae5c36aa7",
+  "IR3TIB01NOM156N.csv": "1d6a57ac8f91fbc571d862f75c00096a57ba6a8d5a5757d8d7b47f4a5f30b7ce",
+  "IR3TIB01SEM156N.csv": "f03820ae3f634563f6dcc4a6adf78ca57cf9f9e2770f80b4e6ed797ec4e7126b",
+  "IR3TIB01USM156N.csv": "35674e740b8d4a065db7ac7f0d636c6026d3b35284d765b9030772ffa40120e0",
+  "LRHUTTTTATM156N.csv": "6c286f24a9c8e0f6235462523eb0320432f90dc0127d9ed623c991aebff0000e",
+  "LRHUTTTTAUM156N.csv": "e5c3c70cd43e8bdace8e768f760d3be0781b493b9478b27c2a7cbd999f68a86f",
+  "LRHUTTTTBEM156N.csv": "3558aa622a9588616d687334d37fee69716a2a8e2a0aafc4e4b3bbfb42930c62",
+  "LRHUTTTTCAM156N.csv": "38eef14f7ec74221d078c90300e79ac4b66637311787e597e212666d88688458",
+  "LRHUTTTTDEM156N.csv": "62239f44ecb46815ded4d2c17e3e6c03f347db876070964554fd76894b547f7d",
+  "LRHUTTTTDKM156N.csv": "011151a43a0dd8751a3912384286096c3ce370c93cce8227aebcd00ad051f76a",
+  "LRHUTTTTESM156N.csv": "a60ec7bd41ede8ec3b6961a4567106f9a05367e5acfc65835885bae518d6e1ac",
+  "LRHUTTTTFIM156N.csv": "8b11fdc8f6f31b17611524c36e80d7659e9ed14bed4544396dc413ab02b6623d",
+  "LRHUTTTTFRM156N.csv": "5e0817517c39e11a09c76ab5274e5864f5307a8236f3c9dcc002ef2e8a937e91",
+  "LRHUTTTTGBM156N.csv": "60af57cc8a282f7f91db9277c367db4b0c1d4f474f0146522bbc8c7ed5051834",
+  "LRHUTTTTIEM156N.csv": "c19604012e6fbd45173192f6768e95dec5e04a2ec3ea335cd42aca8045035450",
+  "LRHUTTTTITM156N.csv": "5b2644f45d6139c9541dee885b63087fc0b1fb7d574b67f87705971ed13df589",
+  "LRHUTTTTJPM156N.csv": "c2bfdbc2b70350a15e360267239fa16cb9c39ab168b33e1a0be036d2ff840fa0",
+  "LRHUTTTTKRM156N.csv": "83e8d85da948f985b8671069f200980e33b16ce28197c9c9b7ed524dce3945af",
+  "LRHUTTTTNLM156N.csv": "74d7a9f500b162438634825aaff780c9ebdceb38973e9b46ec8ae3e615612e56",
+  "LRHUTTTTNOM156N.csv": "7b727e46cc2892ee3b5c542cee2c9fd8672e6bf2daaf77354d033b0bd39cff59",
+  "LRHUTTTTSEM156N.csv": "e38e9975bec0aac3adcf395f25aada174439b0f21b3eaff610912743ad661d6b",
+  "LRHUTTTTUSM156N.csv": "02687d9e4adc76b743f1210e1a4fcb860fa3701c6ba3383d121750da43d0ac87",
+  "QLD.csv": "44df8fea33a0e093361a8163e84db92edbda6a53ea6f22095baa2c010a118ad5",
+  "QQQ.csv": "41c09af73a48ce1483b34707470a88bb82701bea97e9e195ca1918933740ed1a",
+  "SPASTT01ATM661N.csv": "d56e1933ea06a938e1d260f9204587b5b03fcd4bc79eb7bff9b681103c67eef8",
+  "SPASTT01AUM661N.csv": "11b0710d1e59e3fb9c779f6c09fcc490ed2953f7284b29296d2f96cebcd725d7",
+  "SPASTT01BEM661N.csv": "4b9bbb58c38d7be8f13c92ec168fcbd54763b23f2d71ad04f6ddcd3accdd530f",
+  "SPASTT01CAM661N.csv": "b0226835ccbe4369b850942b50656bc88bfe56e284ac7197c892c83af457a657",
+  "SPASTT01DEM661N.csv": "3694a0991784c3821a8df1e7c2b944fc9b3ce959e95f8570cd7296423f0a6bb1",
+  "SPASTT01DKM661N.csv": "e56a59909816e6209dafec15068700e85dfcdac37c8831648996ce9005919cd9",
+  "SPASTT01ESM661N.csv": "9aca2b477f4e326bbf28f817af8cb79fc4362e3c0cc5ed14c87e133d1582f7a4",
+  "SPASTT01FIM661N.csv": "e1200a1c8bf703edae2623bbc8c4245f8aa515f1a56963a628974b8f251ffd13",
+  "SPASTT01FRM661N.csv": "ebad3f59d3b9c71d7ce9dede3d8866a9558557f220f555a7839acc389fc1a475",
+  "SPASTT01GBM661N.csv": "57fcc39f86829b853640679cfafa34459e9f84575fc41c4c451be2c5abcf7115",
+  "SPASTT01IEM661N.csv": "3c2e951ebeee5386a9e044f7dc90803c1779d10e31a0de26c618c861371e28bd",
+  "SPASTT01ITM661N.csv": "adb06a69243d16d0948789b255dd2d7c66e55c5f629709ba659c881442ba701b",
+  "SPASTT01JPM661N.csv": "b4481275064ada21518476b6a97bffcee64e86879ecde98188cd698bdac7a2b1",
+  "SPASTT01KRM661N.csv": "ebf2c4a609724dc901460fb09941635659dcbdb1997434725d8ec7451410db60",
+  "SPASTT01NLM661N.csv": "c067c7e8699c9f5d510a4be204b87fdafed75847ac24c2ddbd6565eaf521c83c",
+  "SPASTT01NOM661N.csv": "6a71d041810b2d5174329cf615630d5c737c96ce6601b330bb4a6727ca3020fb",
+  "SPASTT01SEM661N.csv": "6e993f40492a8ec7f80ce9f58032ec92ba4abb8d0f4a747cdc7a47a33fa2565d",
+  "SPASTT01USM661N.csv": "4cba38aac9da95da4ee4fd9d8e337a4f7479886f7cda732e10286c1f7163be89",
+  "UNRATENSA.csv": "83267876d52b9b69633edb7dba1fe812bdfcec7b21de6af23ae03d4915e4e287"
+ },
+ "one_month_late": {
+  "full": {
+   "cagr": 0.11970726445755675,
+   "mdd": -0.7941987852915473
+  },
+  "recent": {
+   "cagr": 0.17332041152093813,
+   "mdd": -0.4722380173688523
+  }
+ },
+ "reference": {
+  "average_exposure": {
+   "full": 1.12012012012012,
+   "recent": 1.1645833333333333
+  },
+  "by_year": {
+   "QQQ": {
+    "1999": 0.7850002053713776,
+    "2000": -0.3611495652889337,
+    "2001": -0.3334471085578177,
+    "2002": -0.3736832188094844,
+    "2003": 0.49668647979437663,
+    "2004": 0.10538537830127659,
+    "2005": 0.015654030896630422,
+    "2006": 0.07144162943814147,
+    "2007": 0.19027945888326836,
+    "2008": -0.41727142032803366,
+    "2009": 0.5468414399356967,
+    "2010": 0.20143783526576842,
+    "2011": 0.03475748975674198,
+    "2012": 0.18112529288947132,
+    "2013": 0.36634179555233626,
+    "2014": 0.19181402993276575,
+    "2015": 0.09435934276707103,
+    "2016": 0.07097906698277989,
+    "2017": 0.3266351025860168,
+    "2018": -0.0012621038079351221,
+    "2019": 0.3896158538713794,
+    "2020": 0.4840606810295589,
+    "2021": 0.2741975183138168,
+    "2022": -0.3257700646882873,
+    "2023": 0.5485559502645552,
+    "2024": 0.25578262512618877,
+    "2025": 0.20772558392429796,
+    "2026": 0.10727279609084728
+   },
+   "strategy": {
+    "1999": 0.7850002053713774,
+    "2000": -0.4443080907312924,
+    "2001": -0.2251630894226908,
+    "2002": -0.20391285048760943,
+    "2003": 0.6308652928842648,
+    "2004": 0.0912495659267143,
+    "2005": -0.029474562730574916,
+    "2006": 0.06980722548828555,
+    "2007": 0.2157783893303853,
+    "2008": -0.3583731820495818,
+    "2009": 0.5902656783188305,
+    "2010": 0.13313679247803356,
+    "2011": 0.02194480287081424,
+    "2012": 0.19429663356657167,
+    "2013": 0.46382792002844675,
+    "2014": 0.2366890364570191,
+    "2015": 0.07448365140094437,
+    "2016": 0.05262561979811897,
+    "2017": 0.41347964358675826,
+    "2018": 0.010779783227543804,
+    "2019": 0.4062951003939479,
+    "2020": 0.5345103078999958,
+    "2021": 0.3391301416898256,
+    "2022": -0.3412169222491992,
+    "2023": 0.6414443600835482,
+    "2024": 0.29885779986376226,
+    "2025": 0.15535987072986157,
+    "2026": -0.004277134544737882
+   }
+  },
+  "fixed_same_average": {
+   "full": {
+    "cagr": 0.10647332739735749,
+    "mdd": -0.8705775229403043
+   },
+   "recent": {
+    "cagr": 0.16822673015510503,
+    "mdd": -0.5810358734444865
+   }
+  },
+  "markets": {
+   "AT": {
+    "excess_per_year": -0.008778281583353998,
+    "months": 391,
+    "start": "1994-05"
+   },
+   "AU": {
+    "excess_per_year": -0.0026247367426946062,
+    "months": 570,
+    "start": "1979-06"
+   },
+   "BE": {
+    "excess_per_year": 0.002440723536663385,
+    "months": 489,
+    "start": "1986-03"
+   },
+   "CA": {
+    "excess_per_year": 0.0003645662355271005,
+    "months": 840,
+    "start": "1956-12"
+   },
+   "DE": {
+    "excess_per_year": 0.008338134203470647,
+    "months": 415,
+    "start": "1992-05"
+   },
+   "DK": {
+    "excess_per_year": 0.02350331551100651,
+    "months": 479,
+    "start": "1987-01"
+   },
+   "ES": {
+    "excess_per_year": 0.011812072885990663,
+    "months": 472,
+    "start": "1987-08"
+   },
+   "FI": {
+    "excess_per_year": 0.01101826857229582,
+    "months": 451,
+    "start": "1989-05"
+   },
+   "FR": {
+    "excess_per_year": -0.006777574119516131,
+    "months": 511,
+    "start": "1984-05"
+   },
+   "GB": {
+    "excess_per_year": -0.0038503663868478376,
+    "months": 511,
+    "start": "1984-05"
+   },
+   "IE": {
+    "excess_per_year": 0.02000426850128994,
+    "months": 511,
+    "start": "1984-05"
+   },
+   "IT": {
+    "excess_per_year": 0.011379310460637958,
+    "months": 511,
+    "start": "1984-05"
+   },
+   "JP": {
+    "excess_per_year": 0.011839160174479226,
+    "months": 296,
+    "start": "2002-04"
+   },
+   "KR": {
+    "excess_per_year": 0.0014966302102130294,
+    "months": 431,
+    "start": "1991-01"
+   },
+   "NL": {
+    "excess_per_year": -0.00034161793774840633,
+    "months": 511,
+    "start": "1984-05"
+   },
+   "NO": {
+    "excess_per_year": 0.01899914349111933,
+    "months": 439,
+    "start": "1990-05"
+   },
+   "SE": {
+    "excess_per_year": 0.013827614560751093,
+    "months": 511,
+    "start": "1984-05"
+   }
+  },
+  "share_of_months": {
+   "0.5": 0.09309309309309309,
+   "0.75": 0.03303303303303303,
+   "1.0": 0.17417417417417416,
+   "1.25": 0.6996996996996997
+  },
+  "strategy_10bp": {
+   "full": {
+    "cagr": 0.12716805972098655,
+    "mdd": -0.7643089802875829
+   },
+   "recent": {
+    "cagr": 0.1728734766862372,
+    "mdd": -0.45476807743292236
+   }
+  }
+ },
+ "strategy": {
+  "full": {
+   "cagr": 0.12522060630051657,
+   "mdd": -0.7657691422680908
+  },
+  "recent": {
+   "cagr": 0.1711054282239124,
+   "mdd": -0.45646481758799307
+  }
+ },
+ "windows": {
+  "full": [
+   "1999-03-10",
+   "2026-12-18"
+  ],
+  "recent": [
+   "2006-12-29",
+   "2026-12-18"
+  ]
+ }
+}

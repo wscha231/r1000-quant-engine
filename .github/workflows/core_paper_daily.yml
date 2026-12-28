@@ -1,0 +1,405 @@
+name: Core Paper daily
+
+# Forward paper account that holds the approved target, QQQ 100%
+# (research/qqq_core/PAPER_CORE_V1.md), and the monthly report. Each run records
+# every completed session since the last one, so a late or failed run is
+# repaired by the next slot. The ledger and the report stay in Google Drive.
+# Logs carry counts and dates only.
+#
+# Eight watched accounts run beside it: one leaves half of QQQ for bills and gold while a market
+# warning is on (research/qqq_core/PAPER_GUARD_V1.md), one holds 125 to 50% of the market by its
+# state (research/qqq_core/PAPER_LADDER_V1.md), one holds QLD 50%, gold 25% and
+# trend-following 25% (research/qqq_core/PAPER_MIX_V1.md), one copies Duquesne's
+# 13F filings (research/qqq_core/PAPER_COPY_V1.md), one holds the AI's monthly
+# stock picks (research/qqq_core/prereg/AI_PICKS_V1.md; the score files are put on
+# Drive by a monthly Claude session), one is managed actively
+# (research/qqq_core/PAPER_ACTIVE_V1.md; its stock lists and its hash-checked warning
+# rule are private), one holds at most eight stocks and bills
+# (research/qqq_core/PAPER_FOCUS_V1.md; its monthly lists are private), one holds at
+# most eight stocks chosen by reading results and filings
+# (research/qqq_core/PAPER_CHOSEN_V1.md; its lists are private). If one fails, the
+# other accounts and the report are still recorded and only the last step turns the
+# run red.
+#
+# The run also stores closes and corporate actions of a private watch list
+# (data_system/collectors/alpaca_watch.py). That is data for research, not an account.
+
+on:
+  schedule:
+    - cron: '10 23 * * 1-5'   # after the close (18:10 / 19:10 New York)
+    - cron: '10 5 * * 2-6'    # retry slot
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: core-paper
+  cancel-in-progress: false
+
+jobs:
+  paper:
+    # One writer: only the default branch's code may advance the account.
+    if: github.ref == 'refs/heads/master'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      GDRIVE_FOLDER_NAME: r1000_top30_institutional
+      # Not RCLONE_*: rclone reads RCLONE_<FLAG> variables as its own flags.
+      CORE_RCLONE_VERSION: 1.75.0
+      CORE_RCLONE_ZIP_SHA256: aa2804e08f48250e71009c727124b6341cd0288465804a9a09d14663cabafbaa
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install "pandas>=2.2.0,<3.0" "numpy" "pyarrow>=15.0.0" "requests>=2.31.0" "yfinance>=0.2.40" \
+            "pandas_market_calendars>=4.4.0"
+
+      - name: Check the engine on synthetic prices
+        run: |
+          python tests/core_paper_smoke.py
+          python tests/mix_paper_smoke.py
+          python tests/copy_paper_smoke.py
+          python tests/ai_picks_smoke.py
+          python tests/active_paper_smoke.py
+          python tests/guard_paper_smoke.py
+          python tests/ladder_paper_smoke.py
+          python tests/focus_paper_smoke.py
+          python tests/chosen_paper_smoke.py
+          python tests/system_smoke.py
+          python tests/watch_prices_smoke.py
+
+      - name: Configure rclone
+        env:
+          GOOGLE_SERVICE_ACCOUNT_KEY: ${{ secrets.GOOGLE_SERVICE_ACCOUNT_KEY }}
+          RCLONE_CONFIG_GDRIVE: ${{ secrets.RCLONE_CONFIG_GDRIVE }}
+          GDRIVE_ROOT_FOLDER_ID: ${{ vars.GDRIVE_ROOT_FOLDER_ID || secrets.GDRIVE_ROOT_FOLDER_ID }}
+        run: |
+          set -euo pipefail
+          if [ -z "${RCLONE_CONFIG_GDRIVE:-}" ] && [ -z "${GOOGLE_SERVICE_ACCOUNT_KEY:-}" ]; then
+            echo "::error::No Google Drive auth: the paper ledger must not run without durable storage"
+            exit 1
+          fi
+          zip="$RUNNER_TEMP/rclone.zip"
+          curl -fsSLo "$zip" "https://downloads.rclone.org/v${CORE_RCLONE_VERSION}/rclone-v${CORE_RCLONE_VERSION}-linux-amd64.zip"
+          echo "${CORE_RCLONE_ZIP_SHA256}  $zip" | sha256sum --check --strict
+          unzip -q "$zip" -d "$RUNNER_TEMP/rclone"
+          sudo install -m 0755 "$RUNNER_TEMP/rclone/rclone-v${CORE_RCLONE_VERSION}-linux-amd64/rclone" /usr/local/bin/rclone
+          mkdir -p ~/.config/rclone
+          if [ -n "${RCLONE_CONFIG_GDRIVE:-}" ]; then
+            echo "$RCLONE_CONFIG_GDRIVE" > ~/.config/rclone/rclone.conf
+          else
+            echo "$GOOGLE_SERVICE_ACCOUNT_KEY" > "$RUNNER_TEMP/sa.json"
+            {
+              printf '%s\n' '[gdrive]' 'type = drive' 'scope = drive' "service_account_file = $RUNNER_TEMP/sa.json"
+              if [ -n "${GDRIVE_ROOT_FOLDER_ID:-}" ]; then
+                printf 'root_folder_id = %s\n' "$GDRIVE_ROOT_FOLDER_ID"
+              fi
+            } > ~/.config/rclone/rclone.conf
+          fi
+          if [ -n "${GDRIVE_ROOT_FOLDER_ID:-}" ]; then
+            ROOT="gdrive:"
+          else
+            ROOT="gdrive:${GDRIVE_FOLDER_NAME}/"
+          fi
+          {
+            echo "CORE=${ROOT}paper_core"
+            echo "STOCKS=${ROOT}paper_clean_v2"
+            echo "VAULT=${ROOT}data_vault"
+            echo "LEDGER=$RUNNER_TEMP/core/qqq100.jsonl"
+            echo "MIX_LEDGER=$RUNNER_TEMP/core/qld_gold_trend.jsonl"
+            echo "COPY_LEDGER=$RUNNER_TEMP/core/duquesne.jsonl"
+            echo "AI_LEDGER=$RUNNER_TEMP/core/ai_picks.jsonl"
+            echo "AI_SCORES=$RUNNER_TEMP/ai_scores"
+            echo "ACTIVE_LEDGER=$RUNNER_TEMP/core/active.jsonl"
+            echo "GUARD_LEDGER=$RUNNER_TEMP/core/guard.jsonl"
+            echo "LADDER_LEDGER=$RUNNER_TEMP/core/ladder.jsonl"
+            echo "ACTIVE_INPUTS=$RUNNER_TEMP/active_inputs"
+            echo "FOCUS_LEDGER=$RUNNER_TEMP/core/focus.jsonl"
+            echo "FOCUS_INPUTS=$RUNNER_TEMP/focus_inputs"
+            echo "CHOSEN_LEDGER=$RUNNER_TEMP/core/chosen.jsonl"
+            echo "CHOSEN_INPUTS=$RUNNER_TEMP/chosen_inputs"
+            echo "R1000_PRIVATE_DATA_DIR=$RUNNER_TEMP/private_store"
+          } >> "$GITHUB_ENV"
+
+      - name: Restore the ledger
+        run: |
+          set -euo pipefail
+          mkdir -p "$(dirname "$LEDGER")"
+          set +e
+          rclone lsf -R --files-only "$CORE" > "$RUNNER_TEMP/core_ls.txt" 2> "$RUNNER_TEMP/core_ls.err"
+          code=$?
+          set -e
+          if [ "$code" -ne 0 ] && [ "$code" -ne 3 ]; then   # 3 = the folder does not exist yet
+            echo "::error::Drive listing failed (exit $code); refusing to run without the ledger"
+            exit 1
+          fi
+          if grep -qx 'qqq100.jsonl' "$RUNNER_TEMP/core_ls.txt"; then
+            rclone copyto "$CORE/qqq100.jsonl" "$LEDGER"
+          elif grep -q '^history/qqq100_' "$RUNNER_TEMP/core_ls.txt"; then
+            echo "::error::the ledger is gone but monthly copies exist; restore it from paper_core/history first"
+            exit 1
+          else
+            echo "[core_paper] no ledger on Drive yet: this run opens the account"
+          fi
+
+      - name: Record the new sessions
+        id: paper
+        run: python research/qqq_core/paper_core.py run --ledger "$LEDGER" --code-sha "$GITHUB_SHA"
+
+      - name: Save the ledger
+        # Also after a blocked run: sessions recorded before the block are complete and stay valid.
+        if: always() && steps.paper.outcome != 'skipped'
+        run: |
+          set -euo pipefail
+          [ -s "$LEDGER" ] || exit 0
+          rclone copyto "$LEDGER" "$CORE/qqq100.jsonl"
+          rclone copyto "$LEDGER" "$CORE/history/qqq100_$(date -u +%Y-%m).jsonl"
+
+      - name: Record the watched account of QLD, gold and trend-following
+        id: mix
+        continue-on-error: true
+        env:
+          ALPACA_API_KEY: ${{ secrets.ALPACA_API_KEY }}
+          ALPACA_API_SECRET: ${{ secrets.ALPACA_API_SECRET }}
+        run: |
+          set +e -uo pipefail   # GitHub starts bash with -e, which would stop before the upload
+          if grep -qx 'qld_gold_trend.jsonl' "$RUNNER_TEMP/core_ls.txt"; then
+            rclone copyto "$CORE/qld_gold_trend.jsonl" "$MIX_LEDGER" || exit 1
+          elif grep -q '^history/qld_gold_trend_' "$RUNNER_TEMP/core_ls.txt"; then
+            echo "::error::the QLD, gold and trend ledger is gone but monthly copies exist; restore it from paper_core/history first"
+            exit 1
+          fi
+          python research/qqq_core/paper_mix.py run --ledger "$MIX_LEDGER" --code-sha "$GITHUB_SHA"; code=$?
+          # Also after a blocked run: sessions recorded before the block are complete and stay valid.
+          if [ -s "$MIX_LEDGER" ]; then
+            rclone copyto "$MIX_LEDGER" "$CORE/qld_gold_trend.jsonl" || code=1
+            rclone copyto "$MIX_LEDGER" "$CORE/history/qld_gold_trend_$(date -u +%Y-%m).jsonl" || code=1
+          fi
+          exit "$code"
+
+      - name: Record the watched copy account
+        id: copy
+        continue-on-error: true
+        env:
+          ALPACA_API_KEY: ${{ secrets.ALPACA_API_KEY }}
+          ALPACA_API_SECRET: ${{ secrets.ALPACA_API_SECRET }}
+        run: |
+          set +e -uo pipefail   # GitHub starts bash with -e, which would stop before the upload
+          if grep -qx 'duquesne.jsonl' "$RUNNER_TEMP/core_ls.txt"; then
+            rclone copyto "$CORE/duquesne.jsonl" "$COPY_LEDGER" || exit 1
+          elif grep -q '^history/duquesne_' "$RUNNER_TEMP/core_ls.txt"; then
+            echo "::error::the copy ledger is gone but monthly copies exist; restore it from paper_core/history first"
+            exit 1
+          fi
+          python research/qqq_core/paper_copy.py run --ledger "$COPY_LEDGER" --code-sha "$GITHUB_SHA"; code=$?
+          # Also after a blocked run: sessions recorded before the block are complete and stay valid.
+          if [ -s "$COPY_LEDGER" ]; then
+            rclone copyto "$COPY_LEDGER" "$CORE/duquesne.jsonl" || code=1
+            rclone copyto "$COPY_LEDGER" "$CORE/history/duquesne_$(date -u +%Y-%m).jsonl" || code=1
+          fi
+          exit "$code"
+
+      - name: Record the watched account of AI picks
+        id: ai
+        continue-on-error: true
+        env:
+          ALPACA_API_KEY: ${{ secrets.ALPACA_API_KEY }}
+          ALPACA_API_SECRET: ${{ secrets.ALPACA_API_SECRET }}
+        run: |
+          set +e -uo pipefail
+          if grep -qx 'ai_picks.jsonl' "$RUNNER_TEMP/core_ls.txt"; then
+            rclone copyto "$CORE/ai_picks.jsonl" "$AI_LEDGER" || exit 1
+          elif grep -q '^history/ai_picks_' "$RUNNER_TEMP/core_ls.txt"; then
+            echo "::error::the AI ledger is gone but monthly copies exist; restore it from paper_core/history first"
+            exit 1
+          fi
+          mkdir -p "$AI_SCORES"
+          if grep -q '^ai_picks/scores_' "$RUNNER_TEMP/core_ls.txt"; then
+            # The account trades at the first close after a file was stored. The time it goes by is when Drive created
+            # the file, not the modification time, which an uploader can bring along from another computer.
+            rclone copy "$CORE/ai_picks" "$AI_SCORES" --include 'scores_*.jsonl' --drive-use-created-date || exit 1
+          fi
+          python research/qqq_core/paper_ai.py run --ledger "$AI_LEDGER" --scores "$AI_SCORES" --code-sha "$GITHUB_SHA"; code=$?
+          if [ -s "$AI_LEDGER" ]; then
+            rclone copyto "$AI_LEDGER" "$CORE/ai_picks.jsonl" || code=1
+            rclone copyto "$AI_LEDGER" "$CORE/history/ai_picks_$(date -u +%Y-%m).jsonl" || code=1
+          fi
+          exit "$code"
+
+      - name: Record the watched account that is managed actively
+        id: active
+        continue-on-error: true
+        env:
+          ALPACA_API_KEY: ${{ secrets.ALPACA_API_KEY }}
+          ALPACA_API_SECRET: ${{ secrets.ALPACA_API_SECRET }}
+        run: |
+          set +e -uo pipefail
+          if grep -qx 'active.jsonl' "$RUNNER_TEMP/core_ls.txt"; then
+            rclone copyto "$CORE/active.jsonl" "$ACTIVE_LEDGER" || exit 1
+          elif grep -q '^history/active_' "$RUNNER_TEMP/core_ls.txt"; then
+            echo "::error::the active ledger is gone but monthly copies exist; restore it from paper_core/history first"
+            exit 1
+          fi
+          mkdir -p "$ACTIVE_INPUTS"
+          if grep -q '^active/' "$RUNNER_TEMP/core_ls.txt"; then
+            # A stock list counts from the first close after Drive created the file, as with the AI's scores.
+            rclone copy "$CORE/active" "$ACTIVE_INPUTS" --include 'stocks_*.json' --include 'warning_v1.py' --drive-use-created-date || exit 1
+          fi
+          timeout 10m python research/qqq_core/paper_active.py run --ledger "$ACTIVE_LEDGER" --inputs "$ACTIVE_INPUTS" --code-sha "$GITHUB_SHA"; code=$?
+          if [ -s "$ACTIVE_LEDGER" ]; then
+            rclone copyto "$ACTIVE_LEDGER" "$CORE/active.jsonl" || code=1
+            rclone copyto "$ACTIVE_LEDGER" "$CORE/history/active_$(date -u +%Y-%m).jsonl" || code=1
+          fi
+          exit "$code"
+
+      - name: Record the watched account that leaves QQQ in a warning
+        id: guard
+        continue-on-error: true
+        env:
+          ALPACA_API_KEY: ${{ secrets.ALPACA_API_KEY }}
+          ALPACA_API_SECRET: ${{ secrets.ALPACA_API_SECRET }}
+        run: |
+          set +e -uo pipefail
+          if grep -qx 'guard.jsonl' "$RUNNER_TEMP/core_ls.txt"; then
+            rclone copyto "$CORE/guard.jsonl" "$GUARD_LEDGER" || exit 1
+          elif grep -q '^history/guard_' "$RUNNER_TEMP/core_ls.txt"; then
+            echo "::error::the guard ledger is gone but monthly copies exist; restore it from paper_core/history first"
+            exit 1
+          fi
+          python research/qqq_core/paper_guard.py run --ledger "$GUARD_LEDGER" --code-sha "$GITHUB_SHA"; code=$?
+          if [ -s "$GUARD_LEDGER" ]; then
+            rclone copyto "$GUARD_LEDGER" "$CORE/guard.jsonl" || code=1
+            rclone copyto "$GUARD_LEDGER" "$CORE/history/guard_$(date -u +%Y-%m).jsonl" || code=1
+          fi
+          exit "$code"
+
+      - name: Record the watched account that holds more or less of the market by its state
+        id: ladder
+        continue-on-error: true
+        env:
+          ALPACA_API_KEY: ${{ secrets.ALPACA_API_KEY }}
+          ALPACA_API_SECRET: ${{ secrets.ALPACA_API_SECRET }}
+        run: |
+          set +e -uo pipefail
+          if grep -qx 'ladder.jsonl' "$RUNNER_TEMP/core_ls.txt"; then
+            rclone copyto "$CORE/ladder.jsonl" "$LADDER_LEDGER" || exit 1
+          elif grep -q '^history/ladder_' "$RUNNER_TEMP/core_ls.txt"; then
+            echo "::error::the ladder ledger is gone but monthly copies exist; restore it from paper_core/history first"
+            exit 1
+          fi
+          python research/qqq_core/paper_ladder.py run --ledger "$LADDER_LEDGER" --code-sha "$GITHUB_SHA"; code=$?
+          if [ -s "$LADDER_LEDGER" ]; then
+            rclone copyto "$LADDER_LEDGER" "$CORE/ladder.jsonl" || code=1
+            rclone copyto "$LADDER_LEDGER" "$CORE/history/ladder_$(date -u +%Y-%m).jsonl" || code=1
+          fi
+          exit "$code"
+
+      - name: Record the watched account of at most eight stocks and bills
+        id: focus
+        continue-on-error: true
+        env:
+          ALPACA_API_KEY: ${{ secrets.ALPACA_API_KEY }}
+          ALPACA_API_SECRET: ${{ secrets.ALPACA_API_SECRET }}
+        run: |
+          set +e -uo pipefail
+          if grep -qx 'focus.jsonl' "$RUNNER_TEMP/core_ls.txt"; then
+            rclone copyto "$CORE/focus.jsonl" "$FOCUS_LEDGER" || exit 1
+          elif grep -q '^history/focus_' "$RUNNER_TEMP/core_ls.txt"; then
+            echo "::error::the ledger of the eight-stock account is gone but monthly copies exist; restore it from paper_core/history first"
+            exit 1
+          fi
+          mkdir -p "$FOCUS_INPUTS"
+          if grep -q '^focus/' "$RUNNER_TEMP/core_ls.txt"; then
+            # A list counts from the first close after Drive created the file, as with the AI's scores.
+            rclone copy "$CORE/focus" "$FOCUS_INPUTS" --include 'focus_*.json' --drive-use-created-date || exit 1
+          fi
+          python research/qqq_core/paper_focus.py run --ledger "$FOCUS_LEDGER" --inputs "$FOCUS_INPUTS" --code-sha "$GITHUB_SHA"; code=$?
+          if [ -s "$FOCUS_LEDGER" ]; then
+            rclone copyto "$FOCUS_LEDGER" "$CORE/focus.jsonl" || code=1
+            rclone copyto "$FOCUS_LEDGER" "$CORE/history/focus_$(date -u +%Y-%m).jsonl" || code=1
+          fi
+          exit "$code"
+
+      - name: Record the watched account of stocks chosen by reading
+        id: chosen
+        continue-on-error: true
+        env:
+          ALPACA_API_KEY: ${{ secrets.ALPACA_API_KEY }}
+          ALPACA_API_SECRET: ${{ secrets.ALPACA_API_SECRET }}
+        run: |
+          set +e -uo pipefail
+          if grep -qx 'chosen.jsonl' "$RUNNER_TEMP/core_ls.txt"; then
+            rclone copyto "$CORE/chosen.jsonl" "$CHOSEN_LEDGER" || exit 1
+          elif grep -q '^history/chosen_' "$RUNNER_TEMP/core_ls.txt"; then
+            echo "::error::the ledger of the chosen stocks is gone but monthly copies exist; restore it from paper_core/history first"
+            exit 1
+          fi
+          mkdir -p "$CHOSEN_INPUTS"
+          if grep -q '^chosen/' "$RUNNER_TEMP/core_ls.txt"; then
+            # A list counts from the first close after Drive created the file, as with the AI's scores.
+            rclone copy "$CORE/chosen" "$CHOSEN_INPUTS" --include 'chosen_*.json' --drive-use-created-date || exit 1
+          fi
+          python research/qqq_core/paper_chosen.py run --ledger "$CHOSEN_LEDGER" --inputs "$CHOSEN_INPUTS" --code-sha "$GITHUB_SHA"; code=$?
+          if [ -s "$CHOSEN_LEDGER" ]; then
+            rclone copyto "$CHOSEN_LEDGER" "$CORE/chosen.jsonl" || code=1
+            rclone copyto "$CHOSEN_LEDGER" "$CORE/history/chosen_$(date -u +%Y-%m).jsonl" || code=1
+          fi
+          exit "$code"
+
+      - name: Store prices of the private watch list
+        id: watch
+        continue-on-error: true
+        env:
+          ALPACA_API_KEY: ${{ secrets.ALPACA_API_KEY }}
+          ALPACA_API_SECRET: ${{ secrets.ALPACA_API_SECRET }}
+        run: |
+          set -euo pipefail
+          if ! grep -qx 'watch/request.json' "$RUNNER_TEMP/core_ls.txt"; then
+            echo "[watch] no list on Drive"
+            exit 0
+          fi
+          rclone copyto "$CORE/watch/request.json" "$RUNNER_TEMP/watch_request.json"
+          mkdir -p "$RUNNER_TEMP/watch"
+          python data_system/collectors/alpaca_watch.py --request "$RUNNER_TEMP/watch_request.json" --out "$RUNNER_TEMP/watch" --have "$RUNNER_TEMP/core_ls.txt"
+          rclone copy --immutable "$RUNNER_TEMP/watch" "$CORE/watch"
+
+      - name: Store the monthly report as a Google document
+        run: |
+          set -euo pipefail
+          rclone copyto "$STOCKS/ledger/summary.json" "$RUNNER_TEMP/stocks.json" || true
+          rclone copyto "$STOCKS/LAST_RUN.json" "$RUNNER_TEMP/stocks_run.json" || true
+          rclone lsf -R --files-only "$VAULT" > "$RUNNER_TEMP/vault.txt" || true
+          python research/qqq_core/monthly_report.py --ledger "$LEDGER" --out "$RUNNER_TEMP/report" --mix "$MIX_LEDGER" --copy "$COPY_LEDGER" --ai "$AI_LEDGER" \
+            --active "$ACTIVE_LEDGER" --guard "$GUARD_LEDGER" --ladder "$LADDER_LEDGER" --focus "$FOCUS_LEDGER" --chosen "$CHOSEN_LEDGER" \
+            --stocks "$RUNNER_TEMP/stocks.json" --stocks-run "$RUNNER_TEMP/stocks_run.json" --vault "$RUNNER_TEMP/vault.txt"
+          # One document per month: written once, so notes added to it are never overwritten.
+          asdoc=(--drive-import-formats html --drive-export-formats html)
+          rclone mkdir "$CORE/reports"
+          rclone lsf --files-only "${asdoc[@]}" "$CORE/reports" > "$RUNNER_TEMP/reports.txt"
+          for f in "$RUNNER_TEMP"/report/*.html; do
+            [ -e "$f" ] || continue
+            name="$(basename "$f")"
+            if grep -Fxq "$name" "$RUNNER_TEMP/reports.txt"; then
+              echo "[report] already stored"
+            else
+              rclone copyto "${asdoc[@]}" "$f" "$CORE/reports/$name"
+              echo "[report] stored"
+            fi
+          done
+
+      - name: Fail if a watched account failed
+        if: always() && (steps.watch.outcome == 'failure' || steps.mix.outcome == 'failure' || steps.copy.outcome == 'failure' || steps.ai.outcome == 'failure' || steps.active.outcome == 'failure' || steps.guard.outcome == 'failure' || steps.ladder.outcome == 'failure' || steps.focus.outcome == 'failure' || steps.chosen.outcome == 'failure')
+        run: |
+          echo "::error::a watched account was not updated (QLD mix: ${{ steps.mix.outcome }}, copy: ${{ steps.copy.outcome }}, AI picks: ${{ steps.ai.outcome }}, active: ${{ steps.active.outcome }}, guard: ${{ steps.guard.outcome }}, ladder: ${{ steps.ladder.outcome }}, eight stocks: ${{ steps.focus.outcome }}, chosen stocks: ${{ steps.chosen.outcome }}, watch list prices: ${{ steps.watch.outcome }}); the QQQ account was"
+          exit 1

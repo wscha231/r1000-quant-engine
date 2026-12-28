@@ -1,0 +1,53 @@
+name: Data source probe
+
+# Asks the vendors whose keys are stored here which data the present plans open.
+# The log holds results, counts and dates only; nothing is stored. Runs by hand,
+# and once when the probe itself changes on master. One key per vendor.
+# FMP is asked only in a run by hand that says when a person last saw the shared
+# quota (docs/AGENT_API_ACCESS_CONTRACT.md); EODHD reports its own.
+
+on:
+  workflow_dispatch:
+    inputs:
+      fmp_quota_verified_at_utc:
+        description: When you saw at least 10 FMP requests left (UTC, e.g. 2026-12-26T09:00:00Z, 15 minutes at most); empty skips FMP
+        type: string
+        default: ''
+  push:
+    branches: [master]
+    paths:
+      - data_system/collectors/source_probe.py
+      - .github/workflows/data_source_probe.yml
+
+permissions:
+  contents: read
+
+concurrency:
+  # The estimate collector's group: never use the vendors' quota at the same time.
+  group: earnings-estimates-daily-durable-archive
+  cancel-in-progress: false
+
+jobs:
+  probe:
+    if: github.ref == 'refs/heads/master'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Ask each vendor
+        env:
+          FMP_API_KEY: ${{ secrets.FMP_API_KEY }}
+          FINNHUB_API_KEY: ${{ secrets.FINNHUB_API_KEY }}
+          EODHD_API_KEY: ${{ secrets.EODHD_API_KEY }}
+          TWELVE_API_KEY: ${{ secrets.TWELVE_API_KEY }}
+          FMP_QUOTA_VERIFIED_AT_UTC: ${{ inputs.fmp_quota_verified_at_utc }}
+        run: python data_system/collectors/source_probe.py

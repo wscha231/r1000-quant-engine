@@ -1,0 +1,150 @@
+{
+ "choose": {
+  "low_accruals": {
+   "mean_per_year": 0.04980149425287356,
+   "months": 522,
+   "t": 2.9878834300747448,
+   "vol_per_year": 0.10993180333924385
+  },
+  "low_asset_growth": {
+   "mean_per_year": 0.039404022988505746,
+   "months": 522,
+   "t": 2.016314562134379,
+   "vol_per_year": 0.12889227985061855
+  },
+  "low_issuance": {
+   "mean_per_year": 0.06134089655172414,
+   "months": 522,
+   "t": 4.3129732617211,
+   "vol_per_year": 0.09380327081914844
+  },
+  "profitability": {
+   "mean_per_year": 0.016098597701149426,
+   "months": 522,
+   "t": 0.9626665880041537,
+   "vol_per_year": 0.11029524187403002
+  },
+  "trend": {
+   "mean_per_year": 0.07623448275862069,
+   "months": 522,
+   "t": 2.533706373803384,
+   "vol_per_year": 0.19844483623748002
+  },
+  "value": {
+   "mean_per_year": 0.02960085057471264,
+   "months": 522,
+   "t": 1.3849139241070714,
+   "vol_per_year": 0.1409697849877837
+  }
+ },
+ "choose_months": [
+  "1963-07",
+  "2006-12"
+ ],
+ "commit": "0e67ab7521db6c9adcc8f56edf1bad00dbd38821",
+ "decision": {
+  "stock_weight": 0.0,
+  "verdict": "FAIL"
+ },
+ "inputs_sha256": {
+  "25_Portfolios_5x5.zip": "2620276e6c6bc05e53ced0e329e4285ade808c5f27e195e4bf4615a87e1b1e81",
+  "25_Portfolios_ME_AC_5x5.zip": "900798d470249f304d5bea1a702d54d78c4a665288291c0ed2e15bad66c1734c",
+  "25_Portfolios_ME_INV_5x5.zip": "4ead310a59ffcae13f9c6edbd098c18f8e71c81bcf6b097beb89349d8e7a9a1e",
+  "25_Portfolios_ME_NI_5x5.zip": "d6fa93c1183586baefbb6e5db09becffe31bab14f0f0dc6c0a1588b04421a73a",
+  "25_Portfolios_ME_OP_5x5.zip": "28ee77377182c0592adf9894408247007abcf08dd5c5187e7f786d0d0922b0a7",
+  "25_Portfolios_ME_Prior_12_2.zip": "2269de816422641ed16194cf04ed8d4eca428ef46f883f72ef09378042ea900e"
+ },
+ "kept": [
+  "trend",
+  "low_issuance",
+  "low_asset_growth",
+  "low_accruals"
+ ],
+ "reference": {
+  "all_six_2007_on": {
+   "mean_per_year": 0.01598912605042017,
+   "months": 238,
+   "t": 1.046532058006192,
+   "vol_per_year": 0.06804089934345607
+  },
+  "each_signal_2007_on": {
+   "low_accruals": {
+    "mean_per_year": 0.010568016806722685,
+    "months": 238,
+    "t": 0.4655461633634585,
+    "vol_per_year": 0.10109474912775597
+   },
+   "low_asset_growth": {
+    "mean_per_year": -0.019891815126050413,
+    "months": 238,
+    "t": -0.6835071329765356,
+    "vol_per_year": 0.12960722693908008
+   },
+   "low_issuance": {
+    "mean_per_year": 0.016080605042016815,
+    "months": 238,
+    "t": 0.4888874122089178,
+    "vol_per_year": 0.14648440303640312
+   },
+   "profitability": {
+    "mean_per_year": 0.0437181680672269,
+    "months": 238,
+    "t": 1.181981690039411,
+    "vol_per_year": 0.1647210347689495
+   },
+   "trend": {
+    "mean_per_year": 0.04226722689075631,
+    "months": 238,
+    "t": 0.7596458631627524,
+    "vol_per_year": 0.24779379871632753
+   },
+   "value": {
+    "mean_per_year": 0.0031925546218487372,
+    "months": 238,
+    "t": 0.07906773972467047,
+    "vol_per_year": 0.17981953402406672
+   }
+  },
+  "first_half": {
+   "mean_per_year": 0.016183411764705884,
+   "months": 119,
+   "t": 0.6609970939270854,
+   "vol_per_year": 0.07709982492138859
+  },
+  "good_side_minus_market": {
+   "mean_per_year": 0.006908434142563994,
+   "months": 238,
+   "t": 0.8399002745298841,
+   "vol_per_year": 0.03663108260824686
+  },
+  "kept_mix_1963_2006": {
+   "mean_per_year": 0.05669522413793104,
+   "months": 522,
+   "t": 4.8881290540016,
+   "vol_per_year": 0.07649771125359575
+  },
+  "market_adjusted": {
+   "beta": -0.22241938345441514,
+   "mean_per_year": 0.038750303200980454,
+   "months": 238,
+   "t": 2.165475699472554,
+   "vol_per_year": 0.07969290275339916
+  },
+  "second_half": {
+   "mean_per_year": 0.008328605042016816,
+   "months": 119,
+   "t": 0.27443766730531116,
+   "vol_per_year": 0.09556775982979034
+  }
+ },
+ "test": {
+  "mean_per_year": 0.012256008403361354,
+  "months": 238,
+  "t": 0.629907709445673,
+  "vol_per_year": 0.0866502822803423
+ },
+ "test_months": [
+  "2007-01",
+  "2026-10"
+ ]
+}

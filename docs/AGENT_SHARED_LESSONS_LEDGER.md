@@ -1,5 +1,12 @@
 # Agent Shared Lessons Ledger
 
+## 2026-12-28 — Reconcile the Paper and Parquet validation registrations
+
+After #953, both branches expected 251 entries for different inventories.
+Retain both tests and both A6 dependency sets, then verify all 252 programs
+and the actual process exit. For a held ETF, compare declared distributions
+with cash changes at full precision before reporting rounded dollar amounts.
+
 ## 2026-12-21 — An optional state key can bypass a restart check
 
 Verify the restored corporate-action map against a separate committed
@@ -11872,6 +11879,22 @@ The early-cycle gate gave identical positive credit to missing and observed-flat
   counterpart, and coordinate a short integration window before another exact-
   head check. Old-head green is not validation of the new aligned head.
 
+- Cause found 2026-12-24 for these "terminate called without an active exception" aborts, also
+  seen on PRs 948, 950, 951 and 952. `pandas.read_parquet` hands Arrow a Python file object (or
+  Python bytes). An Arrow thread can drop the last reference while the interpreter shuts down;
+  asking for the GIL then ends that thread inside a C++ destructor and the process aborts after
+  its work succeeded. Three small reads and exit, four processes at a time, pyarrow 23.0.1 on
+  Python 3.12: 17 aborts in 120 from a path, 15 in 100 from memory. With Arrow opening the
+  file itself: 0 in 200 and 0 in 200.
+- `tools/python_startup/sitecustomize.py`, put on PYTHONPATH by `tools/run_pr_validation.py`,
+  makes every process a test starts read that way. It is not a retry and it hides no exit code.
+  Wrapping Python bytes in an Arrow buffer is not enough (6 in 110); copy them.
+- The first version replaced `PyArrowImpl.read` and broke `tests/nav_metrics_v2_smoke.py`: the
+  strict input loader recognises pandas' own reader by its code object. Change how pandas opens
+  the source, not the reader, and run every test that reads Parquet before pushing such a change.
+- Scheduled jobs do not load it, so a job that reads Parquet shortly before it exits can still turn
+  red after finishing its work. Python 3.14 is no cure: there the same script hangs at exit.
+
 ## 2026-11-12 — Review publisher evolution must be tested at the actual consumer
 
 - Protected750 passed236/236 and merged, but its first actual public Source
@@ -13415,3 +13438,561 @@ Do not register a lane's own smoke test in `tools/run_pr_validation.py`:
 that runner is pinned by the A6 proof inventory and the long-history
 auto profile, so a one-line registration fails CI and would invalidate the
 standing macro profile. Run the test as a step of the lane's own workflow.
+
+## 2026-12-23 - Portfolio B rule F failed its pre-registered 2016-2018 test
+
+F returned 10.46% a year against 21.04% for QQQ (2016-02-29 to 2018-11-30,
+25bp per side). It ranked at the 20th percentile of 5,000 random portfolios
+drawn from the same candidates. The verdict under the committed rules is FAIL:
+stop tuning F and keep QQQ as the default. See
+`research/portfolio_b/results/F_OOS_2016_2018_V1_RESULT.md`.
+
+- The candidate list moved the result as much as the rule did. Two cash-flow and
+  revenue tag spellings that the original loader rejects cover about 40% of 2016
+  candidates. Without them the percentile is 54, but coverage is only 73%.
+  Check tag coverage by year before reusing a loader on an older period.
+- The original development panel lacks about half of the since-delisted small
+  caps, so its backtest may carry survivorship bias. SEC fails-to-deliver files
+  give usable, sparse prices for those names.
+- Averages can hide offsetting errors. The bridge test's mean CAGR gap was
+  -0.04pp while single schedules differed by -4.2pp and +4.4pp.
+- The Drive connector refuses downloads over 10 MB. Split private archives into
+  parts of 9 MB or less and verify the joined SHA-256.
+
+## 2026-12-23 - QQQ core draft: design traps found before any return was seen
+
+The document is `research/qqq_core/prereg/QQQ_CORE_V1.md`. No strategy return had
+been computed when these were found.
+
+- A percentile against randomly re-drawn portfolios is not a 5% test when the
+  rule keeps similar names from quarter to quarter. In a synthetic world with no
+  edge, 18-24% of runs reached the 95th percentile. A t-value of 1.65 on
+  beta-adjusted excess return let 4-5% through. Rule F failed at the 20th
+  percentile, so its verdict does not change.
+- Average exposure near 1 does not mean index-like risk. A volatility target set
+  to the expanding median carried only 61-90% of the index volatility. Compare
+  realised volatility, not average exposure, when choosing a target.
+- SEC fails-to-deliver files price Nasdaq-100 members on about 30% of days before
+  September 2008 and 70-80% after. They carry no volume, so a dollar-volume
+  filter cannot be applied to names delisted before other sources begin.
+
+## 2026-12-23 - Volatility-scaled QQQ (0 to 1.5x) failed its registered test
+
+Registered in `research/qqq_core/prereg/QQQ_CORE_V1.md`, result in
+`research/qqq_core/results/PART1_V1_RESULT.md`. Verdict FAIL: keep QQQ and do not
+retry with other numbers.
+
+- Over 1999-2026 the rule beat QQQ (11.97% against 10.43% a year, 25bp per side)
+  with a shallower drawdown. The gain came from the 2000-2002 crash. From 2012 it
+  trailed by 1.48 percentage points a year.
+- Ten foreign indexes gave a pooled t-value of 0.32. A US-only test would have
+  shown 2.05 and looked convincing, because the crash was already known.
+- It loses most after a fast crash and rebound (2020 and 2025).
+
+## 2026-12-23 - Nasdaq-100 momentum tilt failed its registered test
+
+Registered in `research/qqq_core/prereg/QQQ_CORE_V1.md`, result in
+`research/qqq_core/results/PART2_V1_RESULT.md`. Verdict FAIL: keep QQQ and do not
+retry with other numbers.
+
+- Top 10 names at index weight, 20 momentum names in place of the other 90:
+  16.08% a year against 15.50% for QQQ (2007-12-31 to 2026-12-18, 25bp per side),
+  same drawdown. Beta-adjusted t-value 0.62; 1.65 was required.
+- The strategy beat 95.4% of 5,000 random picks, so a percentile gate would have
+  passed it. Prefer a t-value of returns against the rebuilt benchmark.
+- Reusable data result: QQQ can be rebuilt with public data including delisted
+  members (daily correlation 0.996, 0.23 percentage points a year apart).
+  Use QQQ filings for weights and SEC fails-to-deliver prices for names Yahoo has
+  dropped. A fails row carries the close of the trading day before its date.
+  Those prices need splits and spin-offs applied by hand and carry no dividends.
+
+## 2026-12-23 - Classic large-cap stock signals failed after 2006
+
+Registered in `research/qqq_core/prereg/SIGNALS_V1.md`, result in
+`research/qqq_core/results/SIGNALS_V1_RESULT.md`. Verdict FAIL: no money on picked
+stocks from these signals.
+
+- Kenneth French portfolios, largest size fifth. Momentum, low issuance, low asset
+  growth and low accruals passed t >= 2.0 on 1963-2006. Their average fell from
+  5.7% a year (t 4.89) to 1.2% (t 0.63) on 2007-2026, before costs.
+- The market-adjusted reference value was t 2.17. The registered gate was the raw
+  spread, so this does not change the verdict. Test it only on data not seen yet.
+
+## 2026-12-23 - Trend and unemployment ladder with a 2x ETF failed its foreign test
+
+Registered in `research/qqq_core/prereg/EXPOSURE_V2.md`, result in
+`research/qqq_core/results/EXPOSURE_V2_RESULT.md`. Verdict FAIL: hold QQQ at 100%.
+
+- On QQQ it returned 12.52% a year against 10.43% (1999-2026, 25bp per side) with a
+  shallower drawdown and passed every US gate. Seventeen foreign markets gave a
+  pooled t-value of 1.37; 2.0 was required after three earlier failures.
+- Since 2006 most of the gain equals a constant 1.12x exposure. Always compare an
+  exposure rule with a fixed mix of the same average exposure.
+- FRED/OECD share prices are monthly averages. Skip one month between decision and
+  return, or averaging creates a false trend profit.
+
+## 2026-12-23 - Analyst changes and concentrated managers' holdings did not pass as stock signals
+
+Registered in `research/qqq_core/prereg/ANALYST_V1.md` and `INSTITUTIONS_V1.md`, result in
+`research/qqq_core/results/STOCK_SIGNALS_2_RESULT.md`. Target stays QQQ 100%.
+
+- Point-in-time Russell 1000, 2016-02..2026-10, top minus bottom fifth after removing past
+  returns and sector: analyst rating/target changes t -0.33 (FAIL), 13F holdings of managers
+  with 10-100 positions t 1.70 (WATCH, 2.24 required because two families were tested).
+- The 13F spread came from the bottom fifth. The top fifth beat the average by 0.4% a year,
+  below the cost of replacing about 29% of it each month. Report the long side separately
+  before planning a long-only book around a long-short result.
+- Yahoo rating history has no delisted tickers. These are rating and target changes, not
+  estimate revisions.
+- Review after the run found code that departed from the registered text (splits undone twice,
+  holders counted per quarter, 13F filings filtered before the first was chosen). First values
+  were t -0.38 and 1.68. The recomputation repeated the same reading of the rules, so it could not
+  catch this: check code against the text line by line before the run. Record in an erratum,
+  before the corrected run, that both results stay and the lower verdict applies.
+
+## 2026-12-23 - Buffett and Druckenmiller rules did not pass
+
+Registered in `research/qqq_core/prereg/MASTERS_V1.md`, result in
+`research/qqq_core/results/MASTERS_V1_RESULT.md`. Target stays QQQ 100%.
+
+- Improving, cash-rich companies held twelve months: t 0.29 (FAIL). Overheated run-ups crashed
+  twice as often as the average stock, yet avoiding them cost 10.9% a year (t -1.63, FAIL).
+  A higher crash rate does not imply a lower average return; test the return.
+- More exposure after falling short rates, less after rising: t 3.68 in 17 foreign markets, but
+  1.3 points a year below QQQ since 1999 with a deeper drawdown (WATCH, no money).
+- Copying Duquesne's 13F returned 20.5% against 17.7% for QQQ, t 0.75, mostly from 2024.
+  It is a reference only: the name was chosen with hindsight and 13-57% of value was not priced.
+- SEC company facts: companies change revenue and cash-flow tags. Join tags and keep the value
+  that was public first, or a third of the 2018-2019 universe silently drops out.
+- Review after the run found groups reset to equal weights every month although the text says
+  bought once and held, and early sales compared with a later candidate list. First values were
+  t 0.08 and -1.50; verdicts did not change. A mean of monthly returns is a rebalanced
+  portfolio. Test holding rules with two stocks that move differently, and recompute from the
+  purchase price, not from the same monthly returns.
+- Run the whole program on random prices before registering. That found a crash in the last
+  month of the reference section without showing any result.
+
+## 2026-12-24 - Ten-year accounts of the Buffett and Druckenmiller parts
+
+Registered in `research/qqq_core/prereg/MASTERS_ACCOUNT_V1.md`, result in
+`research/qqq_core/results/MASTERS_ACCOUNT_V1_RESULT.md`. A description, not a pass test. Target
+stays QQQ 100%.
+
+- 2016-03-01..2026-12-18 after 25bp per side: QQQ 19.6% a year, the combined rule 16.5%, twenty
+  quality stocks 16.7%, rate-based exposure 19.1%, copying Duquesne's 13F 24.2% (t 1.11; 1.3
+  points a year and t 0.31 without 2024).
+- Five random stocks per slot returned 11.7% a year and only 0.2% of 1,000 draws beat QQQ. Show
+  this next to any concentrated stock account: beating random picks is not beating QQQ.
+- A price store built from index members can keep only the small holdings that grew later. Repeat
+  a holdings copy with members of that date only (here 24.6%, so it did not matter).
+- The same store also leaves out holdings that never entered the index. With 93% of the reported
+  value priced (SEC fails files for tickers, Yahoo for prices) the Duquesne copy fell to 22.1% a
+  year, t 0.70, and nothing above QQQ without 2024. Do not quote a copy that prices 70% of a filing.
+- FRED/OECD US three-month rates have no 2020-04 value. Treat an unknown signal as the neutral
+  weight, and look for NaN in a random-price run before the real one.
+
+## 2026-12-24 - Early-leader model failed its sealed 2021-2026 period
+
+Registered in `research/qqq_core/prereg/LEADERS_V1.md`, result in
+`research/qqq_core/results/LEADERS_V1_RESULT.md`. Target stays QQQ 100%.
+
+- Method built on data cut at 2020-12-31, weights re-learnt yearly from finished one-year outcomes.
+  Development 2016-2020: 37.9% a year against 26.3% for QQQ. Sealed 2021-2026: 5.5% against 14.7%,
+  t -0.62, drawdown -55%, better than only 8% of random twenty-stock accounts.
+- Learning "ends in the top tenth" selects volatility. The best hundred names became leaders 1.5
+  times as often as others, and bottom-tenth stocks 2.3 times as often. Learn an average return or
+  count losers too, and look at both tails before registering.
+- A fixed quality, growth, margin and off-the-low score that beat QQQ in 2016-2020 had no edge on
+  about 800 large stocks of 2011-2015 (t -0.2). Test on an earlier period before spending a sealed one.
+- One year (2020) made most of the development gain. Report excess return by year when choosing.
+- Do not re-test a changed target or feature list on 2021-2026; that period has been read.
+- Review after the run found capital spending used before it was public in 0.6% of quarters and random
+  accounts holding cash where the tested one holds QQQ. The corrected run keeps the verdict. A missing
+  value filled with zero still needs the date of the value when it does exist.
+
+## 2026-12-24 - Proven concentrated managers' largest positions failed the sealed 2021-2026 period
+
+Registered in `research/qqq_core/prereg/CONCENTRATION_V1.md`, result in
+`research/qqq_core/results/CONCENTRATION_V1_RESULT.md`. Target stays QQQ 100%.
+
+- Every quarter, the ten 13F filers of 5-30 stocks with the best 36-month copy record against QQQ;
+  equal money in each one's largest position. Development 2016-2020: 33.6% a year against 26.8%.
+  Sealed 2021-01 to 2026-11: -2.3% against 14.0%, t -1.60, drawdown -55%, better than 1.8% of
+  accounts that copy ten random managers. (First run, before the erratum: -3.1%, also a fail.)
+- The record-to-next-month rank correlation was +0.09 (t 3.6) before 2021 and -0.04 (t -1.4) after.
+  Persistence measured inside one growth-stock era is not skill. The chosen names had already
+  risen about sixfold in three years.
+- Fewer names alone only widen outcomes. Ten random large stocks beat QQQ in 2% of draws over
+  2016-2026, and need a real edge of 6-10 points a year per pick for better than even odds.
+- SEC fails files carry raw prices. A split shows up as a price move that offsets the median change
+  in holders' share counts; use the same set of holders when recomputing, or a few splits differ.
+- Do not re-test other manager counts, record lengths or position counts on 2021-2026.
+- Review after the run found three departures from the registered rules: a filing that does not count
+  must still end the older portfolio, a share "of the reported value" must use reported values, and a
+  random account must draw from everyone who could be chosen. The separate recomputation had matched
+  to 5e-16 because it shared the first two misreadings. Recompute from the registration, not the code.
+
+## 2026-12-24 - 40% QLD beside low-risk stocks beat QQQ in every test but only by taking more risk
+
+Registered in `research/qqq_core/prereg/QLD_STOCKS_V1.md`, result in
+`research/qqq_core/results/QLD_STOCKS_V1_RESULT.md`. Verdict: fail. Target stays QQQ 100%.
+
+- A 2x fund frees money, so what sits beside it must beat cash and the fund's cost, not QQQ. This lowers
+  the hurdle, but the extra return is mostly the premium on about 140% stock exposure.
+- Development 1971-2006: +2.5 points a year at the index's volatility. Sealed 2006-07 to 2026-10: +0.45
+  points with higher volatility and a drawdown of -61% against -50%. 1926-1971 stand-in: +1.21. Pooled z 0.99.
+- Always compare a levered mix with QQQ plus QLD at the same volatility: that simple mix did better (17.0%
+  against 16.6%) in the sealed period.
+- Gold and Treasuries beside QLD were dropped in development (-0.4 points a year, 1975-2006).
+- Do not re-test other QLD shares or other stock groups in this structure on these periods.
+- Review after the run found one departure: averaging the monthly returns of three funds resets them every
+  month, while the rule resets at quarter-ends. The recomputation had averaged them too. The erratum was
+  committed first; the corrected run (z 0.98 to 0.99) is still a fail.
+
+## 2026-12-24 - Building the monthly reading files for AI stock picks
+
+Registered in `research/qqq_core/prereg/AI_PICKS_V1.md`. Forward only, no result yet. Target stays QQQ 100%.
+
+- A language model has already read about past prices and news, so a backtest of its picks partly measures
+  memory. Seal the scores first and grade only the returns that come later.
+- SEC companyfacts hide common lines. 77 of the 200 largest companies use neither `LongTermDebt` tag, some
+  tag no operating or pre-tax profit, and ten had no tagged numbers yet for a quarter already reported.
+  Take the largest tag that is up to date, derive the missing line, and say on the page where numbers stop.
+- Quarterly EPS mixes share counts from before and after a split. Leave it out or restate it.
+- Weighted-average share counts are averages, not flows: a fourth quarter is not the year minus nine months.
+  Subtracting them left 171 of 193 companies without a usable change in share count after an annual report.
+  Weight by days, and drop the quarter when a split lies between the two filings (review of PR #955).
+- A file's modification time comes from whoever uploaded it. Use the time Drive created the file
+  (`rclone --drive-use-created-date`) to decide when scores became available.
+- Yahoo showed no last close for about a third of names around 04:00 UTC and had them again by 07:30.
+  Count the blanks before using a table.
+- To grade scores apart from industry and market bets, take industry and beta out of both the score and
+  the return. Taking them out of the return alone dilutes the result.
+
+## 2026-12-24 - Yahoo leaves last closes blank at night; Alpaca's closes are the same
+
+- About a third of the stocks had no close for the last session at 04:00 UTC on 2026-12-24. The stock Paper accounts
+  need 95% of the closes, so the session of 2026-12-22 was recorded a day late (runs 51232486411 and 51314449478
+  recorded nothing), and the first run of the Duquesne account could not open it (run 51498290570).
+- Alpaca's free plan serves the consolidated tape 15 minutes late. Its archived daily closes of 24 stocks equal Yahoo's
+  to half a cent on 99.98% of 16,752 days from 2024-01 to 2026-10; the largest difference is 0.09%.
+- `data_system/collectors/alpaca_closes.py` fills only such blanks, after the last five closes agree. Its dividend
+  comes from `adjustment=dividend` and has not been seen live yet: compare the count `ex_dividend` in the first logs
+  with the dividends Yahoo shows for that day.
+- A stock split of eleven for ten looks like a dividend of 9% when raw prices are compared with fully adjusted ones.
+  Compare dividend-only with full adjustment: any difference is a split or a spin-off (review of PR #956).
+- A daily ledger that credits dividends from the change of adjusted against plain closes needs both from the same source
+  on ordinary days, or rounding creates small false dividends.
+
+## 2026-12-24 - Rehearsals of the AI reading files found silent gaps
+
+Fixed in `research/qqq_core/ai_picks.py` before the first scores are sealed. Target stays QQQ 100%.
+
+- Two rehearsals ran to the end and every gap count of the build was zero, yet their readers reported pages
+  with holes. Count what a page should hold (quarters, figures of the outlook), not only whether it exists.
+- Rules that drop boilerplate also dropped content: releases laid out in tables lost their prose, guidance tables
+  lost their figures because only the heading names the outlook, and a defined term such as (the "Company")
+  made a paragraph look like a quotation. Compare what a filter drops with what it keeps on all companies,
+  then try it on a quarter that was not used to write it.
+- A company with a new SEC number has no history there. The SEC's frames list finds the old number: the
+  registrant with the same net income in the same quarters. One equal quarter is often chance (61 values above
+  $100 million were shared by several registrants in one quarter), so require two or more and no difference.
+- A new number without tagged data answers 404. That must blank one page, not stop the month.
+- Threaded yfinance downloads can lose a ticker to a locked cache. Ask once more without threads for what is
+  missing; filling the gap with the next company had hidden the loss.
+
+## 2026-12-24 - A refused Yahoo token dropped the largest companies first
+
+- Yahoo refuses its access token now and then for some minutes (HTTP 429), and `yfinance` then fails every request that
+  needs it. The AI reading asked for estimates in order of index weight, so a full build lost the two largest
+  companies while the count of gaps (2 of 200) stayed far below its limit of 10%.
+- `fetch_all` in `data_system/collectors/yahoo_estimates.py` asks again at the end for what failed. Replayed with the
+  real library, refusals of up to 14 minutes leave no gap, and a lasting one ends after 17 minutes instead of two hours.
+- When rows are missing, look at which ones, not only at how many.
+
+## 2026-12-25 - Theme rotation alerts failed out of sample, real ETF flows included
+
+Research only. Rules and code were hashed before the earlier period was computed, then run once. Target stays QQQ 100%.
+
+- Data that made the test possible: daily shares outstanding and NAV of 82 sector and theme ETFs, dated fund
+  constituents since 2006, and the Russell 1000 fund's own month-end prices, which keep delisted members. The rebuilt
+  index matched the fund at a monthly correlation of 0.9995 and 0.3 points a year.
+- Alerts, 2007-07 to 2018-11 (63 sessions later: top fifth of 29 themes and above QQQ). Price alone 17.2%, with
+  net creations 18.5%, with breadth too 19.8%; a theme picked on any day 17.3%. Average result against QQQ -1.6 points.
+- Accounts of eight stocks after 25bp each way, 2008 to 2018-11: full rule 5.8% a year, QQQ 12.8%. The best rule of
+  2018-12 to 2026-11 (plain momentum, 30.6% against 19.0%) earned 4.2% with a 68% drawdown. A strong recent
+  eight years says little about a concentrated momentum rule. Do not retry these with other numbers.
+- iShares files are already adjusted for splits in both NAV and shares; SSGA files are not, and a spin-off (XLF, 2016-09)
+  is not a split. Net creations are wrong by the split factor on that day if this is missed.
+- A check that passed empty theme lists let the limit per theme cut the account to two names and looked like a large
+  effect of the delisting assumption. Repeat a diagnostic with the registered inputs before believing it.
+
+## 2026-12-25 - The goal of 1.5x SPY with a drawdown near SPY's: what comes close and what does not
+
+Owner's first goal: a yearly return of at least 1.5x SPY's over several years and a drawdown near SPY's (read as within
+5 points). Scores in `research/qqq_core/results/goal15_scan.json`, the registered test in `STACK_V1`. Target stays QQQ 100%.
+
+- No holding or rule met the goal across eras: 0 of 17,858 fixed mixes from 1999, 2007 and 2016 together, 0 of 200 monthly
+  rules in four eras, both with hindsight. Leading industries made 1.29x the market in 1963-1998 and 0.90x after 2007.
+- Closest: QLD 50, gold 25, trend funds 25. 1.53x SPY with a 50% drawdown since 2007-12 (SPY 52%), 1.46x and 34% since
+  2016-02 (SPY 34%). Treasuries in place of the trend funds gave 42% because they fell with stocks in 2022.
+- It passed its registered gates on 1973-2007 (16.0% a year, Nasdaq 11.5%, S&P 11.0%), but on trend returns of 10.5 points
+  a year over T-bills. Real funds have made 1.2 since 2007; with that little it would have failed one gate. State what a pass
+  rests on before proposing anything.
+- 1.5x needs the full Nasdaq exposure, and that exposure lost 78% in 2000-2002 (S&P 48%). The two halves of the goal conflict
+  in such a crash.
+- A maximum drawdown over a long span hides ordinary falls. With DBMF as the trend part, six of the seven falls deeper than
+  15% since 2019-06 were 5.0 to 12.5 points deeper than SPY's; the last one (2026-06 to 2026-11) was 24% against 12%. Compare
+  fall by fall before calling a drawdown "near SPY's".
+- The owner approved a watched Paper account of QLD 50, GLD 25 and DBMF 25 (`research/qqq_core/PAPER_MIX_V1.md`). DBMF had
+  the best past figures of the 13 funds, so they are not an expectation.
+- Yahoo's adjusted closes of VFINX lack dividends before 1987: 9.3% for 1986 against a published 18.7%. That made the Nasdaq
+  look ahead of the S&P in the 1980s when it was behind. Check a benchmark against published yearly returns before using it.
+
+## 2026-12-25 - Buying and selling leaders by price trend lost to simply holding them
+
+Research only, on the already used 2018-11 to 2026-11 period; the earlier period was not opened. Target stays QQQ 100%.
+
+- Eight large leaders bought near one-year highs and sold on a broken trend, idle money in QQQ: ten versions earned
+  3.7% to 17.2% a year, QQQ 19.2%. The same leaders rotated by rank alone earned 25.4%, and a 200-day exit cut that to
+  19.6%. That 25.4% is no candidate either: nearly the same rule earned 4.2% against 12.8% in 2008 to 2018.
+- Exits and re-entries on the names of the private stock rule (8 versions, three formation months each) were worse than
+  none in every version. Compare a timing rule with the same names without it, not only with the index.
+- Moving 25% each into gold and Treasuries by their 12-month trend (`ACTIVE_OVERLAY_V1`) missed its registered marks:
+  t 1.77 against QQQ, nothing gained over fixed weights since 2000, and less after yearly tax.
+- Prices downloaded in one table with an asset that trades on weekends lost every Monday return of the others under
+  `pct_change(fill_method=None)`. Compute returns on each asset's own days and check growth against first and last price.
+
+## 2026-12-25 - What the free plans of Finnhub, EODHD and Twelve Data answer
+
+One read-only run of `data_source_probe.yml` on master, actions run 51762745043. Eleven small requests to three vendors.
+
+- Answered: Finnhub opinion counts by month (last 4 months), earnings surprises (last 4 quarters) and coming report
+  dates; EODHD and Twelve Data daily ETF prices to 2026-12-24.
+- Not in the plan: fund size, NAV and holdings of ETFs (Finnhub, EODHD, Twelve Data), analyst estimates and their
+  changes (all three), and the history of opinion changes (Finnhub).
+- FMP was not asked. It needs a person to read the shared quota on the vendor's site first.
+- The log masks the keys and holds only result codes, row counts and dates, so no key appeared in it.
+- Next: keep fund flows on the iShares and SSGA files and estimates on Yahoo. EODHD and Twelve Data can serve as a
+  second source for a missing ETF close.
+
+## 2026-12-25 - Many published stock signals together still work after 2006, but the edge is small
+
+Registered in `research/qqq_core/prereg/LIBRARY_V1.md`, result in `research/qqq_core/results/LIBRARY_V1_RESULT.md`.
+Target stays QQQ 100%.
+
+- 29 of 153 signals (JKP Global Factor Data) had t 3.0 or more on US data to 2006. Averaged by theme they returned 2.5% a
+  year in the US over 2007-2024 (t 3.64) and 3.3% in 22 other developed markets (t 6.38), long minus short, before cost.
+- Six signals chosen the same way had failed (`SIGNALS_V1`, t 0.63). Breadth over many weak signals, not a better single
+  one, made the difference. Only 6 of the 29 pass t 2.0 alone in the US.
+- This is a spread between good and bad thirds, not a gain over QQQ. Do not choose signals by their US results after 2006.
+
+## 2026-12-25 - Tilting the Nasdaq-100 by the signals that passed lost to QQQ
+
+Registered in `research/qqq_core/prereg/LIBRARY_STOCKS_V1.md`, result in
+`research/qqq_core/results/LIBRARY_STOCKS_V1_RESULT.md`. Target stays QQQ 100%.
+
+- 24 of the 29 signals rebuilt from first SEC filings match the library's monthly returns with correlation 0.82. In the
+  Russell 1000 they still spread 2.2% a year over 2016-2026 (t 2.22). As a tilt inside the Nasdaq-100 over 2012-2026 they
+  returned 18.7% against 19.2% for QQQ after cost, t -0.19.
+- A long-short spread among 900 stocks does not carry over to a long-only tilt among 100. Work out before a run how much
+  the account can gain if the signal works fully (here 0.5 to 1.0 points a year) and the chance of passing.
+- An accounting row that waits for its last item can be delayed by a year when that item is first shown in a later report.
+  Leaving such items empty raised the scored index weight from 62-92% to 95-99%. Check coverage before any return.
+- Past Nasdaq-100 tickers have been given to other companies (LIFE, SNDK). Compare the SEC entity name of every number.
+
+## 2026-12-25 - No kind of data we lack earned a purchase
+
+Registered in `research/qqq_core/prereg/DATA_VALUE_V1.md`, result in
+`research/qqq_core/results/DATA_VALUE_V1_RESULT.md`. Target stays QQQ 100%.
+
+- Open Source Asset Pricing (October 2026, CC BY 4.0) gives free value-weighted portfolio returns for signals from paid
+  data. Over 2007-2025 estimates (t 1.33), short interest and institutions (2.45), options (1.48) and customer links (2.45)
+  all missed the registered 2.5. The good side alone beat the market by -1.6 to 3.2 points a year, none with t 1.0.
+- QQQ beat the US market by about 5 points a year in that time. Compare the buy side with QQQ before paying for data.
+- Look at the number of stocks per side. One signal with three stocks a side made most of a 13.6% family return.
+- Check that every registered input exists in the file before registering. One family had a single usable signal.
+
+## 2026-12-25 - Leaders among large growth stocks lost to QQQ over 31 years
+
+Registered in `research/qqq_core/prereg/LEADERS_LONG_V1.md`, result in
+`research/qqq_core/results/LEADERS_LONG_V1_RESULT.md`. Rule dropped. Target stays QQQ 100%.
+
+- 25 stocks chosen on momentum and gross profitability from the growth half of the 500 largest, delisted names included,
+  made 13.6% a year after cost over 1995-01 to 2025-11. QQQ made 14.9%. All four QQQ gates and the skill t (1.37) failed.
+- The choice period (1970-1994) had shown 15.7% against 9.6%, t 3.23. About 40 variants were compared there.
+- The free Open Source Asset Pricing stock file withholds returns, but `MomSeasonShort` eleven months later is the monthly
+  return and `Mom6m` fills most gaps. Rebuilt returns match the French market at 0.998 or better. The last month of a
+  delisted stock is missing, so register its treatment.
+- 1995-2025 is now spent for leader rules on this file. Do not retry with other numbers.
+
+## 2026-12-25 - Buying right after strong earnings releases lost to QQQ
+
+Registered in `research/qqq_core/prereg/EARNINGS_SPEED_V1.md`, result in
+`research/qqq_core/results/EARNINGS_SPEED_V1_RESULT.md`. Target stays QQQ 100%.
+
+- Real release times (SEC 8-K item 2.02), first-filed figures, Russell 1000 members of the day, 2021-01 to 2026-12: the growth
+  account made 12.1% a year after cost, the acceleration account 9.2%, QQQ 14.7%. Without cost both still trailed.
+- Growth beat 98% of accounts that bought random releases, so there is some selection effect, but not enough for QQQ.
+  Acceleration was weaker than growth in both periods, as in 1972-1994.
+- SEC bulk `submissions.zip` holds true UTC acceptance times and 8-K items; about 95% of quarters get a release time.
+- This window is spent for release-timed growth rules. Do not retry with other numbers.
+
+## 2026-12-25 - Leaving QQQ for bills and gold in a warning lowered return since 2007
+
+Rules and replay in `research/qqq_core/PAPER_GUARD_V1.md`, numbers in `research/qqq_core/results/guard_history.json`.
+Watched Paper account only. Target stays QQQ 100%.
+
+- Half of QQQ into bills and gold while the EXPOSURE_V2 warning is on: 11.7% a year against 10.4% since 1999, but 15.1%
+  against 15.7% since 2007 and 17.1% against 18.2% since 2010. The whole lead comes from the 2001-2002 crash.
+- Drawdown shrank to -71% from -83% (1999-) and to -46% from -53% (2007-), and not at all since 2010. The 2022 fall gave
+  no warning. The three warnings since 2010 all bought back at higher prices.
+- Gold or bills as the refuge changed the yearly return by less than 0.3 points. The timing decides, not the refuge.
+- This is a description of years already read, computed before the rule document was written. Not independent evidence.
+
+## 2026-12-25 - A yearly-taught model picked QQQ-like stocks and still did not beat QQQ
+
+Registered in `research/qqq_core/prereg/ELITE_V1.md`, result in `research/qqq_core/results/ELITE_V1_RESULT.md`.
+Target stays QQQ 100%. No Paper account.
+
+- Ridge and boosted trees on 63 signals, taught every December on finished outcomes only, choosing among the 150 of the 500
+  largest companies that move most like the Nasdaq. 20 equal positions made 14.5% a year after cost over 1995-01 to 2025-11,
+  60 positions by size 14.0%, QQQ 14.9%, the S&P 500 11.2%. The skill t was 1.25 (gate 2.5); it had been 3.48 in 1974-1994.
+- Why stock picks lose to QQQ: since 2007 the 150 similar stocks made 11.8% with equal money, 15.4% by size, and QQQ 16.0%.
+  Spreading money evenly starts about 4 points a year behind the largest companies, and selection returned less than 1 point.
+- Two look-ahead leaks were found before registration by cutting the data at an earlier date and teaching again: a stock that
+  vanishes and later returns was treated differently from one that never returns, and a score was scaled with later months.
+  Demand an exact zero difference in this check; "almost equal" hid both.
+- A 40,000-column Parquet file takes about 7 GB to read whole. Read the needed columns in blocks.
+- 1995-2025 is spent for learned stock picks on this file. Do not retry with other learners, signal lists or account shapes.
+
+## 2026-12-26 - Signals rebuilt from filings were wrong until a second source was compared
+
+Affects only the reference section of `research/qqq_core/results/ELITE_V1_RESULT.md`; the registered test used the library file.
+
+- SEC companyfacts mixes proxy-statement rows (pay-versus-performance net income) with annual reports. Companies whose only
+  `NetIncomeLoss` rows came from a 2026 proxy had no past accounts. Drop forms ending in 14A or 14C.
+- A fixed tag order dated 40-52% of fiscal 2016-2017 accounts more than 200 days late. Take the tag that was filed first and
+  give every number its own public date.
+- Some share counts are filed in thousands or millions; net income over earnings per share shows the unit. A company with a
+  finance arm can report interest and no debt tag; treat its debt as unknown, not zero.
+- Fourth-quarter share counts are not reported, and the nearest count came from the next quarter, after the date. Only the
+  cut-data check on the live builder showed it. Run that check on the builder used for current names, not only on the test.
+- Yearly rank correlation with the library's own score rose from 0.80-0.91 to 0.92-0.96. Repairs were chosen by closeness to
+  the library's values, not by returns, although returns of the first version had been seen. Both versions are reported.
+- Before a current list is shown, compare market value, sales and enterprise multiple with a second source.
+
+## 2026-12-26 - A stricter hurdle, fewer names and cash did not rescue learned stock picks (FOCUS_V1)
+
+Registered in `research/qqq_core/prereg/FOCUS_V1.md`, result in `research/qqq_core/results/FOCUS_V1_RESULT.md`.
+Target stays QQQ 100%. No Paper account was added. The spent 1995-2025 window was used once more at the user's request.
+
+- At most eight stocks at 12.5%, bought only when all eight learned opinions put them in the top 20%, sold when one opinion puts
+  them in the lower half, bills in empty places: 12.5% a year after cost over 1995-01 to 2025-11 against 14.9% for QQQ. It beat
+  70% of random accounts with the same rules (gate 95%). In the design years 1974-1994 it had made 19.9%, above 95% of them.
+- The strictest group earned 7.1 points a year more than its 150 candidates in 1974-1994 and 2.2 points less since 2007. What
+  survived is fewer deep losers, not more big winners. Raising the bar on the same information does not add information.
+- Adding 146 library signals (analysts, short interest, institutions, customers) moved the design years by 0.3 points a year.
+  Purchases by two or more officers or directors, from SEC insider data sets, were followed by returns 2.5 points below the
+  average large company over 12 months (2016-03 to 2020-11, t -0.6).
+- Leaving the market only after a 20% fall and a broken 10-month mean cut the deepest fall from -45% to -28% without lowering the
+  return, but it did not help in 1974-1994 and it was not the judged account. Treat it as a lead for forward records.
+- LightGBM scores move by up to 0.25 of a percentile rank when inputs are rounded to two decimals. Use exact inputs in a
+  registered run, and do not read meaning into one name crossing a threshold.
+- A current list was once built with a month-to-date index return two days old. Two names at the edge of the candidate group
+  changed. The builder now recomputes it and stops when any index's last close is not the list's date.
+- FOCUS_V1 closes 1995-2025 for this family: no other hurdles, counts, cash rules or learners on it.
+
+## 2026-12-26 - The failed eight-stock rule gets a forward record, not another backtest (PAPER_FOCUS_V1)
+
+Rules in `research/qqq_core/PAPER_FOCUS_V1.md`. The owner approved a watched Paper account after FOCUS_V1 failed. Target stays QQQ 100%.
+
+- The private monthly file holds only the weakest opinion of each of the 150 candidates. The reviewed code decides the trades, so
+  a list builder or a person cannot add or drop a name. A test runs sixteen months of random opinions through both the Paper
+  account and the registered `focus.account` and requires the same money to nine decimals.
+- One verdict, fixed before the first list: after the last session of December 2029, against QQQ plus one point a year and 95% of
+  200 random accounts on the same lists. Three years cannot prove skill in an account that strays 14 points a year from QQQ.
+- The models were taught in December 2025 because the library's returns end there. That differs from the registered yearly lesson
+  and is written in the account's rules.
+
+## 2026-12-26 - SYSTEM_V1: no core allocation passes one common yardstick
+
+- Seven ways to hold the core were compared with QQQ on the same data, costs, tax and dates since 1973. None passed. The registered
+  exposure ladder is the only one on watch: 14.8% against 13.1% a year, but behind QQQ after yearly tax and 84% likely to lead after 20 years
+  (90% needed). Gold's help disappears if gold earns only what bills earn. Do not rerun with other weights.
+- A stock account becomes eligible for real money only after 36 months, one point a year over QQQ and a t value of 1.0; checked each December.
+  With one year and no t value, 83% of made-up accounts without skill would have received money at least once in 20 years; now 42%.
+- `scoreboard.py` first read `month_end`, which `paper_copy.py` lines do not carry. Synthetic ledgers hid it; ledgers built by the real
+  engines showed it. Try a reader of several ledgers on one real ledger of each kind.
+- Review before the merge found four errors: a past proposal counted as money received, an account without its own verdict used room under
+  the 30% cap, the foreign test restored every plan's weights monthly, and six input hashes were missing. Corrected foreign figures are in
+  `results/system_v1_correction.json`; no verdict changed. When one plan runs through two simulators, test each one's trading dates.
+
+## 2026-12-27 - The exposure ladder's lead was lost to yearly tax, not to the rule (PAPER_LADDER_V1)
+
+- Seen years, not new evidence. After 22% tax on each year's gains the ladder trails QQQ since 1973 (12.3% against 12.5% a year). With
+  one 9.9% tax at the end, as in a Korean ISA, it leads by 0.6 to 2.0 points from each of four starting dates. Judge a rule that
+  trades often in the account it would really use.
+- `paper_guard.py` now runs any plan of funds by state. The two accounts share the engine; a test pins the warning account's rules,
+  because its ledger is refused if they change.
+- A replay that opens in cash misses the first session's move. It was 0.2 points a year above the backtest over eleven years for that
+  reason alone. Compare month by month before trusting or doubting a difference.
+
+## 2026-12-27 - Smaller companies did not bring back the edge of learned stock picks (SMALLER_V1)
+
+Registered in `research/qqq_core/prereg/SMALLER_V1.md`, result in `research/qqq_core/results/SMALLER_V1_RESULT.md`.
+Target stays QQQ 100%.
+
+- The ELITE_V1 model, moved to companies placed 501-2,000 by size, made 10.7% a year after cost over 1995-01 to 2025-11.
+  All candidates together made 10.4%, random picks 10.4% and QQQ 14.9%. Skill t -0.07 against the registered 3.0.
+- The choice period (1974-1994) had shown 30.0% against 17.8%, t 5.72. A large edge before 1995 says nothing about later
+  years. The monthly rank correlation fell from 0.087 to 0.03-0.04, step by step, in small and large companies alike.
+- What is left is avoiding bad stocks. The best fifth beats the average by 0.04-0.15 points a month since 2005, less than
+  the cost of trading. Fewer names did worse: 40, 20 and 10 stocks made 10.7%, 10.0% and 7.3%.
+- Before testing another signal on smaller companies, compare the candidates themselves with QQQ. Since 2010-07 they
+  trail it by 8.5 points a year, more than any known signal adds. Insider buying was dropped for this reason, unrun.
+- Do not register further stock rules built from published numeric signals on past data, whatever the size of company.
+
+## 2026-12-27 - Combining strength, earnings, chart, insider trades and quality did not pass (COMBINED_V1)
+
+Registered in `research/qqq_core/prereg/COMBINED_V1.md`, result in `research/qqq_core/results/COMBINED_V1_RESULT.md`. The user asked
+for this combination, so it was run once after SMALLER_V1's rule against more tests of published signals. Target stays QQQ 100%.
+
+- Russell 1000, five groups with equal weight, best 8 names, 2020-12-31 to 2026-12-18: the mean of the groups made 17.3% a year and
+  the count of strong groups 11.6%, QQQ 14.7%, random picks 7.3%. In 2016-2020 they made 11.4% and 10.8% against 25.6%. The mean
+  failed on its first half (-2.8 points); with 20 names it made 12.8%.
+- The first run had said 10.8% for the mean. It used 10-Q figures from the day of the earnings release, before they were public, which
+  the registration did not say. Correcting 7% of the earnings values moved the account by 6.5 points a year and the rank correlation
+  by 0.001. An eight-name account cannot settle a question alone: read it with 20 names, the rank correlation and random blanks.
+- State in the registration any value that is used before its filing day, and store the public day next to every measure. A ratio is
+  public when its last input is: the first correction dated net income growth by net income and forgot the revenue it is divided by.
+- Relative strength against QQQ and chart measures are the same thing (rank correlation 0.89). Subtracting one QQQ return from
+  every stock never changes their order. Insider trades run against both (-0.2 to -0.3), so the parts cancel out.
+- Insider trades and quality changed sign between the two periods. Do not pick the good groups from the table and test again.
+- Averages of ranks need rounding before they are ranked again. Noise in the last digit split ties and moved the first run from
+  11.1% to 10.8% a year. A second calculation written from the text found it.
+- SEC insider data sets from 2026q2 on are under `/files/datastandardsinnovation/data/`, no longer `/files/structureddata/data/`.
+
+## 2026-12-27 - A page of numbers hid the worst news about its best stock (PAPER_CHOSEN_V1)
+
+- Judgement, not a tested rule: 65 companies were read, eight chosen, and a watched Paper account follows them. Target stays QQQ 100%.
+- The stock with the highest score after reading prices, estimates, quarters and the earnings release lost ten points once its other
+  filings were opened. What they held about how the company is run was not in the numbers. Open every 8-K, notice of late filing
+  and the legal and controls sections since the last quarter before a score decides a weight.
+- News search answers were often old or contradicted each other. Take facts for a score from the filing and use news only to find it.
+- Write the rule for ties before reading. Six stocks tied for the last two places and the rule had to be added afterwards.
+- `paper_focus.py` now runs any list of stocks and bills: a new account brings its own list check and trade. The registered account's
+  tests did not change.
+
+## 2026-12-27 - The stored 13F totals were wrong, and the first repair counted some managers twice
+
+- `sec_fund_reports.py` added up original 13F reports only and took the value column as dollars. About 300 managers a quarter still
+  report thousands, and in the June 2026 set one very large report had value and shares swapped, corrected by a restatement
+  the same day. Shares were off by more than 5% for 792 of 938 large companies in June and for 11 in September.
+- Test: value divided by shares against the quarter-end price from IWB's N-PORT. Within 5% for 70 of 938 names in June and 706 in
+  September before, 938 of 938 in both after. A total without such a check against another source is not evidence.
+- That check did not catch a double count: price is value over shares, so counting a manager twice leaves it unchanged. Two managers
+  had ticked "new holdings" on an original report and were added as report and addition. Writing the code a second time and
+  comparing the totals manager by manager found it. Compare quantities as well as ratios.
+- A report in thousands and one with swapped columns look the same for stocks around $32. Check for thousands first.
+- Corrected files end in `_v2`. The first files stay in the vault and must not be used.

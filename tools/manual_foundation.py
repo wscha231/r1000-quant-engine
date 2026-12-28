@@ -438,6 +438,8 @@ A6_FIXED_PROOF_PROGRAMS = (
     'research/clean_v2/bt.py',
     'data_system/collectors/common.py',
     'data_system/collectors/verify_identifiers.py',
+    'tools/python_startup/sitecustomize.py',
+    'tests/parquet_exit_smoke.py',
     'tools/a4_flow_relationships.py',
     'tools/a4_flow_price_inputs.py',
     'tools/a4_alfred_replay.py',
