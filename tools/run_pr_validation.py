@@ -162,6 +162,7 @@ DEFAULT_TESTS: list[tuple[str, list[str]]] = [
     ("tests/oos_lock_smoke.py", []),
     ("tests/oos_lock_audit_smoke.py", []),
     ("tests/leader_lifecycle_audit_smoke.py", []),
+    ("tests/clean_v2_paper_monitor_smoke.py", []),
     ("tests/subdaily_exit_compare_smoke.py", []),
     ("tests/subdaily_exit_grid_sweep_smoke.py", []),
     ("tests/leader_hysteresis_smoke.py", []),

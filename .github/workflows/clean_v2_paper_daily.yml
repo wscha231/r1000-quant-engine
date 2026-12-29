@@ -125,6 +125,7 @@ jobs:
           else
             rclone copy "$PAPER_BASE/ledger" "$PAPER_DIR"
           fi
+          python tools/clean_v2_paper_monitor.py open 2>/dev/null || echo "::warning::Paper opening snapshot unavailable"
           python research/clean_v2/paper.py accounts > "$RUNNER_TEMP/accounts.txt"
           python - <<'PY' >> "$GITHUB_OUTPUT"
           import json, os
@@ -220,6 +221,8 @@ jobs:
 
       - name: Advance the paper accounts
         id: paper
+        env:
+          CLEAN_V2_COVERAGE: ${{ runner.temp }}/paper_coverage.json
         if: steps.hours.outputs.run == 'yes' && steps.probe.outputs.work == 'yes'
         run: |
           set -euo pipefail
@@ -265,6 +268,7 @@ jobs:
         env:
           HOURS: ${{ steps.hours.outputs.run }}
           WORK: ${{ steps.probe.outputs.work }}
+          PROBE_DATE: ${{ steps.probe.outputs.latest }}
           OUTCOME: ${{ steps.paper.outcome }}
           SAVE_LEDGER: ${{ steps.save_ledger.outcome }}
           SAVE_STORE: ${{ steps.save_store.outcome }}
@@ -293,7 +297,22 @@ jobs:
               "log": log.read_text().splitlines() if log.exists() else [],
           }, indent=1))
           PY
-          rclone copyto "$RUNNER_TEMP/LAST_RUN.json" "$PAPER_BASE/LAST_RUN.json" || true
+          if timeout 120 python tools/clean_v2_paper_monitor.py close; then
+            status=$(python -c 'import json,sys; print(json.load(open(sys.argv[1]))["status"])' "$RUNNER_TEMP/LAST_RUN.json")
+          else
+            echo "::warning::Paper session monitor failed"
+            python - "$RUNNER_TEMP/LAST_RUN.json" <<'PY'
+          import json, sys
+          from pathlib import Path
+          p = Path(sys.argv[1])
+          data = json.loads(p.read_bytes())
+          if data["status"] in ("success", "nothing_new"):
+              data["status"] = "monitor_unavailable"
+          p.write_text(json.dumps(data, indent=1))
+          PY
+            status=monitor_unavailable
+          fi
+          rclone copyto "$RUNNER_TEMP/LAST_RUN.json" "$PAPER_BASE/LAST_RUN.json" || echo "::warning::Paper receipt not saved"
           {
             echo "### clean_v2 Paper"
             echo "status: $status (ledger save: ${SAVE_LEDGER:-not run}, store save: ${SAVE_STORE:-not run})"

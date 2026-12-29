@@ -1,5 +1,28 @@
 # Agent Shared Lessons Ledger
 
+## 2026-12-28 — A ZIP built twice in a test has two digests
+
+`ZipFile.writestr` with a plain name stores the current time in steps of two
+seconds. A fixture that rebuilt its ZIP and compared the SHA-256 failed only
+when the two builds fell in different steps, so one shard of an unrelated PR
+turned red. Pass a `ZipInfo`, whose date is fixed, when a digest is compared,
+and check a fix with a clock that moves on at every reading.
+
+## 2026-12-28 — Check every ex-date and the direction of ledger progress
+
+A missing interior day can hide a distribution even when the latest close
+exists. Compare the entire expected NYSE index, distinguish an unread store
+from zero events, and reject a rollback even when it lands on the target day.
+
+## 2026-12-28 — Verify the committed Paper session even after a successful save
+
+Two scheduled attempts for NYSE 2026-12-22 saved unchanged ledgers with
+processed=0 on all three accounts. The next save advanced one day but was
+still behind the probe. Compare each account's last_session to the intended
+NYSE day, contiguous NAV rows, and durable state_history. A later nothing_new
+receipt cannot prove which run committed the session. Record the stored SPY
+date and the cross-section coverage separately when diagnosing a delayed bar.
+
 ## 2026-12-28 — Include collector dependencies in the CI checkout
 
 A clean_v2 Paper test imported the price refresher locally while Tier 1

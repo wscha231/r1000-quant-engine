@@ -1339,9 +1339,10 @@ class ManagedCloseTests(unittest.TestCase):
 
         def artifact(run_id, artifact_id, meter, result):
             stream = io.BytesIO()
-            with zipfile.ZipFile(stream, "w", zipfile.ZIP_DEFLATED) as zipped:
-                zipped.writestr("managed_meter.json", close.encoded(meter))
-                zipped.writestr("managed_result.json", close.encoded(result))
+            with zipfile.ZipFile(stream, "w") as zipped:
+                # ZipInfo has a fixed date: the same content must give the same SHA when a test builds it again later.
+                for name, payload in (("managed_meter.json", meter), ("managed_result.json", result)):
+                    zipped.writestr(zipfile.ZipInfo(name), close.encoded(payload), zipfile.ZIP_DEFLATED)
             body = stream.getvalue()
             sha = close.digest(body)
             f.archives[artifact_id] = body
