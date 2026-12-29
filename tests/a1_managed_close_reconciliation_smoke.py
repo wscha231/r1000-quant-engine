@@ -564,7 +564,7 @@ class ManagedCloseTests(unittest.TestCase):
             self.assertEqual(f.child["cumulative_ceiling"][key] - f.child["opening_usage"][key],
                              f.child["budget_renewal"]["additional_allowance"][key])
 
-    def unmetered_debit_fixture(self, target_session, *, repeat=0):
+    def unmetered_debit_fixture(self, target_session, *, repeat=0, producer_versions=()):
         runtime = close.managed
         f = self.renewal_fixture()
         original, child = f.original, f.child
@@ -655,10 +655,11 @@ class ManagedCloseTests(unittest.TestCase):
                 [parent, *f.refusals[:len(origin["refusals"])]])
         if additional:
             f.objects[f"{close.REPO}/branches/master"] = dict(protected=True, commit=dict(sha=HEAD))
-            for head, _ in additional:
+            for index, (head, _) in enumerate(additional):
                 f.objects[f"{close.REPO}/compare/{head}...{HEAD}?per_page=1"] = dict(
                     status="ahead", merge_base_commit=dict(sha=head))
-                for path, sha in origin["repeatable_producer_blobs"].items():
+                version = producer_versions[index] if producer_versions else 0
+                for path, sha in origin["repeatable_producer_blobs"][version].items():
                     f.objects[f"{close.REPO}/contents/{path}?ref={head}"] = dict(
                         type="file", path=path, sha=sha)
         return f
@@ -1018,7 +1019,7 @@ class ManagedCloseTests(unittest.TestCase):
                         f.account()
 
     def test_dec10_repeated_refusals_reject_invalid_census_or_cross_run_proof(self):
-        f = self.unmetered_debit_fixture("2026-12-10", repeat=2)
+        f = self.unmetered_debit_fixture("2026-12-10", repeat=2, producer_versions=(0, 1))
         renewal = f.child["budget_renewal"]
         sixth, seventh = f.refusals[-2:]
         good_runs = list(f.history["workflow_runs"])
@@ -1055,7 +1056,7 @@ class ManagedCloseTests(unittest.TestCase):
                     f.account()
 
     def test_dec10_repeated_refusals_require_protected_ancestry_and_reviewed_producer(self):
-        f = self.unmetered_debit_fixture("2026-12-10", repeat=2)
+        f = self.unmetered_debit_fixture("2026-12-10", repeat=2, producer_versions=(0, 1))
         head = f.refusals[-1]["head_sha"]
         branch = f"{close.REPO}/branches/master"
         compare = f"{close.REPO}/compare/{head}...{HEAD}?per_page=1"
@@ -1069,11 +1070,46 @@ class ManagedCloseTests(unittest.TestCase):
                 with self.subTest(endpoint=endpoint), patch.dict(f.objects, {endpoint: replacement}):
                     with self.assertRaisesRegex(close.Refused, "^MANAGED_BUDGET_RENEWAL_REFUSAL_PRODUCER$"):
                         f.account()
-            for path in f.debit_origins["2026-12-10"]["repeatable_producer_blobs"]:
+            for path in f.debit_origins["2026-12-10"]["repeatable_producer_blobs"][1]:
                 endpoint = f"{close.REPO}/contents/{path}?ref={head}"
                 with self.subTest(path=path), patch.dict(f.objects[endpoint], sha="0" * 40):
                     with self.assertRaisesRegex(close.Refused, "^MANAGED_BUDGET_RENEWAL_REFUSAL_PRODUCER$"):
                         f.account()
+
+    def test_dec10_repeated_refusals_reject_crossed_producer_tuples(self):
+        f = self.unmetered_debit_fixture("2026-12-10", repeat=2, producer_versions=(0, 1))
+        old, new = f.debit_origins["2026-12-10"]["repeatable_producer_blobs"]
+        with patch.dict(close.UNMETERED_DEBIT_ORIGINS, f.debit_origins):
+            f.account()
+            for run, own, other in ((f.refusals[-2], old, new), (f.refusals[-1], new, old)):
+                for path in own:
+                    if own[path] == other[path]:
+                        continue
+                    endpoint = f"{close.REPO}/contents/{path}?ref={run['head_sha']}"
+                    with self.subTest(run=run["id"], path=path), patch.dict(f.objects[endpoint], sha=other[path]):
+                        with self.assertRaisesRegex(close.Refused, "^MANAGED_BUDGET_RENEWAL_REFUSAL_PRODUCER$"):
+                            f.account()
+
+    def test_dec10_new_producer_still_requires_window_refusal(self):
+        f = self.unmetered_debit_fixture("2026-12-10", repeat=1, producer_versions=(1,))
+        run, proof = f.refusals[-1], f.debits[-1]
+        endpoint = f"{close.REPO}/actions/runs/{run['id']}/artifacts?per_page=100"
+        artifact = f.objects[endpoint]["artifacts"][0]
+        with patch.dict(close.UNMETERED_DEBIT_ORIGINS, f.debit_origins):
+            f.account()
+            with io.BytesIO() as stream:
+                with zipfile.ZipFile(stream, "w") as archive:
+                    archive.writestr(zipfile.ZipInfo("managed_result.json"), close.encoded(dict(
+                        status="BLOCKED", reason="MANAGED_OWNER_GRANT", collection_enabled=False,
+                        source_admission=False, pit_verified=False, economic_authority=False)))
+                changed = stream.getvalue()
+            digest = close.digest(changed)
+            with (patch.dict(proof, artifact_sha256=digest),
+                  patch.dict(artifact, digest="sha256:" + digest, size_in_bytes=len(changed)),
+                  patch.dict(f.archives, {proof["artifact_id"]: changed})):
+                f.sign_fixture()
+                with self.assertRaisesRegex(close.Refused, "^MANAGED_BUDGET_RENEWAL_REFUSAL$"):
+                    f.account()
 
     def test_renewal_through_native_complete_parent_owner_meter_and_lifecycle(self):
         f = self.renewal_complete_fixture()
