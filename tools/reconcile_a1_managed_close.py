@@ -56,11 +56,19 @@ UNMETERED_DEBIT_ORIGINS = {
         parent_checkpoint_sha256="afc20d7cc72a68777d90b71b28581efdd3e2ba5c2c209f9fc548fb0350cd7dfa",
         head_sha="97e5ec9b0af31c7005e234eac0b18676b55a3a08",
         history_sha256="c3749567cee7d8d89476d7208d3d4ac7c6e62090b82f4615d60579e43655b45c",
-        # Exact #928 workflow and worker that report MANAGED_WINDOW before capture.
-        repeatable_producer_blobs={
-            ".github/workflows/free_data_daily_update.yml": "f6f55e0eada372f9acbe1c6b49f376593ab0e541",
-            "tools/alpaca_sip_managed_refresh.py": "acf3cee0e25db0cf33d4f3381b1c9952fb1928ab",
-        },
+        # Each protected producer must match one complete reviewed combination.
+        repeatable_producer_blobs=(
+            {
+                ".github/workflows/free_data_daily_update.yml": "f6f55e0eada372f9acbe1c6b49f376593ab0e541",
+                "tools/alpaca_sip_managed_refresh.py": "acf3cee0e25db0cf33d4f3381b1c9952fb1928ab",
+                "tools/alpaca_sip_campaign.py": "96f5036ba94166ebf6f33024c348ca0f3231a2a4",
+            },
+            {
+                ".github/workflows/free_data_daily_update.yml": "f6f55e0eada372f9acbe1c6b49f376593ab0e541",
+                "tools/alpaca_sip_managed_refresh.py": "5401bdd7bea8da282c14c9a7310e186981f26f32",
+                "tools/alpaca_sip_campaign.py": "1e7c48e94b954c4d9fd0c273519144a60b7c2e75",
+            },
+        ),
         refusals=(
             ("97e5ec9b0af31c7005e234eac0b18676b55a3a08", dict(
                 run_id=48814093482, job_id=150084997337, artifact_id=16538046189,
@@ -573,10 +581,12 @@ def verify_repeated_refusal_producers(gh, verified, blobs):
         compare = gh(f"{REPO}/compare/{head}...{current}?per_page=1")
         require(compare.get("status") in {"identical", "ahead"}
                 and compare.get("merge_base_commit", {}).get("sha") == head, reason)
-        for path, expected in blobs.items():
+        producer = {}
+        for path in blobs[0]:
             item = gh(f"{REPO}/contents/{path}?ref={head}")
-            require(item.get("type") == "file" and item.get("path") == path
-                    and item.get("sha") == expected, reason)
+            require(item.get("type") == "file" and item.get("path") == path, reason)
+            producer[path] = item.get("sha")
+        require(producer in blobs, reason)
 
 
 def continuation_accounting(control, original, gh, parent_run_id, *, now=None, read_artifact=None):
