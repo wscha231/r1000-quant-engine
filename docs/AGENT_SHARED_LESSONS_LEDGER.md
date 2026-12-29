@@ -1,5 +1,12 @@
 # Agent Shared Lessons Ledger
 
+## 2026-12-29 — Verify the complete producer for each scheduled refusal
+
+The #933 worker and campaign changed together while the workflow stayed fixed.
+Check all three Git blobs at the refusal's own protected ancestor. Keep the
+earlier combination and reject mixed versions. A matching producer still
+requires the original result-only archive, exact job and full reservation.
+
 ## 2026-12-28 — A ZIP built twice in a test has two digests
 
 `ZipFile.writestr` with a plain name stores the current time in steps of two

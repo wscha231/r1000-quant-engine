@@ -871,7 +871,8 @@ For any additional refusal, the same list appends its unique run, job and
 artifact IDs and ZIP SHA-256, in observed creation order. Each must be a
 completed attempt-1 failure of the scheduled managed job after the prior run
 finished. Its producer must be on the protected master history and its
-workflow and worker Git blobs must match the reviewed #928 implementation.
+workflow, worker and campaign Git blobs must match one complete reviewed
+combination from #928 or #933. A mix of the two versions fails verification.
 Verify each hosted checkout, failure and upload step and the original
 single-member `MANAGED_WINDOW` result. The first example is run 49990549378/1,
 job 154092883853, artifact 17086996754. Include every run in the newly signed
