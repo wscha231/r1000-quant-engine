@@ -408,13 +408,24 @@ def normalize_download_frame(
     if "Close" not in keep and "Adj Close" not in keep:
         return pd.DataFrame()
     out = frame[keep].copy()
+    if paper_split_basis:
+        # Preserve only populated rows before validation. Timestamp(YYYYMMDD)
+        # silently treats integers as nanoseconds since 1970, moving actions
+        # outside the capture horizon. Never infer missing calendar fields.
+        out = out.dropna(how="all")
+        if any(
+            not isinstance(value, date)
+            and not (isinstance(value, str) and re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}", value))
+            for value in out.index
+        ):
+            return pd.DataFrame()
     out.index = naive_datetime_index(out.index)
+    if paper_split_basis and out.index.hasnans:
+        return pd.DataFrame()
     out = out[out.index.notna()].sort_index()
     if paper_split_basis:
         try:
-            # Batch downloads may align complete ticker histories on a union of
-            # dates. Keep action-only rows and remove empty alignment rows.
-            out = yahoo_as_traded_prices(out.dropna(how="all"))
+            out = yahoo_as_traded_prices(out)
         except (TypeError, ValueError):
             return pd.DataFrame()
     return out.dropna(how="all")

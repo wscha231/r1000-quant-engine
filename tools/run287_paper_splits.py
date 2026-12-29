@@ -29,8 +29,11 @@ def yahoo_as_traded_prices(frame: pd.DataFrame) -> pd.DataFrame:
     price_columns = ["Open", "High", "Low", "Close"]
     if SPLIT_COLUMN not in frame or not set(price_columns).issubset(frame):
         raise ValueError("missing Yahoo split history or OHLC")
-    if not frame.index.is_unique or not frame.index.is_monotonic_increasing:
-        raise ValueError("Yahoo split history dates must be ordered and unique")
+    if not isinstance(frame.index, pd.DatetimeIndex) or frame.index.hasnans:
+        raise ValueError("invalid Yahoo split session date")
+    sessions = frame.index.normalize()
+    if not sessions.is_unique or not sessions.is_monotonic_increasing:
+        raise ValueError("Yahoo split history sessions must be ordered and unique")
     ratios = frame[SPLIT_COLUMN].map(split_ratio).replace(0, 1)
     later_splits = ratios.iloc[::-1].cumprod().iloc[::-1].shift(-1, fill_value=1)
     if not later_splits.map(math.isfinite).all() or not later_splits.gt(0).all():
