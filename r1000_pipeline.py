@@ -7487,6 +7487,11 @@ def build_fund_panel_for_ciks(
         except Exception:
             continue
         sub = prep_sub(sub)
+        # Restrict this issuer-level panel to consolidated facts before
+        # prep_num discards optional FSDS context columns.
+        for context in ("segments", "coreg"):
+            if context in num:
+                num = num.loc[num[context].fillna("").astype(str).str.strip().eq("")]
         num = prep_num(num)
 
         sub = sub[sub["cik"].isin(cik_list)]
@@ -7499,6 +7504,15 @@ def build_fund_panel_for_ciks(
             continue
 
         merged = num.merge(sub[["adsh", "cik", "period", "fy", "fp", "accepted", "form"]], on="adsh", how="left")
+        # FSDS submissions also report comparative periods. Bind the fact
+        # to this period before ranking tags or subtracting YTD amounts.
+        merged = merged.loc[
+            merged["ddate"].notna() & merged["ddate"].eq(merged["period"])
+            & merged["accepted"].ge(merged["period"])
+            & np.isfinite(merged["value"])
+        ].copy()
+        if merged.empty:
+            continue
         merged["tag"] = merged["tag"].map(FSDS_TAG_CANON).fillna(merged["tag"])
         bal = merged[merged["tag"].isin(BAL_TAGS)].copy()
         flow = merged[merged["tag"].isin(FLOW_TAGS)].copy()
@@ -7510,6 +7524,8 @@ def build_fund_panel_for_ciks(
         flow = flow[flow["qtrs"].fillna(1).between(1, 4)]
         if not flow.empty:
             flow = quarterly_flow_from_ytd(flow)
+            # A missing YTD parent cannot supersede an observed quarter.
+            flow = flow.loc[np.isfinite(flow["flow"])]
             flow = flow.sort_values(["cik", "period", "tag", "accepted"], ascending=[True, True, True, False])
             flow = flow.drop_duplicates(["cik", "period", "tag"], keep="first")
 
@@ -7520,7 +7536,14 @@ def build_fund_panel_for_ciks(
             p.columns = [c if isinstance(c, str) else str(c) for c in p.columns]
             return p
 
-        acc = sub[["cik", "period", "accepted"]].dropna()
+        # An amendment containing only comparatives must not retime a
+        # previously accepted value. Use the last contributing clock.
+        clock = ["cik", "period", "accepted"]
+        acc = bal[clock]
+        if not flow.empty:
+            acc = pd.concat([acc, flow[clock]], ignore_index=True)
+        if acc.empty:
+            continue
         acc = acc.sort_values(["cik", "period", "accepted"]).drop_duplicates(["cik", "period"], keep="last")
 
         wide = pivot_wide(bal, "value").merge(pivot_wide(flow, "flow"), on=["cik", "period"], how="outer")
