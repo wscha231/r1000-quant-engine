@@ -35,8 +35,8 @@ def revisions(rows) -> pd.DataFrame:
             t, v, e = (q.get(k) or {} for k in ("epsTrend", "epsRevisions", "earningsEstimate"))
             now, old, n = number(t.get("current")), number(t.get("90daysAgo")), number(e.get("numberOfAnalysts"))
             up, down = number(v.get("upLast30days")), number(v.get("downLast30days"))
-            size = (abs(now) + abs(old)) / 2
-            got.append(((now - old) / size if size else 0.0, np.clip((up - down) / n, -1, 1) if n >= MIN_ANALYSTS else np.nan))
+            old = old if old else np.nan       # Yahoo sends 0 for a past estimate it does not have: unknown, not zero
+            got.append(((now - old) / ((abs(now) + abs(old)) / 2), np.clip((up - down) / n, -1, 1) if n >= MIN_ANALYSTS else np.nan))
         out[r["ticker"]] = np.mean(got, axis=0)
     return pd.DataFrame.from_dict(out, orient="index", columns=["change", "breadth"]).dropna().sort_index()
 

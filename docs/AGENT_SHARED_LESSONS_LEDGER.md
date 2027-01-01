@@ -14067,3 +14067,15 @@ for this combination, so it was run once after SMALLER_V1's rule against more te
 - A trial equal to the benchmark leaves differences of about 1e-17 instead of 0. The shared statistics then return a number that is
   only rounding. Treat such a series as undefined before testing it.
 - No threshold changed. No rule had passed the gate before the correction.
+
+## 2027-01-01 - Yahoo writes 0 for a past estimate it does not have (FORWARD_V1)
+
+- In `epsTrend`, Yahoo sends 0, not null, for a day on which it has no estimate. `research/qqq_core/forward_v1.py` read that as a
+  real 0, so the 90-day change became 2.0, the largest value the formula can give, and the name went to the top of that rank.
+- In the weekly snapshots of 2026-12-23 and 2026-12-26 this hit 1 of 938 scored names each time. Seven or eight names carried such a
+  zero; the rule of at least three analysts had already removed the others. The remaining 937 values are identical after the fix.
+- A past value of 0 is now missing. Today's estimate of 0 is kept: no current estimate was 0 in either snapshot.
+- Found after the first signal date, before any return was computed. Every signal is computed from stored snapshots in January 2030,
+  so all months use the corrected code. The dated note is in `research/qqq_core/prereg/FORWARD_V1.md`.
+- The old test used 0 against 0 as its "no change" case, so it protected the mistake. Look at the extreme values of a new vendor field
+  before giving it a meaning; a value at the exact limit of a formula is a reason to read the raw record.
