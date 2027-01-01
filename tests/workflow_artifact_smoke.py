@@ -3175,6 +3175,36 @@ python() {
                 assert "price rows will read MISSING" in result.stdout
 
 
+def drive_double_slash_uses(text: str) -> list[tuple[int, str]]:
+    """Lines that add a slash to a variable holding a Drive root that already ends with one."""
+    roots = re.findall(r"""\b([A-Za-z_]\w*)=["']?(gdrive:[^\s"';]*)""", text)
+    names = "|".join(sorted({name for name, value in roots if value == "gdrive:" or value.endswith("/")}))
+    if not names:
+        return []
+    # Closing quotes may sit between the variable and the slash: "$BASE"/x
+    use = re.compile(rf"""\$(?:\{{(?:{names})\}}|(?:{names})\b)["']*/""")
+    return [(number, line.strip()) for number, line in enumerate(text.splitlines(), 1) if use.search(line)]
+
+
+def test_drive_roots_ending_with_a_slash_get_no_second_slash() -> None:
+    """rclone matches the empty part of folder//x to the first folder it lists, so results go astray."""
+    for root in ('BASE="gdrive:${GDRIVE_FOLDER_NAME}/"', 'BASE="gdrive:"', "BASE=gdrive:folder/"):
+        for bad in ('"$BASE/runs/"', '"${BASE}/runs/"', '"$BASE"/runs/', '"$BASE""/runs/"'):
+            assert drive_double_slash_uses(f"{root}\nrclone copy out {bad}\n"), (root, bad)
+        for good in ('"${BASE}runs/"', '"$BASE$d/"', '"$BASE""runs/"', '"$BASE_DIR/runs/"'):
+            assert not drive_double_slash_uses(f"{root}\nrclone copy out {good}\n"), (root, good)
+    # A root without a trailing slash needs the separator.
+    assert not drive_double_slash_uses('BASE="gdrive:folder/paper"\nrclone copy out "$BASE/runs/"\n')
+
+    workflows = {path.name: path.read_text(encoding="utf-8")
+                 for path in sorted((ROOT / ".github" / "workflows").glob("*.y*ml"))}
+    for path in (FREE_DATA_DAILY_WORKFLOW, ROOT / ".github/workflows/free_historical_data_backfill.yml"):
+        assert '"${BASE}research_runs/${SAFE_BRANCH}/${GITHUB_RUN_ID}/' in workflows[path.name], path.name
+    found = [f"{name}:{number}: {line}" for name, text in workflows.items()
+             for number, line in drive_double_slash_uses(text)]
+    assert not found, 'use "${BASE}path", not "$BASE/path":\n' + "\n".join(found)
+
+
 def main() -> int:
     test_weekly_publication_uses_verified_artifact_without_git_writes()
     subprocess.run([sys.executable, str(ROOT / "tests/weekly_refresh_publication_smoke.py")], check=True)
@@ -3182,6 +3212,7 @@ def main() -> int:
     test_legacy_migration_workflow_is_dispatch_only_and_manifest_last()
     test_full_rebuild_routes_only_from_scoped_breadth_gate()
     test_workflow_yaml_files_parse()
+    test_drive_roots_ending_with_a_slash_get_no_second_slash()
     # This registered Tier-1 smoke also executes the read-only research handoff
     # regressions; no protected validation-runner publication needs changing.
     subprocess.run(
