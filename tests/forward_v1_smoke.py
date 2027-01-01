@@ -20,12 +20,22 @@ def row(t, now, old, up, down, n, nested=True):
 class Forward(unittest.TestCase):
     def test_parts(self):
         x = f.revisions([row("UP", 3, 1, 4, 1, 10), row("PLAIN", 3, 1, 4, 1, 10, False), row("LOSS", -1, -3, 0, 12, 10),
-                         row("ZERO", 0, 0, 0, 0, 5), row("FEW", 3, 1, 1, 0, 2), row("GAP", 3, None, 1, 0, 9),
+                         row("SAME", 2, 2, 0, 0, 5), row("FEW", 3, 1, 1, 0, 2), row("GAP", 3, None, 1, 0, 9),
                          {"ticker": "NONE", "status": "empty", "data": None}, {**row("OTHER", 3, 1, 4, 1, 10), "status": "name_mismatch"}])
-        self.assertEqual(sorted(x.index), ["LOSS", "PLAIN", "UP", "ZERO"])
+        self.assertEqual(sorted(x.index), ["LOSS", "PLAIN", "SAME", "UP"])
         self.assertTrue(np.allclose(x.loc["UP"], [1.0, 0.3]) and np.allclose(x.loc["PLAIN"], x.loc["UP"]))
         self.assertTrue(np.allclose(x.loc["LOSS"], [1.0, -1.0]))       # a smaller loss is an increase; share is capped
-        self.assertTrue(np.allclose(x.loc["ZERO"], [0.0, 0.0]))
+        self.assertTrue(np.allclose(x.loc["SAME"], [0.0, 0.0]))
+
+    def test_zero_90_days_ago_is_missing(self):
+        # Yahoo sends 0 when it has no estimate for that day. Read as a number it is the largest possible increase, 2.0.
+        half = row("HALF", 0.9, 1.1, 1, 4, 12)
+        half["data"]["earningsTrend"]["trend"][1]["epsTrend"]["90daysAgo"] = {"raw": 0.0, "fmt": "0"}
+        for rows in ([row("NEW", 0.9, 0, 1, 4, 12)], [row("PLAIN", 0.9, 0.0, 1, 4, 12, False)], [row("BOTH", 0, 0, 0, 0, 5)], [half]):
+            x = f.revisions(rows + [row("UP", 3, 1, 4, 1, 10)])
+            self.assertEqual(list(x.index), ["UP"])
+        x = f.revisions([row("NOW", 0, 1, 0, 3, 10), row("TURN", 1, -1, 3, 0, 10)])      # 0 today and a real move from loss to profit stay
+        self.assertTrue(np.allclose(x["change"], [-2.0, 2.0]))
 
     def test_snapshot_must_be_seen_before_the_close(self):
         s = {k: pd.Timestamp(v, tz="UTC") for k, v in
